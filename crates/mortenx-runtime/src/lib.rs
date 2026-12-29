@@ -4,6 +4,7 @@ pub mod export;
 pub mod manager;
 pub mod paths;
 pub mod store;
+pub mod threads;
 
 pub use export::{build_thread_export, export_thread_markdown, render_markdown, visible_messages};
 pub use manager::{
@@ -15,3 +16,4 @@ pub use store::{
     CheckpointRecord, NewScheduledTask, NewThread, Project, ProjectDocument, RunRecord,
     ScheduledTask, SqliteStore, ThreadRecord, UploadRecord,
 };
+pub use threads::fork_thread;

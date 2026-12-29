@@ -36,6 +36,7 @@ pub fn api_router() -> Router<AppState> {
             "/api/threads/{id}/history",
             post(threads::get_thread_history),
         )
+        .route("/api/threads/{id}/fork", post(threads::fork_thread))
         .route(
             "/api/threads/{id}/messages",
             get(threads::list_thread_messages),

@@ -751,3 +751,76 @@ async fn thread_messages_list_pagination() {
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+#[tokio::test]
+async fn thread_fork_copies_messages_and_can_truncate() {
+    let (_d, app, state) = setup();
+    let id = create_thread(&app, "Source Thread").await;
+    let (status, _, _) = send(
+        &app,
+        json_req(
+            Method::POST,
+            &format!("/api/threads/{id}/runs/wait"),
+            json!({"input": "fork source message"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let all_messages = mortenx_runtime::visible_messages(state.store(), &id).unwrap();
+    assert!(all_messages.len() >= 2);
+
+    let (status, _, bytes) = send(
+        &app,
+        json_req(Method::POST, &format!("/api/threads/{id}/fork"), json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let fork = parse_body(&bytes).await;
+    let fork_id = fork["thread_id"].as_str().unwrap().to_string();
+    assert_ne!(fork_id, id);
+    assert_eq!(fork["thread"]["title"], "Source Thread");
+    assert_eq!(fork["source_thread_id"], id.as_str());
+    assert_eq!(fork["message_count"], all_messages.len());
+    assert_eq!(fork["thread"]["metadata"]["forked_from"], id.as_str());
+    let (_, _, fork_msgs) = send(
+        &app,
+        Request::builder()
+            .uri(format!("/api/threads/{fork_id}/messages"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    let fork_msgs = parse_body(&fork_msgs).await;
+    assert_eq!(fork_msgs["total"], all_messages.len());
+
+    let (status, _, bytes) = send(
+        &app,
+        json_req(
+            Method::POST,
+            &format!("/api/threads/{id}/fork"),
+            json!({"title": "Branch", "max_messages": 1}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let branch = parse_body(&bytes).await;
+    assert_eq!(branch["thread"]["title"], "Branch");
+    assert_eq!(branch["message_count"], 1);
+
+    let (status, _, _) = send(
+        &app,
+        json_req(Method::POST, "/api/threads/thread_missing/fork", json!({})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+    let (status, _, _) = send(
+        &app,
+        json_req(
+            Method::POST,
+            &format!("/api/threads/{id}/fork"),
+            json!({"max_messages": 0}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}

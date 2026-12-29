@@ -194,6 +194,32 @@ pub async fn get_thread_history(
     ))
 }
 
+/// `POST /api/threads/{id}/fork` — branch a thread from its latest checkpoint.
+pub async fn fork_thread(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    body: Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let body = parse_json(&body)?;
+    let title = body.get("title").and_then(|v| v.as_str());
+    let max_messages = match body.get("max_messages") {
+        None | Some(Value::Null) => None,
+        Some(v) => Some(v.as_u64().ok_or_else(|| {
+            ApiError(MortenxError::InvalidInput(
+                "max_messages must be a positive integer".into(),
+            ))
+        })? as usize),
+    };
+    let (thread, message_count) =
+        mortenx_runtime::fork_thread(state.store(), &id, title, max_messages)?;
+    Ok(Json(json!({
+        "thread": thread_json(&thread),
+        "thread_id": thread.id,
+        "source_thread_id": id,
+        "message_count": message_count,
+    })))
+}
+
 /// `GET /api/threads/{id}/messages?limit=&offset=`
 pub async fn list_thread_messages(
     State(state): State<AppState>,
