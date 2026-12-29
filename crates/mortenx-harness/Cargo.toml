@@ -1,0 +1,25 @@
+[package]
+name = "mortenx-harness"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mortenx-core = { path = "../mortenx-core" }
+mortenx-llm = { path = "../mortenx-llm" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+regex.workspace = true
+glob.workspace = true
+sha2.workspace = true
+hex.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+futures.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+tempfile = "3"
