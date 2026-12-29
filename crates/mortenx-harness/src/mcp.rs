@@ -331,10 +331,61 @@ for line in sys.stdin:
         script
     }
 
+    fn python_candidates() -> Vec<std::path::PathBuf> {
+        let mut candidates = Vec::new();
+        if let Ok(explicit) = std::env::var("MORTENX_TEST_PYTHON") {
+            if !explicit.trim().is_empty() {
+                candidates.push(std::path::PathBuf::from(explicit));
+            }
+        }
+        let names: &[&str] = if cfg!(windows) {
+            &["python3.exe", "python.exe"]
+        } else {
+            &["python3", "python"]
+        };
+        for name in names {
+            candidates.push(std::path::PathBuf::from(name));
+            if let Some(paths) = std::env::var_os("PATH") {
+                for dir in std::env::split_paths(&paths) {
+                    let exe = dir.join(name);
+                    if exe.is_file() {
+                        candidates.push(exe);
+                    }
+                }
+            }
+        }
+        candidates
+    }
+
+    /// Find a working Python interpreter. On Windows the first python3 on PATH
+    /// may be the Microsoft Store alias which exits without running Python, so we
+    /// probe every PATH entry instead of trusting command lookup alone.
+    fn find_python() -> std::path::PathBuf {
+        for candidate in python_candidates() {
+            let Ok(output) = std::process::Command::new(&candidate)
+                .arg("--version")
+                .output()
+            else {
+                continue;
+            };
+            let text = format!(
+                "{}{}",
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
+            if output.status.success() && text.to_ascii_lowercase().contains("python") {
+                return candidate;
+            }
+        }
+        panic!(
+            "MCP tests require a working Python interpreter; set MORTENX_TEST_PYTHON to override"
+        );
+    }
+
     fn cfg(script: &std::path::Path) -> McpServerConfig {
         McpServerConfig {
             name: "mock".into(),
-            command: "python3".into(),
+            command: find_python().to_string_lossy().into_owned(),
             args: vec![script.to_string_lossy().to_string()],
             env: Default::default(),
             enabled: true,
