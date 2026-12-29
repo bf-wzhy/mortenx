@@ -1,0 +1,933 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use futures::channel::mpsc;
+use futures::StreamExt;
+use mortenx_core::{AppConfig, Message, RunStatus, StreamFrame};
+use mortenx_harness::skills::{normalize_skill_name, Skill, SkillStore};
+use mortenx_harness::{fs as fsw, MemoryStore, Workspace};
+use mortenx_runtime::{NewThread, RunCreateRequest, RunManager, RunRequestConfig, ThreadRecord};
+use serde_json::{json, Value};
+
+use crate::types::*;
+
+/// Commands sent from the GPUI thread to the background worker.
+#[derive(Debug, Clone)]
+pub enum WorkerCommand {
+    RefreshThreads,
+    CreateThread { title: Option<String> },
+    SelectThread { thread_id: String },
+    DeleteThread { thread_id: String },
+    SendMessage { thread_id: Option<String>, text: String, model: Option<String> },
+    CancelRun { run_id: String },
+    RefreshSkills,
+    CreateSkill { name: String, description: String, body: String },
+    DeleteSkill { name: String },
+    RefreshMemory,
+    SearchMemory { query: String },
+    AddMemory { content: String, category: Option<String> },
+    DeleteMemory { id: String },
+    RefreshProjects,
+    CreateProject { name: String, description: String },
+    ArchiveProject { id: String, archive: bool },
+    TrashProject { id: String },
+    RefreshArtifacts { thread_id: String },
+    ReadArtifact { thread_id: String, path: String },
+}
+
+/// Events sent from the background worker to the GPUI view.
+#[derive(Debug, Clone)]
+pub enum WorkerEvent {
+    Ready { models: Vec<ModelInfo>, default_model: Option<String>, root: String, db_path: String },
+    Threads { threads: Vec<ThreadSummary> },
+    ThreadCreated { thread: ThreadSummary },
+    ThreadSelected {
+        thread: ThreadSummary,
+        messages: Vec<UiMessage>,
+        artifacts: Vec<ArtifactInfo>,
+    },
+    ThreadDeleted { thread_id: String },
+    Transcript { thread_id: String, messages: Vec<UiMessage> },
+    RunStarted { thread_id: String, run_id: String, model: String },
+    Activity { thread_id: String, entry: ActivityEntry },
+    Usage { thread_id: String, run_id: String, usage: UsageInfo },
+    Title { thread_id: String, title: String },
+    Todo { thread_id: String, todos: Vec<TodoView> },
+    RunError { thread_id: String, run_id: String, name: String, message: String },
+    RunFinished {
+        thread_id: String,
+        run_id: String,
+        status: String,
+        error: Option<String>,
+        stop_reason: Option<String>,
+        title: Option<String>,
+        usage: Option<UsageInfo>,
+    },
+    Skills { skills: Vec<SkillInfo> },
+    Memory { items: Vec<MemoryItem>, query: Option<String> },
+    Projects { projects: Vec<ProjectItem> },
+    Artifacts { thread_id: String, artifacts: Vec<ArtifactInfo> },
+    ArtifactContent { thread_id: String, path: String, content: String },
+    Error { message: String },
+}
+
+/// Worker handle: command sender + event receiver.
+pub struct Bridge {
+    pub commands: mpsc::UnboundedSender<WorkerCommand>,
+    pub events: mpsc::UnboundedReceiver<WorkerEvent>,
+}
+
+impl Bridge {
+    /// Spawn the background worker thread with its own Tokio runtime.
+    pub fn spawn(config: AppConfig, root: PathBuf) -> Self {
+        let (cmd_tx, cmd_rx) = mpsc::unbounded();
+        let (evt_tx, evt_rx) = mpsc::unbounded();
+        let thread = std::thread::Builder::new()
+            .name("mortenx-desktop-worker".into())
+            .spawn(move || {
+                let rt = match tokio::runtime::Builder::new_multi_thread()
+                    .worker_threads(2)
+                    .enable_all()
+                    .build()
+                {
+                    Ok(rt) => rt,
+                    Err(e) => {
+                        let _ = evt_tx.unbounded_send(WorkerEvent::Error {
+                            message: format!("failed to start worker runtime: {e}"),
+                        });
+                        return;
+                    }
+                };
+                rt.block_on(worker_main(config, root, cmd_rx, evt_tx));
+            });
+        if let Err(e) = thread {
+            let (evt_tx, evt_rx2) = mpsc::unbounded();
+            let _ = evt_tx.unbounded_send(WorkerEvent::Error {
+                message: format!("failed to spawn worker thread: {e}"),
+            });
+            return Self { commands: cmd_tx, events: evt_rx2 };
+        }
+        Self { commands: cmd_tx, events: evt_rx }
+    }
+
+    pub fn send(&self, command: WorkerCommand) {
+        let _ = self.commands.unbounded_send(command);
+    }
+}
+
+struct Worker {
+    manager: Arc<RunManager>,
+    config: Arc<AppConfig>,
+    skill_store: Arc<SkillStore>,
+    memory_store: Option<Arc<MemoryStore>>,
+    events: mpsc::UnboundedSender<WorkerEvent>,
+}
+
+impl Worker {
+    fn emit(&self, event: WorkerEvent) {
+        let _ = self.events.unbounded_send(event);
+    }
+
+    fn thread_summary(&self, thread: &ThreadRecord) -> ThreadSummary {
+        ThreadSummary::from(thread)
+    }
+
+    fn load_threads(&self) {
+        match self.manager.store().list_threads(200, 0, None) {
+            Ok(threads) => self.emit(WorkerEvent::Threads {
+                threads: threads.iter().map(|t| self.thread_summary(t)).collect(),
+            }),
+            Err(e) => self.emit(WorkerEvent::Error { message: e.to_string() }),
+        }
+    }
+
+    fn load_skills(&self) {
+        let skills: Vec<SkillInfo> = self.skill_store.list().iter().map(SkillInfo::from).collect();
+        self.emit(WorkerEvent::Skills { skills });
+    }
+
+    fn load_memory(&self, query: Option<String>) {
+        let Some(store) = &self.memory_store else {
+            self.emit(WorkerEvent::Memory { items: Vec::new(), query });
+            return;
+        };
+        let entries = match &query {
+            Some(q) if !q.trim().is_empty() => store.search(q, 100),
+            _ => store.list(),
+        };
+        self.emit(WorkerEvent::Memory {
+            items: entries.iter().map(MemoryItem::from).collect(),
+            query,
+        });
+    }
+
+    fn load_projects(&self) {
+        match self.manager.store().list_projects(true, true) {
+            Ok(projects) => self.emit(WorkerEvent::Projects {
+                projects: projects.iter().map(ProjectItem::from).collect(),
+            }),
+            Err(e) => self.emit(WorkerEvent::Error { message: e.to_string() }),
+        }
+    }
+
+    fn list_artifacts(&self, thread_id: &str) -> Vec<ArtifactInfo> {
+        let Ok(dir) = self.manager.paths().thread_workspace(thread_id) else {
+            return Vec::new();
+        };
+        if !dir.exists() {
+            return Vec::new();
+        }
+        let Ok(ws) = Workspace::new(&dir) else {
+            return Vec::new();
+        };
+        fsw::list_dir(&ws, ".", true)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|e| !e.is_dir && !e.path.starts_with('.'))
+            .map(|e| ArtifactInfo { path: e.path, size: e.size })
+            .collect()
+    }
+
+    fn load_artifacts(&self, thread_id: &str) {
+        let artifacts = self.list_artifacts(thread_id);
+        self.emit(WorkerEvent::Artifacts {
+            thread_id: thread_id.to_string(),
+            artifacts,
+        });
+    }
+
+    fn load_messages(&self, thread_id: &str) -> Vec<UiMessage> {
+        match self.manager.store().latest_checkpoint(thread_id) {
+            Ok(Some(cp)) => cp
+                .state
+                .get("messages")
+                .cloned()
+                .and_then(|v| serde_json::from_value::<Vec<Message>>(v).ok())
+                .map(|msgs| ui_messages_from_core(&msgs))
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
+    fn handle_command(self: &Arc<Self>, command: WorkerCommand) {
+        match command {
+            WorkerCommand::RefreshThreads => self.load_threads(),
+            WorkerCommand::CreateThread { title } => match self.manager.create_thread(NewThread {
+                title,
+                ..Default::default()
+            }) {
+                Ok(thread) => {
+                    let summary = self.thread_summary(&thread);
+                    self.emit(WorkerEvent::ThreadCreated { thread: summary });
+                    self.load_threads();
+                }
+                Err(e) => self.emit(WorkerEvent::Error { message: e.to_string() }),
+            },
+            WorkerCommand::SelectThread { thread_id } => match self.manager.store().get_thread(&thread_id) {
+                Ok(thread) => {
+                    let messages = self.load_messages(&thread_id);
+                    let artifacts = self.list_artifacts(&thread_id);
+                    self.emit(WorkerEvent::ThreadSelected {
+                        thread: self.thread_summary(&thread),
+                        messages,
+                        artifacts,
+                    });
+                }
+                Err(e) => self.emit(WorkerEvent::Error { message: e.to_string() }),
+            },
+            WorkerCommand::DeleteThread { thread_id } => {
+                match self.manager.store().delete_thread(&thread_id) {
+                    Ok(()) => {
+                        let _ = self.manager.paths().delete_thread_dir(&thread_id);
+                        self.emit(WorkerEvent::ThreadDeleted { thread_id });
+                        self.load_threads();
+                    }
+                    Err(e) => self.emit(WorkerEvent::Error { message: e.to_string() }),
+                }
+            }
+            WorkerCommand::SendMessage { thread_id, text, model } => {
+                self.clone().handle_send_message(thread_id, text, model);
+            }
+            WorkerCommand::CancelRun { run_id } => {
+                if let Err(e) = self.manager.cancel_run(&run_id) {
+                    self.emit(WorkerEvent::Error { message: e.to_string() });
+                }
+            }
+            WorkerCommand::RefreshSkills => self.load_skills(),
+            WorkerCommand::CreateSkill { name, description, body } => {
+                let skill = match normalize_skill_name(&name) {
+                    Ok(n) => Skill {
+                        name: n,
+                        description,
+                        body,
+                        allowed_tools: Vec::new(),
+                        metadata: json!({}),
+                        path: None,
+                    },
+                    Err(e) => {
+                        self.emit(WorkerEvent::Error { message: e.to_string() });
+                        return;
+                    }
+                };
+                match self.skill_store.create(&skill) {
+                    Ok(_) => self.load_skills(),
+                    Err(e) => self.emit(WorkerEvent::Error { message: e.to_string() }),
+                }
+            }
+            WorkerCommand::DeleteSkill { name } => match self.skill_store.delete(&name) {
+                Ok(()) => self.load_skills(),
+                Err(e) => self.emit(WorkerEvent::Error { message: e.to_string() }),
+            },
+            WorkerCommand::RefreshMemory => self.load_memory(None),
+            WorkerCommand::SearchMemory { query } => self.load_memory(Some(query)),
+            WorkerCommand::AddMemory { content, category } => {
+                let Some(store) = &self.memory_store else {
+                    self.emit(WorkerEvent::Error { message: "memory is disabled".into() });
+                    return;
+                };
+                match store.add(&content, category) {
+                    Ok(_) => self.load_memory(None),
+                    Err(e) => self.emit(WorkerEvent::Error { message: e.to_string() }),
+                }
+            }
+            WorkerCommand::DeleteMemory { id } => {
+                let Some(store) = &self.memory_store else {
+                    self.emit(WorkerEvent::Error { message: "memory is disabled".into() });
+                    return;
+                };
+                match store.delete(&id) {
+                    Ok(()) => self.load_memory(None),
+                    Err(e) => self.emit(WorkerEvent::Error { message: e.to_string() }),
+                }
+            }
+            WorkerCommand::RefreshProjects => self.load_projects(),
+            WorkerCommand::CreateProject { name, description } => match self.manager.store().create_project(&name, &description, "") {
+                Ok(_) => self.load_projects(),
+                Err(e) => self.emit(WorkerEvent::Error { message: e.to_string() }),
+            },
+            WorkerCommand::ArchiveProject { id, archive } => {
+                let status = if archive { "archived" } else { "active" };
+                match self.manager.store().set_project_status(&id, status) {
+                    Ok(_) => self.load_projects(),
+                    Err(e) => self.emit(WorkerEvent::Error { message: e.to_string() }),
+                }
+            }
+            WorkerCommand::TrashProject { id } => match self.manager.store().trash_project(&id) {
+                Ok(_) => self.load_projects(),
+                Err(e) => self.emit(WorkerEvent::Error { message: e.to_string() }),
+            },
+            WorkerCommand::RefreshArtifacts { thread_id } => self.load_artifacts(&thread_id),
+            WorkerCommand::ReadArtifact { thread_id, path } => {
+                match self.read_artifact(&thread_id, &path) {
+                    Ok(content) => self.emit(WorkerEvent::ArtifactContent { thread_id, path, content }),
+                    Err(e) => self.emit(WorkerEvent::Error { message: e.to_string() }),
+                }
+            }
+        }
+    }
+
+    fn read_artifact(&self, thread_id: &str, path: &str) -> mortenx_core::Result<String> {
+        let thread = self.manager.store().get_thread(thread_id)?;
+        let _ = thread;
+        let dir = self.manager.paths().thread_workspace(thread_id)?;
+        if !dir.exists() {
+            return Err(mortenx_core::MortenxError::NotFound(format!("artifact `{path}`")));
+        }
+        let ws = Workspace::new(&dir)?.with_allow_symlinks(self.config.sandbox.allow_symlinks);
+        let resolved = ws.resolve_existing(path)?;
+        if resolved.is_dir() {
+            return Err(mortenx_core::MortenxError::InvalidInput("artifact is a directory".into()));
+        }
+        let bytes = std::fs::read(&resolved)?;
+        const MAX_PREVIEW: usize = 256 * 1024;
+        if bytes.len() > MAX_PREVIEW {
+            let head = String::from_utf8_lossy(&bytes[..MAX_PREVIEW]).to_string();
+            return Ok(format!("{head}\n\n… preview truncated ({} bytes total)", bytes.len()));
+        }
+        match String::from_utf8(bytes) {
+            Ok(text) => Ok(text),
+            Err(_) => Ok("(binary file — preview unavailable)".into()),
+        }
+    }
+
+    fn handle_send_message(self: Arc<Self>, thread_id: Option<String>, text: String, model: Option<String>) {
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        let was_new_thread = thread_id.is_none();
+        let thread = match thread_id {
+            Some(id) => self.manager.store().get_thread(&id),
+            None => self.manager.create_thread(NewThread::default()),
+        };
+        let thread = match thread {
+            Ok(t) => t,
+            Err(e) => {
+                self.emit(WorkerEvent::Error { message: e.to_string() });
+                return;
+            }
+        };
+        if was_new_thread {
+            // Notify sidebar immediately when a new thread is created.
+            self.emit(WorkerEvent::ThreadCreated { thread: self.thread_summary(&thread) });
+        }
+        let thread_id = thread.id.clone();
+        self.emit(WorkerEvent::ThreadSelected {
+            thread: self.thread_summary(&thread),
+            messages: self.load_messages(&thread_id),
+            artifacts: self.list_artifacts(&thread_id),
+        });
+
+        let mut messages = self.load_messages(&thread_id);
+        messages.push(UiMessage::user(text.clone()));
+        self.emit(WorkerEvent::Transcript {
+            thread_id: thread_id.clone(),
+            messages,
+        });
+
+        let mut configurable = std::collections::HashMap::new();
+        if let Some(m) = model {
+            configurable.insert("model_name".to_string(), json!(m));
+        }
+        let req = RunCreateRequest {
+            input: json!({"messages": [{"role": "user", "content": text}]}),
+            config: Some(RunRequestConfig { configurable, ..Default::default() }),
+            ..Default::default()
+        };
+        let run = match self.manager.create_run(&thread_id, req, None) {
+            Ok(r) => r,
+            Err(e) => {
+                self.emit(WorkerEvent::RunFinished {
+                    thread_id,
+                    run_id: String::new(),
+                    status: "error".into(),
+                    error: Some(e.to_string()),
+                    stop_reason: None,
+                    title: None,
+                    usage: None,
+                });
+                return;
+            }
+        };
+        let model_name = run.model_name.clone().unwrap_or_default();
+        self.emit(WorkerEvent::RunStarted {
+            thread_id: thread_id.clone(),
+            run_id: run.id.clone(),
+            model: model_name,
+        });
+        let worker = self.clone();
+        let run_id = run.id.clone();
+        tokio::spawn(async move {
+            worker.stream_run_task(thread_id, run_id).await;
+        });
+    }
+
+    async fn stream_run_task(self: Arc<Self>, thread_id: String, run_id: String) {
+        let stream = self.manager.stream_run(thread_id.clone(), run_id.clone(), 0);
+        let mut stream = Box::pin(stream);
+        let mut last_usage: Option<UsageInfo> = None;
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(frame) => {
+                    if handle_stream_frame(
+                        &self,
+                        &thread_id,
+                        &run_id,
+                        frame,
+                        &mut last_usage,
+                    ) {
+                        break;
+                    }
+                }
+                Err(e) => {
+                    self.emit(WorkerEvent::Error { message: e.to_string() });
+                    break;
+                }
+            }
+        }
+        self.load_threads();
+        let _ = last_usage;
+        self.load_artifacts(&thread_id);
+    }
+}
+
+/// Process one SSE frame; returns true when the run ended.
+fn handle_stream_frame(
+    worker: &Worker,
+    thread_id: &str,
+    run_id: &str,
+    frame: StreamFrame,
+    last_usage: &mut Option<UsageInfo>,
+) -> bool {
+    match frame.event.as_str() {
+        "values" => {
+            let messages = frame
+                .data
+                .get("messages")
+                .cloned()
+                .and_then(|v| serde_json::from_value::<Vec<Message>>(v).ok())
+                .map(|msgs| ui_messages_from_core(&msgs))
+                .unwrap_or_default();
+            worker.emit(WorkerEvent::Transcript {
+                thread_id: thread_id.to_string(),
+                messages,
+            });
+            false
+        }
+        "updates" => {
+            if let Some(node) = frame.data.get("node").and_then(|v| v.as_str()) {
+                if node == "tools" {
+                    worker.emit(WorkerEvent::Activity {
+                        thread_id: thread_id.to_string(),
+                        entry: ActivityEntry::new("tools", "Tools executed", "Tool results updated"),
+                    });
+                }
+            }
+            false
+        }
+        "custom" => {
+            let name = frame.data.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            let data = frame.data.get("data").cloned().unwrap_or(Value::Null);
+            match name {
+                "title" => {
+                    if let Some(title) = data.get("title").and_then(|v| v.as_str()) {
+                        worker.emit(WorkerEvent::Title {
+                            thread_id: thread_id.to_string(),
+                            title: title.to_string(),
+                        });
+                    }
+                }
+                "token_usage" => {
+                    if let Some(usage) = data
+                        .get("total_usage")
+                        .and_then(UsageInfo::from_value)
+                        .or_else(|| data.get("usage").and_then(UsageInfo::from_value))
+                    {
+                        *last_usage = Some(usage);
+                        worker.emit(WorkerEvent::Usage {
+                            thread_id: thread_id.to_string(),
+                            run_id: run_id.to_string(),
+                            usage,
+                        });
+                    }
+                }
+                "todo" => {
+                    let todos: Vec<TodoView> = data
+                        .get("todos")
+                        .and_then(|v| v.as_array())
+                        .map(|arr| {
+                            arr.iter()
+                                .map(|t| TodoView {
+                                    id: t.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+                                    content: t
+                                        .get("content")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("")
+                                        .to_string(),
+                                    status: t
+                                        .get("status")
+                                        .and_then(|v| v.as_str())
+                                        .unwrap_or("pending")
+                                        .to_string(),
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    worker.emit(WorkerEvent::Todo {
+                        thread_id: thread_id.to_string(),
+                        todos,
+                    });
+                }
+                "context_compacted" => {
+                    let summarized = data
+                        .get("summarized_messages")
+                        .and_then(|v| v.as_u64())
+                        .unwrap_or(0);
+                    worker.emit(WorkerEvent::Activity {
+                        thread_id: thread_id.to_string(),
+                        entry: ActivityEntry::new(
+                            "context",
+                            "Context compacted",
+                            format!("{summarized} earlier messages summarized"),
+                        ),
+                    });
+                }
+                "tool_result" => {
+                    let tool = data.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
+                    let content = data.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                    let is_error = data.get("is_error").and_then(|v| v.as_bool()).unwrap_or(false);
+                    let mut entry = ActivityEntry::new("tool", format!("Tool · {tool}"), content.to_string());
+                    if is_error {
+                        entry = entry.error();
+                    }
+                    worker.emit(WorkerEvent::Activity {
+                        thread_id: thread_id.to_string(),
+                        entry,
+                    });
+                }
+                "tool_error" => {
+                    let tool = data.get("tool").and_then(|v| v.as_str()).unwrap_or("tool");
+                    let err = data.get("error").and_then(|v| v.as_str()).unwrap_or("");
+                    worker.emit(WorkerEvent::Activity {
+                        thread_id: thread_id.to_string(),
+                        entry: ActivityEntry::new("tool_error", format!("Tool error · {tool}"), err.to_string()).error(),
+                    });
+                }
+                "approval_request" => {
+                    let tool = data.get("tool").and_then(|v| v.as_str()).unwrap_or("tool");
+                    worker.emit(WorkerEvent::Activity {
+                        thread_id: thread_id.to_string(),
+                        entry: ActivityEntry::new("approval", "Approval requested", format!("Tool: {tool}")),
+                    });
+                }
+                "mcp_tools" => {
+                    worker.emit(WorkerEvent::Activity {
+                        thread_id: thread_id.to_string(),
+                        entry: ActivityEntry::new("mcp", "MCP tools attached", data.to_string()),
+                    });
+                }
+                _ => {}
+            }
+            false
+        }
+        "error" => {
+            let name = frame.data.get("name").and_then(|v| v.as_str()).unwrap_or("RunError");
+            let message = frame.data.get("message").and_then(|v| v.as_str()).unwrap_or("Run failed.");
+            worker.emit(WorkerEvent::RunError {
+                thread_id: thread_id.to_string(),
+                run_id: run_id.to_string(),
+                name: name.to_string(),
+                message: message.to_string(),
+            });
+            false
+        }
+        "end" => {
+            let status = frame
+                .data
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("success")
+                .to_string();
+            let error = frame.data.get("error").and_then(|v| v.as_str()).map(String::from);
+            let stop_reason = frame.data.get("stop_reason").and_then(|v| v.as_str()).map(String::from);
+            let title = frame.data.get("title").and_then(|v| v.as_str()).map(String::from);
+            let usage = frame
+                .data
+                .get("usage")
+                .and_then(UsageInfo::from_value)
+                .or(*last_usage);
+            worker.emit(WorkerEvent::RunFinished {
+                thread_id: thread_id.to_string(),
+                run_id: run_id.to_string(),
+                status,
+                error,
+                stop_reason,
+                title,
+                usage,
+            });
+            true
+        }
+        _ => false,
+    }
+}
+
+async fn worker_main(
+    config: AppConfig,
+    root: PathBuf,
+    mut commands: mpsc::UnboundedReceiver<WorkerCommand>,
+    events: mpsc::UnboundedSender<WorkerEvent>,
+) {
+    let config = Arc::new(config);
+    let manager = match RunManager::new((*config).clone(), &root) {
+        Ok(m) => Arc::new(m),
+        Err(e) => {
+            let _ = events.unbounded_send(WorkerEvent::Error { message: format!("failed to open runtime: {e}") });
+            return;
+        }
+    };
+    let skill_store = Arc::new(SkillStore::from_config(&config.skills, &root));
+    let memory_store = if config.memory.enabled {
+        let path = root.join(&config.memory.path);
+        Some(Arc::new(MemoryStore::new(path, config.memory.max_entries, config.memory.max_entry_chars)))
+    } else {
+        None
+    };
+    let worker = Arc::new(Worker { manager, config: config.clone(), skill_store, memory_store, events });
+    let models = models_from_config(&config);
+    let db_path = worker.manager.config().resolve_path(&root, &worker.manager.config().storage.path);
+    worker.emit(WorkerEvent::Ready {
+        models,
+        default_model: config.default_model_name().map(String::from),
+        root: root.display().to_string(),
+        db_path: db_path.display().to_string(),
+    });
+    worker.load_threads();
+    worker.load_skills();
+    worker.load_memory(None);
+    worker.load_projects();
+
+    while let Some(cmd) = commands.next().await {
+        worker.handle_command(cmd);
+    }
+}
+
+/// UI-facing status label for a run status string.
+pub fn status_label(status: &str) -> &'static str {
+    match status {
+        "pending" => "Queued",
+        "running" => "Running",
+        "success" => "Done",
+        "error" => "Error",
+        "cancelled" => "Cancelled",
+        "interrupted" => "Interrupted",
+        _ => "Idle",
+    }
+}
+
+/// Convert a core RunStatus into display string.
+pub fn run_status_str(status: RunStatus) -> &'static str {
+    status.as_str()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use futures::StreamExt;
+    use mortenx_core::config::parse_config_str;
+    use std::time::Duration;
+
+    fn mock_config() -> AppConfig {
+        parse_config_str(
+            r#"
+models:
+  - name: "mock"
+    provider: "mock"
+    model: "mock-1"
+default_model: "mock"
+"#,
+        )
+        .unwrap()
+    }
+
+    async fn next_event(rx: &mut mpsc::UnboundedReceiver<WorkerEvent>) -> WorkerEvent {
+        tokio::time::timeout(Duration::from_secs(10), rx.next())
+            .await
+            .expect("timed out waiting for worker event")
+            .expect("worker channel closed")
+    }
+
+    async fn wait_for<F>(rx: &mut mpsc::UnboundedReceiver<WorkerEvent>, mut pred: F) -> WorkerEvent
+    where
+        F: FnMut(&WorkerEvent) -> bool,
+    {
+        loop {
+            let ev = next_event(rx).await;
+            if pred(&ev) {
+                return ev;
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn bridge_initializes_and_lists_empty_state() {
+        let dir = tempfile::tempdir().unwrap();
+        let Bridge { commands: _commands, mut events } =
+            Bridge::spawn(mock_config(), dir.path().to_path_buf());
+        let ready = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Ready { .. })).await;
+        if let WorkerEvent::Ready { models, default_model, db_path, .. } = ready {
+            assert_eq!(models.len(), 1);
+            assert_eq!(models[0].name, "mock");
+            assert_eq!(models[0].model, "mock-1");
+            assert_eq!(default_model.as_deref(), Some("mock"));
+            assert!(db_path.ends_with(".mortenx/mortenx.db"));
+        } else {
+            panic!("expected ready");
+        }
+        let ev = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Threads { .. })).await;
+        if let WorkerEvent::Threads { threads } = ev {
+            assert!(threads.is_empty());
+        }
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Skills { .. })).await;
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Memory { .. })).await;
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Projects { .. })).await;
+    }
+
+    #[tokio::test]
+    async fn bridge_creates_and_selects_thread() {
+        let dir = tempfile::tempdir().unwrap();
+        let Bridge { commands, mut events } = Bridge::spawn(mock_config(), dir.path().to_path_buf());
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Ready { .. })).await;
+        commands.unbounded_send(WorkerCommand::CreateThread { title: Some("Hello Desktop".into()) });
+        let created = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::ThreadCreated { .. })).await;
+        let thread_id = if let WorkerEvent::ThreadCreated { thread } = created {
+            assert_eq!(thread.title, "Hello Desktop");
+            thread.id
+        } else {
+            unreachable!()
+        };
+        commands.unbounded_send(WorkerCommand::SelectThread { thread_id: thread_id.clone() });
+        let selected = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::ThreadSelected { .. })).await;
+        if let WorkerEvent::ThreadSelected { thread, messages, artifacts } = selected {
+            assert_eq!(thread.id, thread_id);
+            assert!(messages.is_empty());
+            assert!(artifacts.is_empty());
+        }
+        commands.unbounded_send(WorkerCommand::DeleteThread { thread_id: thread_id.clone() });
+        let deleted = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::ThreadDeleted { .. })).await;
+        if let WorkerEvent::ThreadDeleted { thread_id: tid } = deleted {
+            assert_eq!(tid, thread_id);
+        }
+    }
+
+    #[tokio::test]
+    async fn bridge_send_message_streams_transcript_title_and_finish() {
+        let dir = tempfile::tempdir().unwrap();
+        let Bridge { commands, mut events } = Bridge::spawn(mock_config(), dir.path().to_path_buf());
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Ready { .. })).await;
+        commands.unbounded_send(WorkerCommand::SendMessage {
+            thread_id: None,
+            text: "hello desktop".into(),
+            model: None,
+        });
+        let mut transcripts: Vec<Vec<UiMessage>> = Vec::new();
+        let mut title: Option<String> = None;
+        let finished: (String, String, String);
+        let mut thread_id_seen: Option<String> = None;
+        let mut usage_seen = false;
+        loop {
+            let ev = next_event(&mut events).await;
+            match ev {
+                WorkerEvent::ThreadSelected { thread, .. } => {
+                    thread_id_seen = Some(thread.id);
+                }
+                WorkerEvent::RunStarted { thread_id, run_id, .. } => {
+                    thread_id_seen = Some(thread_id);
+                    assert!(!run_id.is_empty());
+                }
+                WorkerEvent::Transcript { messages, .. } => transcripts.push(messages),
+                WorkerEvent::Title { title: t, .. } => title = Some(t),
+                WorkerEvent::Usage { .. } => usage_seen = true,
+                WorkerEvent::RunFinished { thread_id, run_id, status, error: _, title: ft, .. } => {
+                    finished = (thread_id, run_id, status);
+                    if title.is_none() {
+                        title = ft;
+                    }
+                    break;
+                }
+                WorkerEvent::Error { message } => panic!("worker error: {message}"),
+                _ => {}
+            }
+        }
+        assert!(usage_seen);
+        assert_eq!(title.as_deref(), Some("hello desktop"));
+        let (thread_id, _run_id, status) = finished;
+        assert_eq!(status, "success");
+        assert_eq!(thread_id_seen.as_deref(), Some(thread_id.as_str()));
+        // First transcript has optimistic user message; final transcript has assistant echo.
+        assert_eq!(transcripts[0].last().unwrap().content, "hello desktop");
+        let last = transcripts.last().unwrap();
+        assert!(last.iter().any(|m| m.role == "user" && m.content == "hello desktop"));
+        assert!(last
+            .iter()
+            .any(|m| m.role == "assistant" && m.content.contains("[mock] hello desktop")));
+
+        // Select thread later loads persisted checkpoint transcript.
+        commands.unbounded_send(WorkerCommand::SelectThread { thread_id: thread_id.clone() });
+        let selected = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::ThreadSelected { .. })).await;
+        if let WorkerEvent::ThreadSelected { thread, messages, .. } = selected {
+            assert_eq!(thread.title, "hello desktop");
+            assert_eq!(messages.len(), 2);
+            assert!(messages[1].content.contains("[mock] hello desktop"));
+        }
+    }
+
+    #[tokio::test]
+    async fn bridge_manages_skills_memory_projects_and_artifacts() {
+        let dir = tempfile::tempdir().unwrap();
+        let Bridge { commands, mut events } = Bridge::spawn(mock_config(), dir.path().to_path_buf());
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Ready { .. })).await;
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Skills { .. })).await;
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Memory { .. })).await;
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Projects { .. })).await;
+
+        // Skills create/list/delete
+        commands.unbounded_send(WorkerCommand::CreateSkill {
+            name: "Research".into(),
+            description: "Deep research".into(),
+            body: "Step 1".into(),
+        });
+        let ev = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Skills { skills } if !skills.is_empty())).await;
+        if let WorkerEvent::Skills { skills } = ev {
+            assert_eq!(skills[0].name, "research");
+            assert_eq!(skills[0].body, "Step 1");
+        }
+        commands.unbounded_send(WorkerCommand::DeleteSkill { name: "research".into() });
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Skills { skills } if skills.is_empty())).await;
+
+        // Memory add/search/delete
+        commands.unbounded_send(WorkerCommand::AddMemory { content: "User likes Rust".into(), category: Some("pref".into()) });
+        let ev = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Memory { items, .. } if !items.is_empty())).await;
+        let mem_id = if let WorkerEvent::Memory { items, .. } = ev {
+            assert_eq!(items[0].content, "User likes Rust");
+            items[0].id.clone()
+        } else {
+            unreachable!()
+        };
+        commands.unbounded_send(WorkerCommand::SearchMemory { query: "rust".into() });
+        let ev = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Memory { query: Some(_), .. })).await;
+        if let WorkerEvent::Memory { items, query } = ev {
+            assert_eq!(query.as_deref(), Some("rust"));
+            assert_eq!(items.len(), 1);
+        }
+        commands.unbounded_send(WorkerCommand::DeleteMemory { id: mem_id });
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Memory { items, query: None } if items.is_empty())).await;
+
+        // Projects create/archive/restore/trash
+        commands.unbounded_send(WorkerCommand::CreateProject { name: "Demo".into(), description: "desc".into() });
+        let ev = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Projects { projects } if !projects.is_empty())).await;
+        let proj_id = if let WorkerEvent::Projects { projects } = ev {
+            assert_eq!(projects[0].name, "Demo");
+            projects[0].id.clone()
+        } else {
+            unreachable!()
+        };
+        commands.unbounded_send(WorkerCommand::ArchiveProject { id: proj_id.clone(), archive: true });
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Projects { projects } if projects.iter().any(|p| p.status == "archived"))).await;
+        commands.unbounded_send(WorkerCommand::ArchiveProject { id: proj_id.clone(), archive: false });
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Projects { projects } if projects.iter().any(|p| p.status == "active"))).await;
+        commands.unbounded_send(WorkerCommand::TrashProject { id: proj_id.clone() });
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Projects { projects } if projects.iter().any(|p| p.trashed_at.is_some()))).await;
+
+        // Artifacts: create thread and write a file in its workspace
+        commands.unbounded_send(WorkerCommand::CreateThread { title: None });
+        let created = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::ThreadCreated { .. })).await;
+        let thread_id = if let WorkerEvent::ThreadCreated { thread } = created { thread.id } else { unreachable!() };
+        let ws_dir = dir.path().canonicalize().unwrap().join(".mortenx/workspace").join(&thread_id);
+        std::fs::create_dir_all(&ws_dir).unwrap();
+        std::fs::write(ws_dir.join("note.txt"), "artifact preview").unwrap();
+        commands.unbounded_send(WorkerCommand::RefreshArtifacts { thread_id: thread_id.clone() });
+        let ev = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Artifacts { artifacts, .. } if !artifacts.is_empty())).await;
+        if let WorkerEvent::Artifacts { artifacts, .. } = ev {
+            assert_eq!(artifacts[0].path, "note.txt");
+            assert_eq!(artifacts[0].size, 16);
+        }
+        commands.unbounded_send(WorkerCommand::ReadArtifact { thread_id: thread_id.clone(), path: "note.txt".into() });
+        let ev = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::ArtifactContent { .. })).await;
+        if let WorkerEvent::ArtifactContent { content, .. } = ev {
+            assert_eq!(content, "artifact preview");
+        }
+        // traversal blocked
+        commands.unbounded_send(WorkerCommand::ReadArtifact { thread_id, path: "../secret.txt".into() });
+        let ev = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Error { .. })).await;
+        if let WorkerEvent::Error { message } = ev {
+            assert!(!message.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn status_helpers() {
+        assert_eq!(status_label("running"), "Running");
+        assert_eq!(status_label("weird"), "Idle");
+        assert_eq!(run_status_str(RunStatus::Success), "success");
+    }
+}

@@ -1,0 +1,406 @@
+use std::path::{Path, PathBuf};
+
+use mortenx_core::config::ModelConfig;
+use mortenx_core::{AppConfig, Message, Role, Usage};
+use serde_json::Value;
+
+/// Tool call attached to an assistant message (display summary).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiToolCall {
+    pub id: String,
+    pub name: String,
+    pub arguments: String,
+}
+
+/// UI-friendly message projection (system/hidden messages are omitted).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UiMessage {
+    pub id: String,
+    pub role: String,
+    pub content: String,
+    pub tool_calls: Vec<UiToolCall>,
+    pub tool_name: Option<String>,
+    pub tool_call_id: Option<String>,
+    pub is_error: bool,
+}
+
+impl UiMessage {
+    pub fn from_core(message: &Message) -> Option<Self> {
+        if message.hidden || message.role == Role::System {
+            return None;
+        }
+        let tool_calls = message
+            .tool_calls
+            .iter()
+            .map(|c| UiToolCall {
+                id: c.id.clone(),
+                name: c.name.clone(),
+                arguments: serde_json::to_string_pretty(&c.arguments).unwrap_or_else(|_| c.arguments.to_string()),
+            })
+            .collect();
+        Some(Self {
+            id: message.id.clone().unwrap_or_else(|| mortenx_core::new_id("ui_msg")),
+            role: message.role.as_str().to_string(),
+            content: message.text(),
+            tool_calls,
+            tool_name: message.name.clone(),
+            tool_call_id: message.tool_call_id.clone(),
+            is_error: message
+                .metadata
+                .get("is_error")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false),
+        })
+    }
+
+    pub fn user(content: impl Into<String>) -> Self {
+        Self {
+            id: mortenx_core::new_id("ui_msg"),
+            role: "user".into(),
+            content: content.into(),
+            tool_calls: Vec::new(),
+            tool_name: None,
+            tool_call_id: None,
+            is_error: false,
+        }
+    }
+}
+
+pub fn ui_messages_from_core(messages: &[Message]) -> Vec<UiMessage> {
+    messages.iter().filter_map(UiMessage::from_core).collect()
+}
+
+/// Sidebar thread summary.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadSummary {
+    pub id: String,
+    pub title: String,
+    pub updated_at: String,
+    pub created_at: String,
+}
+
+impl From<&mortenx_runtime::ThreadRecord> for ThreadSummary {
+    fn from(t: &mortenx_runtime::ThreadRecord) -> Self {
+        Self {
+            id: t.id.clone(),
+            title: t
+                .title
+                .clone()
+                .filter(|s| !s.trim().is_empty())
+                .unwrap_or_else(|| "New Conversation".into()),
+            updated_at: t.updated_at.clone(),
+            created_at: t.created_at.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtifactInfo {
+    pub path: String,
+    pub size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SkillInfo {
+    pub name: String,
+    pub description: String,
+    pub body: String,
+    pub allowed_tools: Vec<String>,
+}
+
+impl From<&mortenx_harness::Skill> for SkillInfo {
+    fn from(s: &mortenx_harness::Skill) -> Self {
+        Self {
+            name: s.name.clone(),
+            description: s.description.clone(),
+            body: s.body.clone(),
+            allowed_tools: s.allowed_tools.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MemoryItem {
+    pub id: String,
+    pub content: String,
+    pub category: Option<String>,
+    pub created_at: String,
+}
+
+impl From<&mortenx_harness::MemoryEntry> for MemoryItem {
+    fn from(e: &mortenx_harness::MemoryEntry) -> Self {
+        Self {
+            id: e.id.clone(),
+            content: e.content.clone(),
+            category: e.category.clone(),
+            created_at: e.created_at.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectItem {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub instructions: String,
+    pub status: String,
+    pub trashed_at: Option<String>,
+    pub updated_at: String,
+}
+
+impl From<&mortenx_runtime::Project> for ProjectItem {
+    fn from(p: &mortenx_runtime::Project) -> Self {
+        Self {
+            id: p.id.clone(),
+            name: p.name.clone(),
+            description: p.description.clone(),
+            instructions: p.instructions.clone(),
+            status: p.status.clone(),
+            trashed_at: p.trashed_at.clone(),
+            updated_at: p.updated_at.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct UsageInfo {
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+}
+
+impl UsageInfo {
+    pub fn from_usage(u: &Usage) -> Self {
+        Self {
+            input_tokens: u.input_tokens,
+            output_tokens: u.output_tokens,
+            total_tokens: u.total(),
+        }
+    }
+
+    pub fn from_value(v: &Value) -> Option<Self> {
+        let obj = v.as_object()?;
+        let input = obj
+            .get("input_tokens")
+            .or_else(|| obj.get("prompt_tokens"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let output = obj
+            .get("output_tokens")
+            .or_else(|| obj.get("completion_tokens"))
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
+        let total = obj
+            .get("total_tokens")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(input + output);
+        Some(Self { input_tokens: input, output_tokens: output, total_tokens: total })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TodoView {
+    pub id: String,
+    pub content: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ActivityEntry {
+    pub id: String,
+    pub kind: String,
+    pub title: String,
+    pub detail: String,
+    pub is_error: bool,
+    pub created_at: String,
+}
+
+impl ActivityEntry {
+    pub fn new(kind: impl Into<String>, title: impl Into<String>, detail: impl Into<String>) -> Self {
+        Self {
+            id: mortenx_core::new_id("act"),
+            kind: kind.into(),
+            title: title.into(),
+            detail: detail.into(),
+            is_error: false,
+            created_at: mortenx_core::now_rfc3339(),
+        }
+    }
+
+    pub fn error(mut self) -> Self {
+        self.is_error = true;
+        self
+    }
+}
+
+/// Model option shown in the UI model selector.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModelInfo {
+    pub name: String,
+    pub display_name: String,
+    pub provider: String,
+    pub model: String,
+    pub supports_tools: bool,
+    pub supports_vision: bool,
+    pub thinking: bool,
+    pub is_default: bool,
+}
+
+impl ModelInfo {
+    pub fn from_config(m: &ModelConfig, default_name: Option<&str>) -> Self {
+        Self {
+            name: m.name.clone(),
+            display_name: m.display_name.clone().unwrap_or_else(|| m.name.clone()),
+            provider: m.provider.clone(),
+            model: m.model.clone(),
+            supports_tools: m.supports_tools,
+            supports_vision: m.supports_vision,
+            thinking: m.thinking,
+            is_default: default_name == Some(m.name.as_str()),
+        }
+    }
+}
+
+pub fn models_from_config(config: &AppConfig) -> Vec<ModelInfo> {
+    let default_name = config.default_model_name();
+    config
+        .models
+        .iter()
+        .map(|m| ModelInfo::from_config(m, default_name))
+        .collect()
+}
+
+pub fn validate_thread_id(thread_id: &str) -> bool {
+    !thread_id.is_empty()
+        && thread_id.len() <= 128
+        && thread_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// Resolve desktop configuration from explicit paths / environment / defaults.
+pub fn resolve_desktop_config(root: Option<PathBuf>, config_path: Option<PathBuf>) -> (AppConfig, PathBuf, PathBuf) {
+    let root = root.unwrap_or_else(|| {
+        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    });
+    let root = root.canonicalize().unwrap_or(root);
+    let config_path = match config_path {
+        Some(p) if p.is_absolute() => p,
+        Some(p) => root.join(p),
+        None => match std::env::var("MORTENX_CONFIG") {
+            Ok(p) if !p.is_empty() => {
+                let p = PathBuf::from(p);
+                if p.is_absolute() { p } else { root.join(p) }
+            }
+            _ => root.join("config.yaml"),
+        },
+    };
+    let config = if config_path.exists() {
+        mortenx_core::load_config(&config_path).unwrap_or_else(|e| {
+            tracing::warn!(error = %e, "failed to load config, falling back to default mock config");
+            default_desktop_config()
+        })
+    } else {
+        default_desktop_config()
+    };
+    (config, root, config_path)
+}
+
+/// Default offline configuration with a mock model.
+pub fn default_desktop_config() -> AppConfig {
+    let mut cfg = AppConfig::default();
+    if cfg.models.is_empty() {
+        cfg.models.push(ModelConfig {
+            name: "mock".into(),
+            display_name: Some("Mock Model (offline)".into()),
+            provider: "mock".into(),
+            model: "mock-1".into(),
+            supports_tools: true,
+            ..Default::default()
+        });
+        cfg.default_model = Some("mock".into());
+    }
+    cfg
+}
+
+/// Check whether a path exists (used for settings display).
+pub fn path_display(path: &Path) -> String {
+    path.display().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use mortenx_core::ToolCall;
+
+    #[test]
+    fn converts_core_messages_filters_system_and_hidden() {
+        let mut hidden = Message::assistant("secret");
+        hidden.hidden = true;
+        let msgs = vec![
+            Message::system("sys"),
+            Message::user("hello"),
+            hidden,
+            Message::assistant_tool_calls(
+                "".into(),
+                vec![ToolCall::new("c1", "read_file", serde_json::json!({"path":"a.txt"}))],
+            ),
+            Message::tool_result("c1", "read_file", "content"),
+        ];
+        let ui = ui_messages_from_core(&msgs);
+        assert_eq!(ui.len(), 3);
+        assert_eq!(ui[0].role, "user");
+        assert_eq!(ui[1].role, "assistant");
+        assert_eq!(ui[1].tool_calls.len(), 1);
+        assert_eq!(ui[1].tool_calls[0].name, "read_file");
+        assert_eq!(ui[2].role, "tool");
+        assert_eq!(ui[2].tool_name.as_deref(), Some("read_file"));
+    }
+
+    #[test]
+    fn model_info_preserves_local_name_and_wire_model() {
+        let cfg = mortenx_core::config::parse_config_str(
+            r#"
+models:
+  - name: local-display
+    display_name: Local Display
+    provider: openai
+    model: cloud-wire-model
+default_model: local-display
+"#,
+        )
+        .unwrap();
+        let models = models_from_config(&cfg);
+        assert_eq!(models.len(), 1);
+        assert_eq!(models[0].name, "local-display");
+        assert_eq!(models[0].model, "cloud-wire-model");
+        assert!(models[0].is_default);
+    }
+
+    #[test]
+    fn resolves_default_config_when_missing() {
+        let dir = tempfile::tempdir().unwrap();
+        let (cfg, root, path) = resolve_desktop_config(Some(dir.path().to_path_buf()), None);
+        assert_eq!(root, dir.path().canonicalize().unwrap());
+        assert_eq!(path, root.join("config.yaml"));
+        assert_eq!(cfg.default_model_name(), Some("mock"));
+        assert_eq!(cfg.model(None).unwrap().model, "mock-1");
+    }
+
+    #[test]
+    fn usage_parsing_from_frame_values() {
+        let u = UsageInfo::from_value(&serde_json::json!({"input_tokens": 10, "output_tokens": 5, "total_tokens": 15})).unwrap();
+        assert_eq!(u.total_tokens, 15);
+        let u = UsageInfo::from_value(&serde_json::json!({"prompt_tokens": 3, "completion_tokens": 4})).unwrap();
+        assert_eq!(u.total_tokens, 7);
+        assert!(UsageInfo::from_value(&serde_json::json!("nope")).is_none());
+    }
+
+    #[test]
+    fn thread_id_validation() {
+        assert!(validate_thread_id("thread_abc-123"));
+        assert!(!validate_thread_id("../evil"));
+        assert!(!validate_thread_id(""));
+    }
+}

@@ -3796,6 +3796,7 @@ dependencies = [
 name = "mortenx-desktop"
 version = "0.1.0"
 dependencies = [
+ "clap",
  "futures",
  "gpui-kit",
  "mortenx-core",
@@ -3805,6 +3806,7 @@ dependencies = [
  "parking_lot",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
  "tracing",
  "tracing-subscriber",
