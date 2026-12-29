@@ -931,4 +931,74 @@ async fn project_threads_and_shared_uploads_flow() {
     )
     .await;
     assert_eq!(parse(&bytes)["threads"].as_array().unwrap().len(), 1);
+
+    // Move semantics: assigning a thread to another project moves it out of the old one.
+    let (status, _, bytes) = send(
+        &app,
+        req_json(Method::POST, "/api/projects", json!({"name": "SecondProj"})),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let pid2 = parse(&bytes)["id"].as_str().unwrap().to_string();
+    let (status, _, bytes) = send(
+        &app,
+        req_json(
+            Method::POST,
+            &format!("/api/projects/{pid2}/threads"),
+            json!({"thread_id": new_tid}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(parse(&bytes)["thread"]["project_id"], pid2);
+    let (_, _, bytes) = send(
+        &app,
+        Request::builder()
+            .uri(format!("/api/projects/{pid}/threads"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(parse(&bytes)["threads"].as_array().unwrap().len(), 0);
+    let (_, _, bytes) = send(
+        &app,
+        Request::builder()
+            .uri(format!("/api/projects/{pid2}/threads"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    let moved = parse(&bytes);
+    assert_eq!(moved["threads"].as_array().unwrap().len(), 1);
+    assert_eq!(moved["threads"][0]["id"], new_tid);
+
+    // The moved thread now sees the new project's shared workspace, not the old one.
+    let (_, _, bytes) = send(
+        &app,
+        Request::builder()
+            .uri(format!("/api/threads/{new_tid}/artifacts"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert!(parse(&bytes)["artifacts"].as_array().unwrap().is_empty());
+    let (status, _, _) = send(
+        &app,
+        req_json(
+            Method::POST,
+            &format!("/api/projects/{pid2}/uploads"),
+            json!({"name": "moved.txt", "content": "new project data"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, _, bytes) = send(
+        &app,
+        Request::builder()
+            .uri(format!("/api/threads/{new_tid}/artifacts/shared/moved.txt"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(String::from_utf8(bytes).unwrap(), "new project data");
 }

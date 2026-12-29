@@ -109,6 +109,7 @@ pub struct MortenxApp {
     active_project_id: Option<String>,
     project_upload_name: Entity<InputState>,
     project_upload_content: Entity<TextareaState>,
+    thread_project_menu: Option<String>,
 
     error_banner: Option<String>,
     _subscriptions: Vec<Subscription>,
@@ -269,6 +270,7 @@ impl MortenxApp {
             active_project_id: None,
             project_upload_name,
             project_upload_content,
+            thread_project_menu: None,
             error_banner: None,
             _subscriptions: vec![search_sub, composer_sub, memory_search_sub],
         }
@@ -1061,7 +1063,23 @@ impl MortenxApp {
                 let row_hover = theme.list_hover;
                 let tid = thread.id.clone();
                 let tid_del = thread.id.clone();
+                let tid_move = thread.id.clone();
+                let menu_open = self.thread_project_menu.as_deref() == Some(thread.id.as_str());
+                let project_label = thread
+                    .project_id
+                    .as_ref()
+                    .and_then(|pid| self.projects.iter().find(|p| &p.id == pid))
+                    .map(|p| p.name.clone());
                 let updated = short_time(&thread.updated_at);
+                let subtitle = if is_running_thread {
+                    tf(tr.working_elapsed, &[&updated])
+                } else {
+                    updated
+                };
+                let subtitle = match project_label {
+                    Some(name) => format!("{subtitle} · {name}"),
+                    None => subtitle,
+                };
                 list = list.child(
                     h_flex()
                         .id(SharedString::from(format!("thread-row-{}", thread.id)))
@@ -1100,13 +1118,27 @@ impl MortenxApp {
                                             } else {
                                                 theme.muted_foreground
                                             })
-                                            .child(if is_running_thread {
-                                                tf(tr.working_elapsed, &[&updated])
-                                            } else {
-                                                updated
-                                            }),
+                                            .text_ellipsis()
+                                            .child(subtitle),
                                     ),
                             ),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("move-{}", thread.id)))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Folder)
+                                .tooltip(tr.move_to_project)
+                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                    if this.thread_project_menu.as_deref()
+                                        == Some(tid_move.as_str())
+                                    {
+                                        this.thread_project_menu = None;
+                                    } else {
+                                        this.thread_project_menu = Some(tid_move.clone());
+                                    }
+                                    cx.notify();
+                                })),
                         )
                         .child(
                             Button::new(SharedString::from(format!("del-{}", thread.id)))
@@ -1119,6 +1151,100 @@ impl MortenxApp {
                                 })),
                         ),
                 );
+                if menu_open {
+                    let current_project = thread.project_id.clone();
+                    let mut menu = v_flex()
+                        .gap_1()
+                        .mx_2()
+                        .mb_2()
+                        .p_2()
+                        .rounded(theme.radius)
+                        .bg(theme.colors.list)
+                        .border_1()
+                        .border_color(theme.border);
+                    menu = menu.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(tr.move_to_project),
+                    );
+                    // Move out of any project.
+                    let out_tid = thread.id.clone();
+                    let is_none = current_project.is_none();
+                    menu = menu.child(
+                        Button::new(SharedString::from(format!(
+                            "move-thread-none-{}",
+                            thread.id
+                        )))
+                        .ghost()
+                        .xsmall()
+                        .w_full()
+                        .label(if is_none {
+                            format!("{} · {}", tr.no_project, tr.project_current_badge)
+                        } else {
+                            tr.no_project.to_string()
+                        })
+                        .on_click(cx.listener(
+                            move |this, _, _window, cx| {
+                                this.commands
+                                    .unbounded_send(WorkerCommand::AssignThreadToProject {
+                                        thread_id: out_tid.clone(),
+                                        project_id: None,
+                                    })
+                                    .ok();
+                                this.thread_project_menu = None;
+                                cx.notify();
+                            },
+                        )),
+                    );
+                    let projects: Vec<ProjectItem> = self
+                        .projects
+                        .iter()
+                        .filter(|p| p.trashed_at.is_none())
+                        .cloned()
+                        .collect();
+                    if projects.is_empty() {
+                        menu = menu.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(tr.no_projects),
+                        );
+                    }
+                    for project in projects {
+                        let pid = project.id.clone();
+                        let target_tid = thread.id.clone();
+                        let is_current = current_project.as_deref() == Some(project.id.as_str());
+                        let label = if is_current {
+                            format!("{} · {}", project.name, tr.project_current_badge)
+                        } else {
+                            project.name.clone()
+                        };
+                        menu = menu.child(
+                            Button::new(SharedString::from(format!(
+                                "move-thread-{}-{}",
+                                thread.id, project.id
+                            )))
+                            .ghost()
+                            .xsmall()
+                            .w_full()
+                            .label(label)
+                            .on_click(cx.listener(
+                                move |this, _, _window, cx| {
+                                    this.commands
+                                        .unbounded_send(WorkerCommand::AssignThreadToProject {
+                                            thread_id: target_tid.clone(),
+                                            project_id: Some(pid.clone()),
+                                        })
+                                        .ok();
+                                    this.thread_project_menu = None;
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    list = list.child(menu);
+                }
             }
             sidebar = sidebar.child(div().flex_1().min_h_0().child(list));
         } else {
@@ -3879,7 +4005,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn app_renders_navigates_and_streams_ui(cx: &mut TestAppContext) {
-        use crate::types::{models_from_config, ThreadSummary, UiMessage, UsageInfo};
+        use crate::types::{models_from_config, ProjectItem, ThreadSummary, UiMessage, UsageInfo};
         use futures::channel::mpsc;
 
         cx.update(gpui_kit::init);
@@ -4112,6 +4238,50 @@ mod tests {
             assert!(window.try_find("toggle-right-panel").is_some());
         })
         .unwrap();
+
+        // Move-thread menu: the small folder button after the thread tab expands
+        // a project list; choosing a project emits the move command.
+        let project = ProjectItem {
+            id: "proj_ui_test".into(),
+            name: "UI Project".into(),
+            description: String::new(),
+            instructions: String::new(),
+            status: "active".into(),
+            trashed_at: None,
+            updated_at: "2026-01-01T00:00:00.000Z".into(),
+        };
+        evt_tx
+            .unbounded_send(WorkerEvent::Projects {
+                projects: vec![project],
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(AnyWindowHandle::from(handle), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("move-thread_ui_test").is_some());
+            window.click("move-thread_ui_test", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("move-thread-none-thread_ui_test").is_some());
+            assert!(window
+                .try_find("move-thread-thread_ui_test-proj_ui_test")
+                .is_some());
+            window.click("move-thread-thread_ui_test-proj_ui_test", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let moved = loop {
+            match cmd_rx.try_recv() {
+                Ok(WorkerCommand::AssignThreadToProject {
+                    thread_id,
+                    project_id,
+                }) => break (thread_id, project_id),
+                Ok(_) => continue,
+                Err(_) => panic!("move menu should emit AssignThreadToProject"),
+            }
+        };
+        assert_eq!(moved.0, "thread_ui_test");
+        assert_eq!(moved.1.as_deref(), Some("proj_ui_test"));
     }
 
     #[gpui_kit::test]

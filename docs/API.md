@@ -187,7 +187,7 @@ data: <json>
 | GET/POST | `/api/projects` | 列表（`?include_archived=true&include_trashed=true`）/ 创建 `{name, description?, instructions?}` |
 | GET/PATCH/DELETE | `/api/projects/{id}` | 详情 / 更新 / 软删除进入回收站 |
 | POST | `/api/projects/{id}/archive`、`/restore` | 归档 / 恢复为 active |
-| GET/POST | `/api/projects/{id}/threads` | 项目会话列表 / 加入已有会话 `{thread_id}` 或新建会话 `{title?, metadata?}` |
+| GET/POST | `/api/projects/{id}/threads` | 项目会话列表 / 加入已有会话 `{thread_id}`（移动语义：若已属于其他项目则自动移出原项目）或新建会话 `{title?, metadata?}` |
 | DELETE | `/api/projects/{id}/threads/{thread_id}` | 将会话移出项目（`project_id` 置空） |
 | GET/POST | `/api/projects/{id}/uploads` | 项目公共数据区域文件列表 / 上传（multipart `files` 或 JSON `{name, content}` / `{files:[...]}`） |
 | DELETE | `/api/projects/{id}/uploads/{upload_id}` | 删除公共文件（同时移除磁盘文件与记录） |
