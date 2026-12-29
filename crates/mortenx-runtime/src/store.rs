@@ -256,7 +256,10 @@ impl SqliteStore {
     pub fn open_in_memory() -> Result<Self> {
         let conn = Connection::open_in_memory()
             .map_err(|e| MortenxError::Storage(format!("failed to open sqlite memory db: {e}")))?;
-        let store = Self { conn: Arc::new(Mutex::new(conn)), path: None };
+        let store = Self {
+            conn: Arc::new(Mutex::new(conn)),
+            path: None,
+        };
         store.init()?;
         Ok(store)
     }
@@ -279,7 +282,11 @@ impl SqliteStore {
     pub fn create_thread(&self, input: NewThread) -> Result<ThreadRecord> {
         let id = new_id("thread");
         let now = now_rfc3339();
-        let metadata = if input.metadata.is_null() { serde_json::json!({}) } else { input.metadata };
+        let metadata = if input.metadata.is_null() {
+            serde_json::json!({})
+        } else {
+            input.metadata
+        };
         let record = ThreadRecord {
             id: id.clone(),
             title: input.title,
@@ -320,7 +327,12 @@ impl SqliteStore {
         row.ok_or_else(|| MortenxError::NotFound(format!("thread `{id}`")))
     }
 
-    pub fn list_threads(&self, limit: usize, offset: usize, search: Option<&str>) -> Result<Vec<ThreadRecord>> {
+    pub fn list_threads(
+        &self,
+        limit: usize,
+        offset: usize,
+        search: Option<&str>,
+    ) -> Result<Vec<ThreadRecord>> {
         let conn = self.conn.lock();
         let pattern = format!("%{}%", search.unwrap_or(""));
         let mut stmt = conn
@@ -334,7 +346,10 @@ impl SqliteStore {
             )
             .map_err(|e| MortenxError::Storage(e.to_string()))?;
         let rows = stmt
-            .query_map(params![search.unwrap_or(""), pattern, limit as i64, offset as i64], row_to_thread)
+            .query_map(
+                params![search.unwrap_or(""), pattern, limit as i64, offset as i64],
+                row_to_thread,
+            )
             .map_err(|e| MortenxError::Storage(e.to_string()))?;
         let mut out = Vec::new();
         for r in rows {
@@ -411,8 +426,11 @@ impl SqliteStore {
             .map_err(|e| MortenxError::Storage(e.to_string()))?;
         conn.execute("DELETE FROM run_events WHERE thread_id = ?1", params![id])
             .map_err(|e| MortenxError::Storage(e.to_string()))?;
-        conn.execute("DELETE FROM run_event_thread_seq WHERE thread_id = ?1", params![id])
-            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        conn.execute(
+            "DELETE FROM run_event_thread_seq WHERE thread_id = ?1",
+            params![id],
+        )
+        .map_err(|e| MortenxError::Storage(e.to_string()))?;
         conn.execute("DELETE FROM checkpoints WHERE thread_id = ?1", params![id])
             .map_err(|e| MortenxError::Storage(e.to_string()))?;
         conn.execute("DELETE FROM uploads WHERE thread_id = ?1", params![id])
@@ -465,7 +483,11 @@ impl SqliteStore {
             created_at: now_rfc3339(),
             started_at: None,
             finished_at: None,
-            metadata: if metadata.is_null() { serde_json::json!({}) } else { metadata.clone() },
+            metadata: if metadata.is_null() {
+                serde_json::json!({})
+            } else {
+                metadata.clone()
+            },
             idempotency_key: idempotency_key.map(String::from),
         };
         conn.execute(
@@ -504,7 +526,9 @@ impl SqliteStore {
     pub fn get_run_in_thread(&self, thread_id: &str, run_id: &str) -> Result<RunRecord> {
         let run = self.get_run(run_id)?;
         if run.thread_id != thread_id {
-            return Err(MortenxError::NotFound(format!("run `{run_id}` in thread `{thread_id}`")));
+            return Err(MortenxError::NotFound(format!(
+                "run `{run_id}` in thread `{thread_id}`"
+            )));
         }
         Ok(run)
     }
@@ -613,7 +637,11 @@ impl SqliteStore {
         .map_err(|e| MortenxError::Storage(e.to_string()))?;
         let created_at = now_rfc3339();
         let content_json = content.to_string();
-        let metadata_json = if metadata.is_null() { serde_json::json!({}).to_string() } else { metadata.to_string() };
+        let metadata_json = if metadata.is_null() {
+            serde_json::json!({}).to_string()
+        } else {
+            metadata.to_string()
+        };
         tx.execute(
             "INSERT INTO run_events (thread_id, run_id, seq, event_type, category, content_json, metadata_json, created_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
@@ -629,7 +657,8 @@ impl SqliteStore {
             ],
         )
         .map_err(|e| MortenxError::Storage(e.to_string()))?;
-        tx.commit().map_err(|e| MortenxError::Storage(e.to_string()))?;
+        tx.commit()
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
         Ok(RunEvent {
             thread_id: thread_id.to_string(),
             run_id: run_id.to_string(),
@@ -637,7 +666,11 @@ impl SqliteStore {
             event_type: event_type.to_string(),
             category,
             content,
-            metadata: if metadata.is_null() { serde_json::json!({}) } else { metadata },
+            metadata: if metadata.is_null() {
+                serde_json::json!({})
+            } else {
+                metadata
+            },
             created_at,
         })
     }
@@ -756,7 +789,10 @@ impl SqliteStore {
             )
             .map_err(|e| MortenxError::Storage(e.to_string()))?;
         let rows = stmt
-            .query_map(params![thread_id, before_step, limit as i64], row_to_checkpoint)
+            .query_map(
+                params![thread_id, before_step, limit as i64],
+                row_to_checkpoint,
+            )
             .map_err(|e| MortenxError::Storage(e.to_string()))?;
         let mut out = Vec::new();
         for r in rows {
@@ -767,10 +803,17 @@ impl SqliteStore {
 
     // ------------------------- Projects -------------------------
 
-    pub fn create_project(&self, name: &str, description: &str, instructions: &str) -> Result<Project> {
+    pub fn create_project(
+        &self,
+        name: &str,
+        description: &str,
+        instructions: &str,
+    ) -> Result<Project> {
         let name = name.trim();
         if name.is_empty() {
-            return Err(MortenxError::InvalidInput("project name must not be empty".into()));
+            return Err(MortenxError::InvalidInput(
+                "project name must not be empty".into(),
+            ));
         }
         let now = now_rfc3339();
         let project = Project {
@@ -815,7 +858,11 @@ impl SqliteStore {
         row.ok_or_else(|| MortenxError::NotFound(format!("project `{id}`")))
     }
 
-    pub fn list_projects(&self, include_archived: bool, include_trashed: bool) -> Result<Vec<Project>> {
+    pub fn list_projects(
+        &self,
+        include_archived: bool,
+        include_trashed: bool,
+    ) -> Result<Vec<Project>> {
         let conn = self.conn.lock();
         let mut stmt = conn
             .prepare(
@@ -849,10 +896,16 @@ impl SqliteStore {
         }
         let name = name.map(|s| s.trim().to_string()).unwrap_or(existing.name);
         if name.is_empty() {
-            return Err(MortenxError::InvalidInput("project name must not be empty".into()));
+            return Err(MortenxError::InvalidInput(
+                "project name must not be empty".into(),
+            ));
         }
-        let description = description.map(String::from).unwrap_or(existing.description);
-        let instructions = instructions.map(String::from).unwrap_or(existing.instructions);
+        let description = description
+            .map(String::from)
+            .unwrap_or(existing.description);
+        let instructions = instructions
+            .map(String::from)
+            .unwrap_or(existing.instructions);
         let now = now_rfc3339();
         {
             let conn = self.conn.lock();
@@ -867,7 +920,9 @@ impl SqliteStore {
 
     pub fn set_project_status(&self, id: &str, status: &str) -> Result<Project> {
         if !matches!(status, "active" | "archived") {
-            return Err(MortenxError::InvalidInput("status must be active or archived".into()));
+            return Err(MortenxError::InvalidInput(
+                "status must be active or archived".into(),
+            ));
         }
         let now = now_rfc3339();
         {
@@ -924,32 +979,52 @@ impl SqliteStore {
     pub fn purge_project(&self, id: &str) -> Result<()> {
         let conn = self.conn.lock();
         let changed = conn
-            .execute("DELETE FROM projects WHERE id = ?1 AND trashed_at IS NOT NULL", params![id])
+            .execute(
+                "DELETE FROM projects WHERE id = ?1 AND trashed_at IS NOT NULL",
+                params![id],
+            )
             .map_err(|e| MortenxError::Storage(e.to_string()))?;
         if changed == 0 {
             return Err(MortenxError::NotFound(format!("trashed project `{id}`")));
         }
-        conn.execute("DELETE FROM project_documents WHERE project_id = ?1", params![id])
-            .map_err(|e| MortenxError::Storage(e.to_string()))?;
-        conn.execute("UPDATE threads SET project_id = NULL WHERE project_id = ?1", params![id])
-            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        conn.execute(
+            "DELETE FROM project_documents WHERE project_id = ?1",
+            params![id],
+        )
+        .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        conn.execute(
+            "UPDATE threads SET project_id = NULL WHERE project_id = ?1",
+            params![id],
+        )
+        .map_err(|e| MortenxError::Storage(e.to_string()))?;
         Ok(())
     }
 
     // ------------------------- Project documents -------------------------
 
-    pub fn add_project_document(&self, project_id: &str, name: &str, content: &str) -> Result<ProjectDocument> {
+    pub fn add_project_document(
+        &self,
+        project_id: &str,
+        name: &str,
+        content: &str,
+    ) -> Result<ProjectDocument> {
         let project = self.get_project(project_id)?;
         if project.trashed_at.is_some() {
             return Err(MortenxError::NotFound(format!("project `{project_id}`")));
         }
         let name = name.trim();
         if name.is_empty() {
-            return Err(MortenxError::InvalidInput("document name must not be empty".into()));
+            return Err(MortenxError::InvalidInput(
+                "document name must not be empty".into(),
+            ));
         }
         let now = now_rfc3339();
         let summary: Option<String> = {
-            let first_line = content.lines().find(|l| !l.trim().is_empty()).unwrap_or("").trim();
+            let first_line = content
+                .lines()
+                .find(|l| !l.trim().is_empty())
+                .unwrap_or("")
+                .trim();
             if first_line.is_empty() {
                 None
             } else {
@@ -999,7 +1074,11 @@ impl SqliteStore {
         row.ok_or_else(|| MortenxError::NotFound(format!("document `{id}`")))
     }
 
-    pub fn list_project_documents(&self, project_id: &str, limit: usize) -> Result<Vec<ProjectDocument>> {
+    pub fn list_project_documents(
+        &self,
+        project_id: &str,
+        limit: usize,
+    ) -> Result<Vec<ProjectDocument>> {
         let conn = self.conn.lock();
         let mut stmt = conn
             .prepare(
@@ -1021,7 +1100,8 @@ impl SqliteStore {
     pub fn trash_project_document(&self, id: &str) -> Result<ProjectDocument> {
         let doc = self.get_project_document(id)?;
         let now = now_rfc3339();
-        let origin = serde_json::json!({"project_id": doc.project_id, "name": doc.name}).to_string();
+        let origin =
+            serde_json::json!({"project_id": doc.project_id, "name": doc.name}).to_string();
         {
             let conn = self.conn.lock();
             conn.execute(
@@ -1030,7 +1110,11 @@ impl SqliteStore {
             )
             .map_err(|e| MortenxError::Storage(e.to_string()))?;
         }
-        Ok(ProjectDocument { trashed_at: Some(now), trash_origin: Some(origin), ..doc })
+        Ok(ProjectDocument {
+            trashed_at: Some(now),
+            trash_origin: Some(origin),
+            ..doc
+        })
     }
 
     pub fn trashed_documents(&self) -> Result<Vec<ProjectDocument>> {
@@ -1085,7 +1169,13 @@ impl SqliteStore {
 
     // ------------------------- Uploads -------------------------
 
-    pub fn add_upload(&self, thread_id: &str, name: &str, stored_path: &str, size: i64) -> Result<UploadRecord> {
+    pub fn add_upload(
+        &self,
+        thread_id: &str,
+        name: &str,
+        stored_path: &str,
+        size: i64,
+    ) -> Result<UploadRecord> {
         let record = UploadRecord {
             id: new_id("upl"),
             thread_id: thread_id.to_string(),
@@ -1135,10 +1225,14 @@ impl SqliteStore {
     pub fn create_scheduled_task(&self, input: NewScheduledTask) -> Result<ScheduledTask> {
         let name = input.name.trim();
         if name.is_empty() {
-            return Err(MortenxError::InvalidInput("scheduled task name must not be empty".into()));
+            return Err(MortenxError::InvalidInput(
+                "scheduled task name must not be empty".into(),
+            ));
         }
         if input.schedule.trim().is_empty() {
-            return Err(MortenxError::InvalidInput("schedule must not be empty".into()));
+            return Err(MortenxError::InvalidInput(
+                "schedule must not be empty".into(),
+            ));
         }
         let now = now_rfc3339();
         let task = ScheduledTask {
@@ -1227,13 +1321,19 @@ impl SqliteStore {
         let existing = self.get_scheduled_task(id)?;
         let name = name.map(|s| s.trim().to_string()).unwrap_or(existing.name);
         if name.is_empty() {
-            return Err(MortenxError::InvalidInput("scheduled task name must not be empty".into()));
+            return Err(MortenxError::InvalidInput(
+                "scheduled task name must not be empty".into(),
+            ));
         }
         let schedule = schedule.map(String::from).unwrap_or(existing.schedule);
         if schedule.trim().is_empty() {
-            return Err(MortenxError::InvalidInput("schedule must not be empty".into()));
+            return Err(MortenxError::InvalidInput(
+                "schedule must not be empty".into(),
+            ));
         }
-        let description = description.map(String::from).unwrap_or(existing.description);
+        let description = description
+            .map(String::from)
+            .unwrap_or(existing.description);
         let enabled = enabled.unwrap_or(existing.enabled);
         let prompt = prompt.map(String::from).unwrap_or(existing.prompt);
         let now = now_rfc3339();
@@ -1375,12 +1475,27 @@ mod tests {
     #[test]
     fn thread_crud_and_search() {
         let store = SqliteStore::open_in_memory().unwrap();
-        let t = store.create_thread(NewThread { title: Some("Hello".into()), ..Default::default() }).unwrap();
-        assert_eq!(store.get_thread(&t.id).unwrap().title.as_deref(), Some("Hello"));
-        let t2 = store.create_thread(NewThread { metadata: serde_json::json!({"k":1}), ..Default::default() }).unwrap();
+        let t = store
+            .create_thread(NewThread {
+                title: Some("Hello".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            store.get_thread(&t.id).unwrap().title.as_deref(),
+            Some("Hello")
+        );
+        let t2 = store
+            .create_thread(NewThread {
+                metadata: serde_json::json!({"k":1}),
+                ..Default::default()
+            })
+            .unwrap();
         assert_eq!(store.list_threads(10, 0, None).unwrap().len(), 2);
         assert_eq!(store.list_threads(10, 0, Some("Hello")).unwrap().len(), 1);
-        let updated = store.update_thread(&t2.id, Some("Renamed"), None, None).unwrap();
+        let updated = store
+            .update_thread(&t2.id, Some("Renamed"), None, None)
+            .unwrap();
         assert_eq!(updated.title.as_deref(), Some("Renamed"));
         store.delete_thread(&t.id).unwrap();
         assert!(store.get_thread(&t.id).is_err());
@@ -1393,15 +1508,45 @@ mod tests {
         let store = SqliteStore::open_in_memory().unwrap();
         let t = store.create_thread(NewThread::default()).unwrap();
         let input = serde_json::json!({"messages":[{"role":"user","content":"hi"}]});
-        let r1 = store.create_run(&t.id, &input, Some("mock"), &serde_json::json!({}), Some("key-1")).unwrap();
-        let r2 = store.create_run(&t.id, &input, Some("mock"), &serde_json::json!({}), Some("key-1")).unwrap();
+        let r1 = store
+            .create_run(
+                &t.id,
+                &input,
+                Some("mock"),
+                &serde_json::json!({}),
+                Some("key-1"),
+            )
+            .unwrap();
+        let r2 = store
+            .create_run(
+                &t.id,
+                &input,
+                Some("mock"),
+                &serde_json::json!({}),
+                Some("key-1"),
+            )
+            .unwrap();
         assert_eq!(r1.id, r2.id);
-        let conflict = store.create_run(&t.id, &serde_json::json!({"messages":[]}), Some("mock"), &serde_json::json!({}), Some("key-1"));
+        let conflict = store.create_run(
+            &t.id,
+            &serde_json::json!({"messages":[]}),
+            Some("mock"),
+            &serde_json::json!({}),
+            Some("key-1"),
+        );
         assert!(matches!(conflict, Err(MortenxError::Conflict(_))));
         store.mark_run_running(&r1.id).unwrap();
         let active = store.active_run_for_thread(&t.id).unwrap();
         assert_eq!(active.unwrap().status, RunStatus::Running);
-        store.finish_run(&r1.id, RunStatus::Success, Some(&serde_json::json!({"ok":true})), None, None).unwrap();
+        store
+            .finish_run(
+                &r1.id,
+                RunStatus::Success,
+                Some(&serde_json::json!({"ok":true})),
+                None,
+                None,
+            )
+            .unwrap();
         let done = store.get_run(&r1.id).unwrap();
         assert_eq!(done.status, RunStatus::Success);
         assert!(done.finished_at.is_some());
@@ -1413,9 +1558,36 @@ mod tests {
     fn events_seq_is_thread_global_and_monotonic() {
         let store = SqliteStore::open_in_memory().unwrap();
         let t = store.create_thread(NewThread::default()).unwrap();
-        let e1 = store.append_event(&t.id, "r1", "run.start", EventCategory::Trace, serde_json::json!({}), serde_json::json!({})).unwrap();
-        let e2 = store.append_event(&t.id, "r1", "message.assistant", EventCategory::Message, serde_json::json!({"x":1}), serde_json::json!({})).unwrap();
-        let e3 = store.append_event(&t.id, "r2", "run.start", EventCategory::Trace, serde_json::json!({}), serde_json::json!({})).unwrap();
+        let e1 = store
+            .append_event(
+                &t.id,
+                "r1",
+                "run.start",
+                EventCategory::Trace,
+                serde_json::json!({}),
+                serde_json::json!({}),
+            )
+            .unwrap();
+        let e2 = store
+            .append_event(
+                &t.id,
+                "r1",
+                "message.assistant",
+                EventCategory::Message,
+                serde_json::json!({"x":1}),
+                serde_json::json!({}),
+            )
+            .unwrap();
+        let e3 = store
+            .append_event(
+                &t.id,
+                "r2",
+                "run.start",
+                EventCategory::Trace,
+                serde_json::json!({}),
+                serde_json::json!({}),
+            )
+            .unwrap();
         assert_eq!((e1.seq, e2.seq, e3.seq), (1, 2, 3));
         let all = store.list_events(&t.id, None, 0, 100).unwrap();
         assert_eq!(all.len(), 3);
@@ -1431,8 +1603,12 @@ mod tests {
         let store = SqliteStore::open_in_memory().unwrap();
         let t = store.create_thread(NewThread::default()).unwrap();
         assert!(store.latest_checkpoint(&t.id).unwrap().is_none());
-        let c1 = store.save_checkpoint(&t.id, serde_json::json!({"messages":[1]})).unwrap();
-        let c2 = store.save_checkpoint(&t.id, serde_json::json!({"messages":[1,2]})).unwrap();
+        let c1 = store
+            .save_checkpoint(&t.id, serde_json::json!({"messages":[1]}))
+            .unwrap();
+        let c2 = store
+            .save_checkpoint(&t.id, serde_json::json!({"messages":[1,2]}))
+            .unwrap();
         assert_eq!(c1.step, 1);
         assert_eq!(c2.step, 2);
         let latest = store.latest_checkpoint(&t.id).unwrap().unwrap();
@@ -1440,7 +1616,9 @@ mod tests {
         let history = store.list_checkpoints(&t.id, 10, None).unwrap();
         assert_eq!(history.len(), 2);
         assert_eq!(history[0].step, 2);
-        let older = store.list_checkpoints(&t.id, 10, Some(&c2.checkpoint_id)).unwrap();
+        let older = store
+            .list_checkpoints(&t.id, 10, Some(&c2.checkpoint_id))
+            .unwrap();
         assert_eq!(older.len(), 2);
     }
 
@@ -1453,7 +1631,9 @@ mod tests {
         assert_eq!(archived.status, "archived");
         assert!(store.list_projects(false, false).unwrap().is_empty());
         assert_eq!(store.list_projects(true, false).unwrap().len(), 1);
-        let doc = store.add_project_document(&p.id, "notes.md", "first line\nsecond").unwrap();
+        let doc = store
+            .add_project_document(&p.id, "notes.md", "first line\nsecond")
+            .unwrap();
         assert_eq!(doc.summary.as_deref(), Some("first line"));
         assert_eq!(store.list_project_documents(&p.id, 10).unwrap().len(), 1);
         let trashed = store.trash_project_document(&doc.id).unwrap();
@@ -1488,12 +1668,21 @@ mod tests {
             .unwrap();
         assert_eq!(store.list_scheduled_tasks().unwrap().len(), 1);
         let updated = store
-            .update_scheduled_task(&task.id, Some("weekly"), None, Some("0 9 * * 1"), Some(false), None)
+            .update_scheduled_task(
+                &task.id,
+                Some("weekly"),
+                None,
+                Some("0 9 * * 1"),
+                Some(false),
+                None,
+            )
             .unwrap();
         assert_eq!(updated.name, "weekly");
         assert!(!updated.enabled);
         store.delete_scheduled_task(&task.id).unwrap();
         assert!(store.get_scheduled_task(&task.id).is_err());
-        assert!(store.create_scheduled_task(NewScheduledTask::default()).is_err());
+        assert!(store
+            .create_scheduled_task(NewScheduledTask::default())
+            .is_err());
     }
 }

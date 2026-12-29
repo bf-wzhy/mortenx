@@ -24,7 +24,9 @@ pub struct Skill {
 pub fn normalize_skill_name(name: &str) -> Result<String> {
     let normalized = name.trim().to_ascii_lowercase().replace('_', "-");
     if normalized.is_empty() || normalized.len() > 64 {
-        return Err(MortenxError::InvalidInput("skill name must be 1-64 characters".into()));
+        return Err(MortenxError::InvalidInput(
+            "skill name must be 1-64 characters".into(),
+        ));
     }
     if !normalized
         .chars()
@@ -64,11 +66,13 @@ pub fn parse_skill(content: &str) -> Result<Skill> {
         front.push('\n');
     }
     if !closed {
-        return Err(MortenxError::InvalidInput("unterminated SKILL.md frontmatter".into()));
+        return Err(MortenxError::InvalidInput(
+            "unterminated SKILL.md frontmatter".into(),
+        ));
     }
     let body: String = lines.collect::<Vec<_>>().join("\n").trim().to_string();
-    let fm: serde_yaml::Value =
-        serde_yaml::from_str(&front).map_err(|e| MortenxError::InvalidInput(format!("invalid skill frontmatter: {e}")))?;
+    let fm: serde_yaml::Value = serde_yaml::from_str(&front)
+        .map_err(|e| MortenxError::InvalidInput(format!("invalid skill frontmatter: {e}")))?;
     let fm_json = serde_json::to_value(&fm).unwrap_or(Value::Null);
     let name_raw = fm_json
         .get("name")
@@ -99,16 +103,29 @@ pub fn parse_skill(content: &str) -> Result<Skill> {
         obj.remove("description");
         obj.remove("allowed-tools");
     }
-    Ok(Skill { name, description, body, allowed_tools, metadata, path: None })
+    Ok(Skill {
+        name,
+        description,
+        body,
+        allowed_tools,
+        metadata,
+        path: None,
+    })
 }
 
 /// Render a skill back to `SKILL.md` format.
 pub fn render_skill(skill: &Skill) -> String {
     let mut out = String::from("---\n");
     out.push_str(&format!("name: {}\n", skill.name));
-    out.push_str(&format!("description: {}\n", yaml_scalar(&skill.description)));
+    out.push_str(&format!(
+        "description: {}\n",
+        yaml_scalar(&skill.description)
+    ));
     if !skill.allowed_tools.is_empty() {
-        out.push_str(&format!("allowed-tools: {}\n", skill.allowed_tools.join(", ")));
+        out.push_str(&format!(
+            "allowed-tools: {}\n",
+            skill.allowed_tools.join(", ")
+        ));
     }
     if let Some(obj) = skill.metadata.as_object() {
         for (k, v) in obj {
@@ -126,7 +143,8 @@ pub fn render_skill(skill: &Skill) -> String {
 }
 
 fn yaml_scalar(s: &str) -> String {
-    if s.contains(':') || s.contains('#') || s.contains('\n') || s.starts_with(' ') || s.is_empty() {
+    if s.contains(':') || s.contains('#') || s.contains('\n') || s.starts_with(' ') || s.is_empty()
+    {
         serde_json::to_string(s).unwrap_or_else(|_| format!("\"{s}\""))
     } else {
         s.to_string()
@@ -175,7 +193,9 @@ impl SkillStore {
         let mut found = Vec::new();
         let mut seen = std::collections::HashSet::new();
         for dir in &self.dirs {
-            let Ok(entries) = std::fs::read_dir(dir) else { continue };
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                continue;
+            };
             let mut paths: Vec<_> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
             paths.sort();
             for path in paths {
@@ -189,7 +209,9 @@ impl SkillStore {
                 if !skill_file.is_file() {
                     continue;
                 }
-                let Ok(content) = std::fs::read_to_string(&skill_file) else { continue };
+                let Ok(content) = std::fs::read_to_string(&skill_file) else {
+                    continue;
+                };
                 match parse_skill(&content) {
                     Ok(mut skill) => {
                         skill.path = Some(skill_file.clone());
@@ -220,7 +242,9 @@ impl SkillStore {
     pub fn create(&self, skill: &Skill) -> Result<Skill> {
         let name = normalize_skill_name(&skill.name)?;
         if self.get(&name).is_some() {
-            return Err(MortenxError::Conflict(format!("skill `{name}` already exists")));
+            return Err(MortenxError::Conflict(format!(
+                "skill `{name}` already exists"
+            )));
         }
         let dir = self.primary_dir()?.join(&name);
         std::fs::create_dir_all(&dir)?;
@@ -276,7 +300,9 @@ impl SkillStore {
         if skills.is_empty() {
             return String::new();
         }
-        let mut out = String::from("## Skills\nYou can activate a skill by starting your message with `/skill-name`:\n");
+        let mut out = String::from(
+            "## Skills\nYou can activate a skill by starting your message with `/skill-name`:\n",
+        );
         for s in skills {
             out.push_str(&format!("- `{}`: {}\n", s.name, s.description));
         }
@@ -287,10 +313,7 @@ impl SkillStore {
     pub fn active_from_query(&self, query: &str) -> Option<Skill> {
         let trimmed = query.trim_start();
         let rest = trimmed.strip_prefix('/')?;
-        let name = rest
-            .split(|c: char| c.is_whitespace())
-            .next()
-            .unwrap_or("");
+        let name = rest.split(|c: char| c.is_whitespace()).next().unwrap_or("");
         if name.is_empty() {
             return None;
         }

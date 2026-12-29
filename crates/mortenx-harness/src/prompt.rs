@@ -38,7 +38,10 @@ mod tests {
 
     #[test]
     fn default_prompt_and_sections() {
-        let cfg = AgentConfig { plan_mode: true, ..Default::default() };
+        let cfg = AgentConfig {
+            plan_mode: true,
+            ..Default::default()
+        };
         let prompt = build_system_prompt(&cfg, &["## Memory\n- likes rust".into(), "  ".into()]);
         assert!(prompt.contains("mortenx"));
         assert!(prompt.contains("todo"));
@@ -47,7 +50,10 @@ mod tests {
 
     #[test]
     fn custom_prompt_overrides_default() {
-        let cfg = AgentConfig { system_prompt: Some("custom".into()), ..Default::default() };
+        let cfg = AgentConfig {
+            system_prompt: Some("custom".into()),
+            ..Default::default()
+        };
         let prompt = build_system_prompt(&cfg, &[]);
         assert_eq!(prompt, "custom");
     }

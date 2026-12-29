@@ -78,6 +78,9 @@ pub struct StreamFrame {
 
 impl StreamFrame {
     pub fn new(event: impl Into<String>, data: Value) -> Self {
-        Self { event: event.into(), data }
+        Self {
+            event: event.into(),
+            data,
+        }
     }
 }

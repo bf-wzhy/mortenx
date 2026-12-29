@@ -14,7 +14,11 @@ impl RuntimePaths {
     pub fn new(project_root: impl AsRef<Path>, workspace_root: impl Into<PathBuf>) -> Self {
         let project_root = project_root.as_ref().to_path_buf();
         let home = project_root.join(".mortenx");
-        Self { home, workspace_root: workspace_root.into(), project_root }
+        Self {
+            home,
+            workspace_root: workspace_root.into(),
+            project_root,
+        }
     }
 
     pub fn home(&self) -> &Path {

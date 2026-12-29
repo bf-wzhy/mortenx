@@ -51,7 +51,11 @@ fn doctor_json_and_run_json() {
     assert!(doc.status.success(), "{}", stderr(&doc));
     let value: Value = serde_json::from_str(&stdout(&doc)).unwrap();
     assert_eq!(value["ok"], true);
-    assert!(value["checks"].as_array().unwrap().iter().any(|c| c["name"] == "config" && c["ok"] == true));
+    assert!(value["checks"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|c| c["name"] == "config" && c["ok"] == true));
 
     // doctor fails without config
     let empty = tempfile::tempdir().unwrap();
@@ -92,7 +96,11 @@ fn chat_repl_and_thread_commands() {
         stdin.write_all(b"hi there\n/exit\n").unwrap();
     }
     let out = child.wait_with_output().unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
     assert!(String::from_utf8_lossy(&out.stdout).contains("[mock] hi there"));
 
     // threads commands
@@ -104,7 +112,11 @@ fn chat_repl_and_thread_commands() {
     let list = run_cli(dir.path(), &["threads", "list", "--json"]);
     assert!(list.status.success());
     let threads: Value = serde_json::from_str(&stdout(&list)).unwrap();
-    assert!(threads.as_array().unwrap().iter().any(|t| t["id"] == id.as_str()));
+    assert!(threads
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["id"] == id.as_str()));
 
     let get = run_cli(dir.path(), &["threads", "get", &id]);
     assert!(get.status.success());
@@ -118,7 +130,15 @@ fn chat_repl_and_thread_commands() {
     // skills commands
     let created = run_cli(
         dir.path(),
-        &["skills", "create", "Research", "--description", "Deep research", "--body", "Step one"],
+        &[
+            "skills",
+            "create",
+            "Research",
+            "--description",
+            "Deep research",
+            "--body",
+            "Step one",
+        ],
     );
     assert!(created.status.success(), "{}", stderr(&created));
     let list = run_cli(dir.path(), &["skills", "list", "--json"]);

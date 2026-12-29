@@ -77,10 +77,16 @@ fn wait_payload(run: &RunRecord) -> Value {
 }
 
 fn idempotency_key(headers: &HeaderMap) -> Result<Option<String>, ApiError> {
-    let Some(v) = headers.get("idempotency-key") else { return Ok(None) };
+    let Some(v) = headers.get("idempotency-key") else {
+        return Ok(None);
+    };
     let s = v
         .to_str()
-        .map_err(|_| ApiError(mortenx_core::MortenxError::InvalidInput("invalid Idempotency-Key header".into())))?
+        .map_err(|_| {
+            ApiError(mortenx_core::MortenxError::InvalidInput(
+                "invalid Idempotency-Key header".into(),
+            ))
+        })?
         .trim()
         .to_string();
     if s.is_empty() {
@@ -98,7 +104,9 @@ fn parse_create_request(body: &[u8]) -> Result<RunCreateRequest, ApiError> {
 }
 
 fn frame_event(frame: mortenx_core::StreamFrame) -> Event {
-    Event::default().event(frame.event).data(frame.data.to_string())
+    Event::default()
+        .event(frame.event)
+        .data(frame.data.to_string())
 }
 
 fn sse_response<S>(stream: S, content_location: Option<String>) -> Response
@@ -109,7 +117,10 @@ where
         .keep_alive(KeepAlive::default())
         .into_response();
     let headers = resp.headers_mut();
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache, no-transform"));
+    headers.insert(
+        header::CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-transform"),
+    );
     headers.insert(header::CONNECTION, HeaderValue::from_static("keep-alive"));
     headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
     if let Some(cl) = content_location {
@@ -196,9 +207,14 @@ pub async fn wait_run(
     let req = parse_create_request(&body)?;
     let key = idempotency_key(&headers)?;
     let run = state.manager.create_run(&thread_id, req, key.as_deref())?;
-    let done = state.manager.wait_run(&run.id, Some(Duration::from_secs(120))).await?;
+    let done = state
+        .manager
+        .wait_run(&run.id, Some(Duration::from_secs(120)))
+        .await?;
     let mut resp = Json(wait_payload(&done)).into_response();
-    if let Ok(v) = HeaderValue::from_str(&format!("/api/threads/{}/runs/{}", done.thread_id, done.id)) {
+    if let Ok(v) =
+        HeaderValue::from_str(&format!("/api/threads/{}/runs/{}", done.thread_id, done.id))
+    {
         resp.headers_mut().insert(header::CONTENT_LOCATION, v);
     }
     Ok(resp)
@@ -233,7 +249,9 @@ pub async fn stateless_wait(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let thread = state.store().create_thread(mortenx_runtime::NewThread::default())?;
+    let thread = state
+        .store()
+        .create_thread(mortenx_runtime::NewThread::default())?;
     wait_run(State(state), Path(thread.id), headers, body).await
 }
 
@@ -243,7 +261,9 @@ pub async fn stateless_stream(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    let thread = state.store().create_thread(mortenx_runtime::NewThread::default())?;
+    let thread = state
+        .store()
+        .create_thread(mortenx_runtime::NewThread::default())?;
     stream_run(State(state), Path(thread.id), headers, body).await
 }
 
@@ -260,7 +280,9 @@ pub async fn list_runs(
         .unwrap_or(20)
         .clamp(1, 100);
     let runs = state.store().list_runs(&thread_id, limit)?;
-    Ok(Json(json!({"runs": runs.iter().map(run_json).collect::<Vec<_>>()})))
+    Ok(Json(
+        json!({"runs": runs.iter().map(run_json).collect::<Vec<_>>()}),
+    ))
 }
 
 /// `GET /api/threads/{id}/runs/{run_id}`
@@ -336,7 +358,9 @@ pub async fn list_run_events(
         .and_then(|s| s.parse::<usize>().ok())
         .unwrap_or(1000)
         .clamp(1, 5000);
-    let events = state.store().list_events(&thread_id, Some(&run_id), after_seq, limit)?;
+    let events = state
+        .store()
+        .list_events(&thread_id, Some(&run_id), after_seq, limit)?;
     Ok(Json(json!({"events": events})))
 }
 
@@ -361,7 +385,9 @@ pub async fn run_messages(
             None => Vec::new(),
         },
     };
-    Ok(Json(json!({"thread_id": thread_id, "run_id": run_id, "messages": messages})))
+    Ok(Json(
+        json!({"thread_id": thread_id, "run_id": run_id, "messages": messages}),
+    ))
 }
 
 /// `POST /api/runs/{run_id}/cancel` (non thread-scoped convenience)

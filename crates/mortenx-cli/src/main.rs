@@ -108,7 +108,11 @@ projects:
 "#;
 
 #[derive(Parser, Debug)]
-#[command(name = "mortenx", version, about = "Rust agent harness SDK and platform application")]
+#[command(
+    name = "mortenx",
+    version,
+    about = "Rust agent harness SDK and platform application"
+)]
 struct Cli {
     /// Project root directory (defaults to current directory)
     #[arg(long, global = true)]
@@ -237,7 +241,9 @@ impl Env {
         let root = root.canonicalize().unwrap_or(root);
         let config_path = match cli_config {
             Some(p) if p.is_absolute() => p,
-            Some(p) => std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")).join(p),
+            Some(p) => std::env::current_dir()
+                .unwrap_or_else(|_| PathBuf::from("."))
+                .join(p),
             None => root.join("config.yaml"),
         };
         Ok(Self { root, config_path })
@@ -272,10 +278,18 @@ async fn run(cli: Cli) -> Result<ExitCode> {
     match cli.command {
         Commands::Init { force } => cmd_init(&env, force).await,
         Commands::Doctor { json } => cmd_doctor(&env, json).await,
-        Commands::Serve { host, port, api_key } => cmd_serve(&env, host, port, api_key).await,
-        Commands::Run { message, thread, model, json, timeout } => {
-            cmd_run(&env, &message, thread, model, json, timeout).await
-        }
+        Commands::Serve {
+            host,
+            port,
+            api_key,
+        } => cmd_serve(&env, host, port, api_key).await,
+        Commands::Run {
+            message,
+            thread,
+            model,
+            json,
+            timeout,
+        } => cmd_run(&env, &message, thread, model, json, timeout).await,
         Commands::Chat { thread, model } => cmd_chat(&env, thread, model).await,
         Commands::Threads { command } => cmd_threads(&env, command).await,
         Commands::Skills { command } => cmd_skills(&env, command).await,
@@ -338,7 +352,11 @@ async fn cmd_doctor(env: &Env, json_out: bool) -> Result<ExitCode> {
     if config.models.is_empty() {
         checks.push(("models".into(), false, "no models configured".into()));
     } else {
-        checks.push(("models".into(), true, format!("{} configured", config.models.len())));
+        checks.push((
+            "models".into(),
+            true,
+            format!("{} configured", config.models.len()),
+        ));
         for m in &config.models {
             if m.provider != "mock" && m.api_key.as_deref().unwrap_or("").is_empty() {
                 warnings.push(format!("model `{}` has no api_key configured", m.name));
@@ -349,7 +367,13 @@ async fn cmd_doctor(env: &Env, json_out: bool) -> Result<ExitCode> {
     let db_path = config.resolve_path(&env.root, &config.storage.path);
     let storage_ok = match db_path.parent() {
         Some(parent) => std::fs::create_dir_all(parent)
-            .map(|_| std::fs::OpenOptions::new().create(true).append(true).open(&db_path).map(|_| ()))
+            .map(|_| {
+                std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&db_path)
+                    .map(|_| ())
+            })
             .map_err(|e| e.to_string())
             .and_then(|r| r.map_err(|e| e.to_string())),
         None => Err("invalid storage path".into()),
@@ -370,7 +394,11 @@ async fn cmd_doctor(env: &Env, json_out: bool) -> Result<ExitCode> {
     checks.push((
         "skills".into(),
         true,
-        format!("{} discovered in {} dir(s)", skills.len(), skill_store.dirs().len()),
+        format!(
+            "{} discovered in {} dir(s)",
+            skills.len(),
+            skill_store.dirs().len()
+        ),
     ));
     // Memory
     if config.memory.enabled {
@@ -396,15 +424,31 @@ async fn cmd_doctor(env: &Env, json_out: bool) -> Result<ExitCode> {
         println!("{}", serde_json::to_string_pretty(&out)?);
     } else {
         for (name, ok, detail) in &checks {
-            println!("{} {:<18} {}", if *ok { "OK  " } else { "FAIL" }, name, detail);
+            println!(
+                "{} {:<18} {}",
+                if *ok { "OK  " } else { "FAIL" },
+                name,
+                detail
+            );
         }
         for w in &warnings {
             println!("WARN {w}");
         }
         println!();
-        println!("{}", if all_ok { "all checks passed" } else { "some checks failed" });
+        println!(
+            "{}",
+            if all_ok {
+                "all checks passed"
+            } else {
+                "some checks failed"
+            }
+        );
     }
-    Ok(if all_ok { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    Ok(if all_ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 async fn cmd_serve(
@@ -457,7 +501,11 @@ async fn run_message(
     message: &str,
     model: Option<String>,
     timeout_secs: u64,
-) -> Result<(String, mortenx_runtime::RunRecord, Vec<mortenx_core::Message>)> {
+) -> Result<(
+    String,
+    mortenx_runtime::RunRecord,
+    Vec<mortenx_core::Message>,
+)> {
     let config = env.load_config()?;
     let manager = Arc::new(RunManager::new(config, &env.root)?);
     let thread_id = match thread_id {
@@ -533,7 +581,11 @@ async fn cmd_run(
             run.error.unwrap_or_else(|| "unknown error".into())
         );
     }
-    Ok(if run.status == RunStatus::Success { ExitCode::SUCCESS } else { ExitCode::FAILURE })
+    Ok(if run.status == RunStatus::Success {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 async fn cmd_chat(env: &Env, thread: Option<String>, model: Option<String>) -> Result<ExitCode> {
@@ -577,18 +629,27 @@ async fn cmd_chat(env: &Env, thread: Option<String>, model: Option<String>) -> R
         }
         let req = RunCreateRequest {
             input: json!({"messages": [{"role": "user", "content": input}]}),
-            config: Some(RunRequestConfig { configurable, ..Default::default() }),
+            config: Some(RunRequestConfig {
+                configurable,
+                ..Default::default()
+            }),
             ..Default::default()
         };
         let run = manager.create_run(&thread_id, req, None)?;
-        let done = manager.wait_run(&run.id, Some(Duration::from_secs(300))).await?;
+        let done = manager
+            .wait_run(&run.id, Some(Duration::from_secs(300)))
+            .await?;
         let messages = done
             .output
             .as_ref()
             .map(visible_messages_from_output)
             .unwrap_or_default();
         if done.status == RunStatus::Success {
-            if let Some(last) = messages.iter().rev().find(|m| m.role == mortenx_core::Role::Assistant) {
+            if let Some(last) = messages
+                .iter()
+                .rev()
+                .find(|m| m.role == mortenx_core::Role::Assistant)
+            {
                 println!("{}", last.text());
             }
         } else {
@@ -606,8 +667,15 @@ async fn cmd_threads(env: &Env, command: ThreadsCommand) -> Result<ExitCode> {
     let config = env.load_config()?;
     let manager = Arc::new(RunManager::new(config, &env.root)?);
     match command {
-        ThreadsCommand::List { limit, offset, search, json: json_out } => {
-            let threads = manager.store().list_threads(limit, offset, search.as_deref())?;
+        ThreadsCommand::List {
+            limit,
+            offset,
+            search,
+            json: json_out,
+        } => {
+            let threads = manager
+                .store()
+                .list_threads(limit, offset, search.as_deref())?;
             if json_out {
                 println!("{}", serde_json::to_string_pretty(&threads)?);
             } else if threads.is_empty() {
@@ -624,7 +692,10 @@ async fn cmd_threads(env: &Env, command: ThreadsCommand) -> Result<ExitCode> {
             }
         }
         ThreadsCommand::Create { title } => {
-            let t = manager.create_thread(NewThread { title, ..Default::default() })?;
+            let t = manager.create_thread(NewThread {
+                title,
+                ..Default::default()
+            })?;
             println!("{}", serde_json::to_string_pretty(&t)?);
         }
         ThreadsCommand::Get { id } => {
@@ -662,7 +733,11 @@ async fn cmd_skills(env: &Env, command: SkillsCommand) -> Result<ExitCode> {
                 .ok_or_else(|| MortenxError::NotFound(format!("skill `{name}`")))?;
             println!("{}", serde_json::to_string_pretty(&s)?);
         }
-        SkillsCommand::Create { name, description, body } => {
+        SkillsCommand::Create {
+            name,
+            description,
+            body,
+        } => {
             let normalized = normalize_skill_name(&name)?;
             let skill = Skill {
                 name: normalized,
@@ -673,7 +748,11 @@ async fn cmd_skills(env: &Env, command: SkillsCommand) -> Result<ExitCode> {
                 path: None,
             };
             let saved = store.create(&skill)?;
-            println!("created skill `{}` at {}", saved.name, saved.path.unwrap_or_default().display());
+            println!(
+                "created skill `{}` at {}",
+                saved.name,
+                saved.path.unwrap_or_default().display()
+            );
         }
         SkillsCommand::Delete { name } => {
             store.delete(&name)?;

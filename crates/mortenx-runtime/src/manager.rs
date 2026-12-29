@@ -6,7 +6,9 @@ use std::time::Duration;
 use dashmap::DashMap;
 use mortenx_core::config::ModelConfig;
 use mortenx_core::event::EventCategory;
-use mortenx_core::{AppConfig, Message, MortenxError, Result, Role, RunEvent, RunStatus, StreamFrame};
+use mortenx_core::{
+    AppConfig, Message, MortenxError, Result, Role, RunEvent, RunStatus, StreamFrame,
+};
 use mortenx_core::{ToolResult, Usage};
 use mortenx_harness::events::{AgentEvent, EventSink};
 use mortenx_harness::{run_context, Agent, RunContext, Workspace};
@@ -20,7 +22,8 @@ use crate::paths::RuntimePaths;
 use crate::store::{NewThread, RunRecord, SqliteStore, ThreadRecord};
 
 /// Factory used to create model providers (injectable for tests).
-pub type ProviderFactory = Arc<dyn Fn(&ModelConfig) -> Result<Arc<dyn ModelProvider>> + Send + Sync>;
+pub type ProviderFactory =
+    Arc<dyn Fn(&ModelConfig) -> Result<Arc<dyn ModelProvider>> + Send + Sync>;
 
 fn default_provider_factory() -> ProviderFactory {
     Arc::new(|cfg: &ModelConfig| create_provider(cfg))
@@ -74,19 +77,25 @@ pub fn extract_messages(input: &Value) -> Result<Vec<Message>> {
     match input {
         Value::String(s) => {
             if s.trim().is_empty() {
-                return Err(MortenxError::InvalidInput("input message must not be empty".into()));
+                return Err(MortenxError::InvalidInput(
+                    "input message must not be empty".into(),
+                ));
             }
             Ok(vec![Message::user(s.clone())])
         }
         Value::Object(map) => {
             let Some(arr) = map.get("messages") else {
-                return Err(MortenxError::InvalidInput("input.messages is required".into()));
+                return Err(MortenxError::InvalidInput(
+                    "input.messages is required".into(),
+                ));
             };
-            let arr = arr
-                .as_array()
-                .ok_or_else(|| MortenxError::InvalidInput("input.messages must be an array".into()))?;
+            let arr = arr.as_array().ok_or_else(|| {
+                MortenxError::InvalidInput("input.messages must be an array".into())
+            })?;
             if arr.is_empty() {
-                return Err(MortenxError::InvalidInput("input.messages must not be empty".into()));
+                return Err(MortenxError::InvalidInput(
+                    "input.messages must not be empty".into(),
+                ));
             }
             let mut out = Vec::new();
             for (idx, raw) in arr.iter().enumerate() {
@@ -159,7 +168,10 @@ pub fn run_event_to_frame(event: &RunEvent) -> Option<StreamFrame> {
                 .get("metadata")
                 .cloned()
                 .unwrap_or_else(|| json!({}));
-            Some(StreamFrame::new("messages-tuple", json!([message, metadata])))
+            Some(StreamFrame::new(
+                "messages-tuple",
+                json!([message, metadata]),
+            ))
         }
         "state.values" => {
             let values = event
@@ -191,10 +203,14 @@ struct RunEventSink {
 impl EventSink for RunEventSink {
     fn emit(&self, event: AgentEvent) {
         let (event_type, category, content) = agent_event_to_run_event(&event);
-        match self
-            .store
-            .append_event(&self.thread_id, &self.run_id, &event_type, category, content, json!({}))
-        {
+        match self.store.append_event(
+            &self.thread_id,
+            &self.run_id,
+            &event_type,
+            category,
+            content,
+            json!({}),
+        ) {
             Ok(stored) => {
                 if let Some(frame) = run_event_to_frame(&stored) {
                     let _ = self.tx.send(StreamFrameEnvelope {
@@ -324,7 +340,12 @@ impl RunManager {
             .or(from_context)
             .or(context_value)
             .map(String::from)
-            .unwrap_or_else(|| self.config.default_model_name().unwrap_or("mock").to_string())
+            .unwrap_or_else(|| {
+                self.config
+                    .default_model_name()
+                    .unwrap_or("mock")
+                    .to_string()
+            })
     }
 
     /// Create a run, validate the request and spawn its background execution.
@@ -430,7 +451,9 @@ impl RunManager {
         content: Value,
         metadata: Value,
     ) -> Result<RunEvent> {
-        let stored = self.store.append_event(thread_id, run_id, event_type, category, content, metadata)?;
+        let stored = self
+            .store
+            .append_event(thread_id, run_id, event_type, category, content, metadata)?;
         if let Some(frame) = run_event_to_frame(&stored) {
             let _ = self.tx.send(StreamFrameEnvelope {
                 thread_id: thread_id.to_string(),
@@ -479,7 +502,9 @@ impl RunManager {
                 json!({"name": "RunError", "message": e.to_string()}),
                 json!({}),
             );
-            let _ = self.store.finish_run(&run_id, RunStatus::Error, None, Some(&e.to_string()), None);
+            let _ =
+                self.store
+                    .finish_run(&run_id, RunStatus::Error, None, Some(&e.to_string()), None);
             let _ = self.publish_event(
                 &thread_id,
                 &run_id,
@@ -514,12 +539,13 @@ impl RunManager {
         )?;
 
         let (workspace_dir, _uploads, _outputs) = self.paths.ensure_thread_dirs(thread_id)?;
-        let workspace = Arc::new(Workspace::new(&workspace_dir)?.with_allow_symlinks(self.config.sandbox.allow_symlinks));
+        let workspace = Arc::new(
+            Workspace::new(&workspace_dir)?.with_allow_symlinks(self.config.sandbox.allow_symlinks),
+        );
 
-        let model_cfg = self
-            .config
-            .model(Some(model_name))
-            .ok_or_else(|| MortenxError::Config(format!("model `{model_name}` is not configured")))?;
+        let model_cfg = self.config.model(Some(model_name)).ok_or_else(|| {
+            MortenxError::Config(format!("model `{model_name}` is not configured"))
+        })?;
         let provider = (self.provider_factory)(model_cfg)?;
 
         let mut agent = Agent::from_config(
@@ -825,8 +851,8 @@ mod tests {
     use super::*;
     use futures::StreamExt;
     use mortenx_core::config::{AppConfig, ModelConfig};
-    use mortenx_llm::{MockProvider, ModelResponse};
     use mortenx_core::ToolCall;
+    use mortenx_llm::{MockProvider, ModelResponse};
 
     fn test_config() -> AppConfig {
         let yaml = r#"
@@ -851,7 +877,11 @@ storage:
         provider: Arc<dyn ModelProvider>,
     ) -> Arc<RunManager> {
         let factory: ProviderFactory = Arc::new(move |_cfg: &ModelConfig| Ok(provider.clone()));
-        Arc::new(RunManager::new(test_config(), dir).unwrap().with_provider_factory(factory))
+        Arc::new(
+            RunManager::new(test_config(), dir)
+                .unwrap()
+                .with_provider_factory(factory),
+        )
     }
 
     fn req(text: &str) -> RunCreateRequest {
@@ -866,7 +896,10 @@ storage:
         let msgs = extract_messages(&json!("hello")).unwrap();
         assert_eq!(msgs.len(), 1);
         assert_eq!(msgs[0].text(), "hello");
-        let msgs = extract_messages(&json!({"messages":[{"role":"user","content":"a"},{"role":"assistant","content":"b"}]})).unwrap();
+        let msgs = extract_messages(
+            &json!({"messages":[{"role":"user","content":"a"},{"role":"assistant","content":"b"}]}),
+        )
+        .unwrap();
         assert_eq!(msgs.len(), 2);
         assert!(extract_messages(&json!({"messages":[]})).is_err());
         assert!(extract_messages(&json!({})).is_err());
@@ -897,15 +930,25 @@ default_model: "local-alias"
                 .push(format!("{}|{}", model_cfg.name, model_cfg.model));
             Ok(p2.clone())
         });
-        let manager = Arc::new(RunManager::new(cfg, dir.path()).unwrap().with_provider_factory(factory));
+        let manager = Arc::new(
+            RunManager::new(cfg, dir.path())
+                .unwrap()
+                .with_provider_factory(factory),
+        );
         let thread = manager.create_thread(NewThread::default()).unwrap();
         let run = manager.create_run(&thread.id, req("hello"), None).unwrap();
-        let done = manager.wait_run(&run.id, Some(Duration::from_secs(5))).await.unwrap();
+        let done = manager
+            .wait_run(&run.id, Some(Duration::from_secs(5)))
+            .await
+            .unwrap();
         assert_eq!(done.status, RunStatus::Success);
         // Run record keeps the local configured name for display/selection.
         assert_eq!(done.model_name.as_deref(), Some("local-alias"));
         // Provider factory received the full config entry.
-        assert_eq!(seen_cfg.lock().as_slice(), ["local-alias|upstream-model-42"]);
+        assert_eq!(
+            seen_cfg.lock().as_slice(),
+            ["local-alias|upstream-model-42"]
+        );
         // The model request carries the upstream `model` field, never the local name.
         let reqs = provider.recorded_requests();
         assert_eq!(reqs.len(), 1);
@@ -919,13 +962,22 @@ default_model: "local-alias"
         provider.push_text("Hello from mock");
         let manager = manager_with_provider(dir.path(), provider);
         let thread = manager.create_thread(NewThread::default()).unwrap();
-        let run = manager.create_run(&thread.id, req("hi there"), None).unwrap();
-        let done = manager.wait_run(&run.id, Some(Duration::from_secs(5))).await.unwrap();
+        let run = manager
+            .create_run(&thread.id, req("hi there"), None)
+            .unwrap();
+        let done = manager
+            .wait_run(&run.id, Some(Duration::from_secs(5)))
+            .await
+            .unwrap();
         assert_eq!(done.status, RunStatus::Success, "{:?}", done.error);
         assert!(done.finished_at.is_some());
         assert!(done.error.is_none());
 
-        let cp = manager.store().latest_checkpoint(&thread.id).unwrap().unwrap();
+        let cp = manager
+            .store()
+            .latest_checkpoint(&thread.id)
+            .unwrap()
+            .unwrap();
         let msgs: Vec<Message> = serde_json::from_value(cp.state["messages"].clone()).unwrap();
         assert_eq!(msgs.last().unwrap().text(), "Hello from mock");
         assert_eq!(msgs[0].role, Role::System);
@@ -934,7 +986,10 @@ default_model: "local-alias"
         let thread_now = manager.store().get_thread(&thread.id).unwrap();
         assert_eq!(thread_now.title.as_deref(), Some("hi there"));
 
-        let events = manager.store().list_events(&thread.id, Some(&run.id), 0, 1000).unwrap();
+        let events = manager
+            .store()
+            .list_events(&thread.id, Some(&run.id), 0, 1000)
+            .unwrap();
         let types: Vec<&str> = events.iter().map(|e| e.event_type.as_str()).collect();
         assert!(types.contains(&"run.start"));
         assert!(types.contains(&"message.assistant"));
@@ -979,12 +1034,23 @@ default_model: "local-alias"
         provider.push_text("wrote it");
         let manager = manager_with_provider(dir.path(), provider);
         let thread = manager.create_thread(NewThread::default()).unwrap();
-        let run = manager.create_run(&thread.id, req("write a file"), None).unwrap();
-        let done = manager.wait_run(&run.id, Some(Duration::from_secs(5))).await.unwrap();
+        let run = manager
+            .create_run(&thread.id, req("write a file"), None)
+            .unwrap();
+        let done = manager
+            .wait_run(&run.id, Some(Duration::from_secs(5)))
+            .await
+            .unwrap();
         assert_eq!(done.status, RunStatus::Success, "{:?}", done.error);
         let ws = manager.paths().thread_workspace(&thread.id).unwrap();
-        assert_eq!(std::fs::read_to_string(ws.join("out.txt")).unwrap(), "tool output");
-        let events = manager.store().list_events(&thread.id, Some(&run.id), 0, 1000).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(ws.join("out.txt")).unwrap(),
+            "tool output"
+        );
+        let events = manager
+            .store()
+            .list_events(&thread.id, Some(&run.id), 0, 1000)
+            .unwrap();
         assert!(events.iter().any(|e| e.event_type == "tool.result"));
     }
 
@@ -998,10 +1064,18 @@ default_model: "local-alias"
         let run = manager.create_run(&thread.id, req("slow"), None).unwrap();
         tokio::time::sleep(Duration::from_millis(60)).await;
         manager.cancel_run(&run.id).unwrap();
-        let done = manager.wait_run(&run.id, Some(Duration::from_secs(5))).await.unwrap();
+        let done = manager
+            .wait_run(&run.id, Some(Duration::from_secs(5)))
+            .await
+            .unwrap();
         assert_eq!(done.status, RunStatus::Cancelled);
-        let events = manager.store().list_events(&thread.id, Some(&run.id), 0, 1000).unwrap();
-        assert!(events.iter().any(|e| e.event_type == "run.end" && e.content["status"] == "cancelled"));
+        let events = manager
+            .store()
+            .list_events(&thread.id, Some(&run.id), 0, 1000)
+            .unwrap();
+        assert!(events
+            .iter()
+            .any(|e| e.event_type == "run.end" && e.content["status"] == "cancelled"));
     }
 
     #[tokio::test]
@@ -1010,9 +1084,16 @@ default_model: "local-alias"
         let provider = Arc::new(MockProvider::new("mock-1"));
         let manager = manager_with_provider(dir.path(), provider);
         let thread = manager.create_thread(NewThread::default()).unwrap();
-        let r1 = manager.create_run(&thread.id, req("first"), Some("key-1")).unwrap();
-        let _ = manager.wait_run(&r1.id, Some(Duration::from_secs(5))).await.unwrap();
-        let r2 = manager.create_run(&thread.id, req("first"), Some("key-1")).unwrap();
+        let r1 = manager
+            .create_run(&thread.id, req("first"), Some("key-1"))
+            .unwrap();
+        let _ = manager
+            .wait_run(&r1.id, Some(Duration::from_secs(5)))
+            .await
+            .unwrap();
+        let r2 = manager
+            .create_run(&thread.id, req("first"), Some("key-1"))
+            .unwrap();
         assert_eq!(r1.id, r2.id);
         let conflict = manager.create_run(&thread.id, req("other"), Some("key-1"));
         assert!(matches!(conflict, Err(MortenxError::Conflict(_))));
@@ -1032,9 +1113,15 @@ default_model: "local-alias"
         let mut req2 = req("second");
         req2.multitask_strategy = Some("interrupt".into());
         let r2 = manager.create_run(&thread.id, req2, None).unwrap();
-        let d1 = manager.wait_run(&r1.id, Some(Duration::from_secs(5))).await.unwrap();
+        let d1 = manager
+            .wait_run(&r1.id, Some(Duration::from_secs(5)))
+            .await
+            .unwrap();
         assert_eq!(d1.status, RunStatus::Cancelled);
-        let d2 = manager.wait_run(&r2.id, Some(Duration::from_secs(5))).await.unwrap();
+        let d2 = manager
+            .wait_run(&r2.id, Some(Duration::from_secs(5)))
+            .await
+            .unwrap();
         assert_eq!(d2.status, RunStatus::Success, "{:?}", d2.error);
     }
 
@@ -1046,13 +1133,22 @@ default_model: "local-alias"
         let thread = manager.create_thread(NewThread::default()).unwrap();
         let mut r = req("hi");
         r.stream_mode = Some(vec!["tools".into()]);
-        assert!(matches!(manager.create_run(&thread.id, r, None), Err(MortenxError::InvalidInput(_))));
+        assert!(matches!(
+            manager.create_run(&thread.id, r, None),
+            Err(MortenxError::InvalidInput(_))
+        ));
         let mut r = req("hi");
         r.on_disconnect = Some("bogus".into());
-        assert!(matches!(manager.create_run(&thread.id, r, None), Err(MortenxError::InvalidInput(_))));
+        assert!(matches!(
+            manager.create_run(&thread.id, r, None),
+            Err(MortenxError::InvalidInput(_))
+        ));
         let mut r = req("hi");
         r.multitask_strategy = Some("enqueue".into());
-        assert!(matches!(manager.create_run(&thread.id, r, None), Err(MortenxError::InvalidInput(_))));
+        assert!(matches!(
+            manager.create_run(&thread.id, r, None),
+            Err(MortenxError::InvalidInput(_))
+        ));
     }
 
     #[tokio::test]
@@ -1070,10 +1166,16 @@ default_model: "local-alias"
         );
         let thread = manager.create_thread(NewThread::default()).unwrap();
         let run = manager.create_run(&thread.id, req("hi"), None).unwrap();
-        let done = manager.wait_run(&run.id, Some(Duration::from_secs(5))).await.unwrap();
+        let done = manager
+            .wait_run(&run.id, Some(Duration::from_secs(5)))
+            .await
+            .unwrap();
         assert_eq!(done.status, RunStatus::Error);
         assert!(done.error.unwrap().contains("no provider"));
-        let events = manager.store().list_events(&thread.id, Some(&run.id), 0, 100).unwrap();
+        let events = manager
+            .store()
+            .list_events(&thread.id, Some(&run.id), 0, 100)
+            .unwrap();
         let types: Vec<&str> = events.iter().map(|e| e.event_type.as_str()).collect();
         assert!(types.contains(&"run.error"));
         assert_eq!(types.last().copied(), Some("run.end"));

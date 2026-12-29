@@ -2,7 +2,9 @@ use async_trait::async_trait;
 use mortenx_core::{Result, ToolCall, ToolDefinition};
 use serde_json::{json, Value};
 
-use super::{optional_bool_arg, optional_string_arg, optional_usize_arg, string_arg, Tool, ToolContext};
+use super::{
+    optional_bool_arg, optional_string_arg, optional_usize_arg, string_arg, Tool, ToolContext,
+};
 use crate::fs as fsw;
 
 fn path_arg(args: &Value) -> Result<String> {
@@ -94,10 +96,14 @@ impl Tool for EditFileTool {
         let path = string_arg(&call.arguments, "path")?;
         let old = optional_string_arg(&call.arguments, "old_string")
             .or_else(|| optional_string_arg(&call.arguments, "old"))
-            .ok_or_else(|| mortenx_core::MortenxError::Tool("missing argument `old_string`".into()))?;
+            .ok_or_else(|| {
+                mortenx_core::MortenxError::Tool("missing argument `old_string`".into())
+            })?;
         let new = optional_string_arg(&call.arguments, "new_string")
             .or_else(|| optional_string_arg(&call.arguments, "new"))
-            .ok_or_else(|| mortenx_core::MortenxError::Tool("missing argument `new_string`".into()))?;
+            .ok_or_else(|| {
+                mortenx_core::MortenxError::Tool("missing argument `new_string`".into())
+            })?;
         let all = optional_bool_arg(&call.arguments, "replace_all", false);
         let n = fsw::edit_file(&ctx.workspace, &path, &old, &new, all)?;
         Ok(format!("replaced {n} occurrence(s) in {path}"))
@@ -238,35 +244,77 @@ mod tests {
         let ctx = ctx();
         let r = reg
             .execute(
-                &ToolCall::new("1", "write_file", json!({"path":"src/a.txt","content":"hello\nworld\n"})),
+                &ToolCall::new(
+                    "1",
+                    "write_file",
+                    json!({"path":"src/a.txt","content":"hello\nworld\n"}),
+                ),
                 &ctx,
             )
             .await;
         assert!(!r.is_error, "{}", r.content);
         let r = reg
-            .execute(&ToolCall::new("2", "read_file", json!({"path":"src/a.txt","offset":2,"limit":1})), &ctx)
+            .execute(
+                &ToolCall::new(
+                    "2",
+                    "read_file",
+                    json!({"path":"src/a.txt","offset":2,"limit":1}),
+                ),
+                &ctx,
+            )
             .await;
         assert_eq!(r.content, "world");
         let r = reg
             .execute(
-                &ToolCall::new("3", "edit_file", json!({"path":"src/a.txt","old_string":"world","new_string":"mortenx"})),
+                &ToolCall::new(
+                    "3",
+                    "edit_file",
+                    json!({"path":"src/a.txt","old_string":"world","new_string":"mortenx"}),
+                ),
                 &ctx,
             )
             .await;
         assert!(!r.is_error);
         assert_eq!(
-            reg.execute(&ToolCall::new("4", "read_file", json!({"path":"src/a.txt"})), &ctx)
-                .await
-                .content,
+            reg.execute(
+                &ToolCall::new("4", "read_file", json!({"path":"src/a.txt"})),
+                &ctx
+            )
+            .await
+            .content,
             "hello\nmortenx"
         );
-        let r = reg.execute(&ToolCall::new("5", "list_dir", json!({"recursive":true})), &ctx).await;
+        let r = reg
+            .execute(
+                &ToolCall::new("5", "list_dir", json!({"recursive":true})),
+                &ctx,
+            )
+            .await;
         assert!(r.content.contains("src/a.txt"));
-        let r = reg.execute(&ToolCall::new("6", "glob", json!({"pattern":"**/*.txt"})), &ctx).await;
+        let r = reg
+            .execute(
+                &ToolCall::new("6", "glob", json!({"pattern":"**/*.txt"})),
+                &ctx,
+            )
+            .await;
         assert_eq!(r.content, "src/a.txt");
-        let r = reg.execute(&ToolCall::new("7", "grep", json!({"pattern":"morten","case_insensitive":true})), &ctx).await;
+        let r = reg
+            .execute(
+                &ToolCall::new(
+                    "7",
+                    "grep",
+                    json!({"pattern":"morten","case_insensitive":true}),
+                ),
+                &ctx,
+            )
+            .await;
         assert!(r.content.contains("src/a.txt:2:mortenx"));
-        let err = reg.execute(&ToolCall::new("8", "read_file", json!({"path":"../secret"})), &ctx).await;
+        let err = reg
+            .execute(
+                &ToolCall::new("8", "read_file", json!({"path":"../secret"})),
+                &ctx,
+            )
+            .await;
         assert!(err.is_error);
         let _ = string_arg(&json!({"a":"b"}), "a").unwrap();
     }

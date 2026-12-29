@@ -33,7 +33,10 @@ pub fn build_router(state: AppState) -> Router {
         .merge(api)
         .with_state(state)
         .fallback(not_found)
-        .layer(middleware::from_fn_with_state(trace_state, trace_middleware))
+        .layer(middleware::from_fn_with_state(
+            trace_state,
+            trace_middleware,
+        ))
         .layer(middleware::from_fn_with_state(auth_state, auth_middleware))
         .layer(cors)
         .layer(TraceLayer::new_for_http())
@@ -44,7 +47,10 @@ fn build_cors(state: &AppState) -> CorsLayer {
     let base = CorsLayer::new()
         .allow_methods(Any)
         .allow_headers(Any)
-        .expose_headers([header::CONTENT_LOCATION, header::HeaderName::from_static("x-trace-id")]);
+        .expose_headers([
+            header::CONTENT_LOCATION,
+            header::HeaderName::from_static("x-trace-id"),
+        ]);
     if origins.is_empty() || origins.iter().any(|o| o == "*") {
         base.allow_origin(Any)
     } else {
@@ -190,7 +196,9 @@ default_model: mock
     }
 
     async fn json_body(resp: Response) -> Value {
-        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
         serde_json::from_slice(&bytes).unwrap()
     }
 
@@ -200,7 +208,12 @@ default_model: mock
         let app = build_router(test_state(config_with_key(None), dir.path()));
         let resp = app
             .clone()
-            .oneshot(Request::builder().uri("/health").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
@@ -211,7 +224,12 @@ default_model: mock
 
         let resp = app
             .clone()
-            .oneshot(Request::builder().uri("/api/models").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/models")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
@@ -244,18 +262,31 @@ default_model: mock
         // health public
         let resp = app
             .clone()
-            .oneshot(Request::builder().uri("/health").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/health")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::OK);
         // missing auth
         let resp = app
             .clone()
-            .oneshot(Request::builder().uri("/api/models").body(Body::empty()).unwrap())
+            .oneshot(
+                Request::builder()
+                    .uri("/api/models")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
             .await
             .unwrap();
         assert_eq!(resp.status(), StatusCode::UNAUTHORIZED);
-        assert!(json_body(resp).await["detail"].as_str().unwrap().contains("missing or invalid API key"));
+        assert!(json_body(resp).await["detail"]
+            .as_str()
+            .unwrap()
+            .contains("missing or invalid API key"));
         // wrong key
         let resp = app
             .clone()

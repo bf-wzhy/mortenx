@@ -43,9 +43,9 @@ impl McpClient {
         cmd.stdout(Stdio::piped());
         cmd.stderr(Stdio::inherit());
         cmd.kill_on_drop(true);
-        let mut child = cmd
-            .spawn()
-            .map_err(|e| MortenxError::Tool(format!("failed to spawn MCP server `{}`: {e}", config.name)))?;
+        let mut child = cmd.spawn().map_err(|e| {
+            MortenxError::Tool(format!("failed to spawn MCP server `{}`: {e}", config.name))
+        })?;
         let stdin = child
             .stdin
             .take()
@@ -56,7 +56,10 @@ impl McpClient {
             .ok_or_else(|| MortenxError::Tool("MCP server stdout unavailable".into()))?;
         let client = Arc::new(Self {
             server_name: config.name.clone(),
-            transport: Mutex::new(Transport { stdin, stdout: BufReader::new(stdout) }),
+            transport: Mutex::new(Transport {
+                stdin,
+                stdout: BufReader::new(stdout),
+            }),
             next_id: AtomicU64::new(1),
             _child: Mutex::new(child),
         });
@@ -142,7 +145,11 @@ impl McpClient {
         let mut out = Vec::new();
         if let Some(tools) = result.get("tools").and_then(|v| v.as_array()) {
             for t in tools {
-                let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let name = t
+                    .get("name")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
                 if name.is_empty() {
                     continue;
                 }
@@ -181,8 +188,14 @@ impl McpClient {
         } else {
             texts.join("\n")
         };
-        if result.get("isError").and_then(|v| v.as_bool()).unwrap_or(false) {
-            Err(MortenxError::Tool(format!("MCP tool `{name}` failed: {text}")))
+        if result
+            .get("isError")
+            .and_then(|v| v.as_bool())
+            .unwrap_or(false)
+        {
+            Err(MortenxError::Tool(format!(
+                "MCP tool `{name}` failed: {text}"
+            )))
         } else {
             Ok(text)
         }
@@ -199,7 +212,11 @@ pub struct McpToolAdapter {
 impl McpToolAdapter {
     pub fn new(client: Arc<McpClient>, info: McpToolInfo) -> Self {
         let exposed_name = format!("mcp__{}__{}", client.server_name(), info.name);
-        Self { client, info, exposed_name }
+        Self {
+            client,
+            info,
+            exposed_name,
+        }
     }
 
     pub fn remote_name(&self) -> &str {
@@ -216,13 +233,19 @@ impl Tool for McpToolAdapter {
     fn definition(&self) -> ToolDefinition {
         ToolDefinition::new(
             self.exposed_name.clone(),
-            format!("[MCP:{}] {}", self.client.server_name(), self.info.description),
+            format!(
+                "[MCP:{}] {}",
+                self.client.server_name(),
+                self.info.description
+            ),
             self.info.input_schema.clone(),
         )
     }
 
     async fn execute(&self, call: &ToolCall, _ctx: &ToolContext) -> Result<String> {
-        self.client.call_tool(&self.info.name, call.arguments.clone()).await
+        self.client
+            .call_tool(&self.info.name, call.arguments.clone())
+            .await
     }
 }
 
@@ -255,7 +278,9 @@ pub async fn register_configured_servers(
         }
         match register_mcp_server(registry, server).await {
             Ok((_client, names)) => all.extend(names),
-            Err(e) => tracing::warn!(server = %server.name, error = %e, "failed to connect MCP server"),
+            Err(e) => {
+                tracing::warn!(server = %server.name, error = %e, "failed to connect MCP server")
+            }
         }
     }
     all.sort();
@@ -324,7 +349,10 @@ for line in sys.stdin:
         let tools = client.list_tools().await.unwrap();
         assert_eq!(tools.len(), 2);
         assert_eq!(tools[0].name, "echo");
-        let out = client.call_tool("echo", json!({"text":"hi"})).await.unwrap();
+        let out = client
+            .call_tool("echo", json!({"text":"hi"}))
+            .await
+            .unwrap();
         assert_eq!(out, "echo:hi");
         let err = client.call_tool("fail", json!({})).await.unwrap_err();
         assert!(err.to_string().contains("boom"));
@@ -337,14 +365,20 @@ for line in sys.stdin:
         let mut reg = ToolRegistry::new();
         let (client, names) = register_mcp_server(&mut reg, &cfg(&script)).await.unwrap();
         assert_eq!(client.server_name(), "mock");
-        assert_eq!(names, vec!["mcp__mock__echo".to_string(), "mcp__mock__fail".to_string()]);
+        assert_eq!(
+            names,
+            vec!["mcp__mock__echo".to_string(), "mcp__mock__fail".to_string()]
+        );
         assert!(reg.get("mcp__mock__echo").is_some());
         assert_eq!(reg.definitions().len(), 2);
         let ws_dir = tempfile::tempdir().unwrap();
         let ws = Arc::new(crate::sandbox::Workspace::new(ws_dir.path()).unwrap());
         let ctx = ToolContext::new(ws, "t", "r");
         let r = reg
-            .execute(&ToolCall::new("1", "mcp__mock__echo", json!({"text":"yo"})), &ctx)
+            .execute(
+                &ToolCall::new("1", "mcp__mock__echo", json!({"text":"yo"})),
+                &ctx,
+            )
             .await;
         assert!(!r.is_error, "{}", r.content);
         assert_eq!(r.content, "echo:yo");

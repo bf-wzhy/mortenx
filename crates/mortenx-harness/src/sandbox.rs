@@ -17,7 +17,10 @@ impl Workspace {
         let root = root.as_ref();
         std::fs::create_dir_all(root)?;
         let root = root.canonicalize()?;
-        Ok(Self { root, allow_symlinks: false })
+        Ok(Self {
+            root,
+            allow_symlinks: false,
+        })
     }
 
     pub fn with_allow_symlinks(mut self, allow: bool) -> Self {
@@ -40,7 +43,9 @@ impl Workspace {
         }
         let path = Path::new(rel);
         if path.is_absolute() {
-            return Err(MortenxError::Sandbox(format!("absolute paths are not allowed: {rel}")));
+            return Err(MortenxError::Sandbox(format!(
+                "absolute paths are not allowed: {rel}"
+            )));
         }
         let mut clean = PathBuf::new();
         for comp in path.components() {

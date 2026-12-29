@@ -43,13 +43,22 @@ pub async fn create_thread(
     let title = body.get("title").and_then(|v| v.as_str()).map(String::from);
     let metadata = body.get("metadata").cloned().unwrap_or_else(|| json!({}));
     if !metadata.is_object() && !metadata.is_null() {
-        return Err(ApiError(MortenxError::InvalidInput("metadata must be an object".into())));
+        return Err(ApiError(MortenxError::InvalidInput(
+            "metadata must be an object".into(),
+        )));
     }
-    let project_id = body.get("project_id").and_then(|v| v.as_str()).map(String::from);
+    let project_id = body
+        .get("project_id")
+        .and_then(|v| v.as_str())
+        .map(String::from);
     optional_project_validation(&state, project_id.as_deref())?;
     let thread = state.store().create_thread(NewThread {
         title,
-        metadata: if metadata.is_null() { json!({}) } else { metadata },
+        metadata: if metadata.is_null() {
+            json!({})
+        } else {
+            metadata
+        },
         project_id,
     })?;
     Ok((StatusCode::OK, Json(thread_json(&thread))).into_response())
@@ -61,7 +70,11 @@ pub async fn search_threads(
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let body = parse_json(&body)?;
-    let limit = body.get("limit").and_then(|v| v.as_u64()).unwrap_or(20).clamp(1, 100) as usize;
+    let limit = body
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(20)
+        .clamp(1, 100) as usize;
     let offset = body.get("offset").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
     let search = body
         .get("search")
@@ -95,7 +108,9 @@ pub async fn update_thread(
     let metadata = body.get("metadata");
     if let Some(m) = metadata {
         if !m.is_object() && !m.is_null() {
-            return Err(ApiError(MortenxError::InvalidInput("metadata must be an object".into())));
+            return Err(ApiError(MortenxError::InvalidInput(
+                "metadata must be an object".into(),
+            )));
         }
     }
     let project_arg: Option<Option<&str>> = match body.get("project_id") {
@@ -155,7 +170,11 @@ pub async fn get_thread_history(
 ) -> Result<Json<Value>, ApiError> {
     state.store().get_thread(&id)?;
     let body = parse_json(&body)?;
-    let limit = body.get("limit").and_then(|v| v.as_u64()).unwrap_or(10).clamp(1, 100) as usize;
+    let limit = body
+        .get("limit")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(10)
+        .clamp(1, 100) as usize;
     let before = body.get("before").and_then(|v| v.as_str());
     let checkpoints = state.store().list_checkpoints(&id, limit, before)?;
     let items: Vec<Value> = checkpoints
@@ -170,7 +189,9 @@ pub async fn get_thread_history(
             })
         })
         .collect();
-    Ok(Json(json!({"checkpoints": items, "history": items.clone()})))
+    Ok(Json(
+        json!({"checkpoints": items, "history": items.clone()}),
+    ))
 }
 
 /// `GET /api/threads/{id}/goal`
@@ -195,10 +216,7 @@ pub async fn get_thread_activity(
     state.store().get_thread(&id)?;
     let runs = state.store().list_runs(&id, 20)?;
     let last = runs.first().map(crate::routes::runs::run_json);
-    let status = runs
-        .first()
-        .map(|r| r.status.as_str())
-        .unwrap_or("idle");
+    let status = runs.first().map(|r| r.status.as_str()).unwrap_or("idle");
     Ok(Json(json!({
         "thread_id": id,
         "run_count": runs.len(),
@@ -208,10 +226,7 @@ pub async fn get_thread_activity(
 }
 
 /// `GET /api/threads/{id}/uploads` placeholder for resource module (feature 12)
-pub async fn thread_exists(
-    state: &AppState,
-    id: &str,
-) -> Result<ThreadRecord, ApiError> {
+pub async fn thread_exists(state: &AppState, id: &str) -> Result<ThreadRecord, ApiError> {
     Ok(state.store().get_thread(id)?)
 }
 

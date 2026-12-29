@@ -23,9 +23,17 @@ pub async fn create_project(
         .get("name")
         .and_then(|v| v.as_str())
         .ok_or_else(|| ApiError(MortenxError::InvalidInput("name is required".into())))?;
-    let description = body.get("description").and_then(|v| v.as_str()).unwrap_or("");
-    let instructions = body.get("instructions").and_then(|v| v.as_str()).unwrap_or("");
-    let project = state.store().create_project(name, description, instructions)?;
+    let description = body
+        .get("description")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let instructions = body
+        .get("instructions")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let project = state
+        .store()
+        .create_project(name, description, instructions)?;
     Ok(Json(json!(project)))
 }
 
@@ -104,14 +112,12 @@ pub async fn add_document(
     body: Bytes,
 ) -> Result<Json<Value>, ApiError> {
     let body = parse_json(&body)?;
-    let name = body
-        .get("name")
-        .and_then(|v| v.as_str())
-        .ok_or_else(|| ApiError(MortenxError::InvalidInput("document name is required".into())))?;
-    let content = body
-        .get("content")
-        .and_then(|v| v.as_str())
-        .unwrap_or("");
+    let name = body.get("name").and_then(|v| v.as_str()).ok_or_else(|| {
+        ApiError(MortenxError::InvalidInput(
+            "document name is required".into(),
+        ))
+    })?;
+    let content = body.get("content").and_then(|v| v.as_str()).unwrap_or("");
     let doc = state.store().add_project_document(&id, name, content)?;
     Ok(Json(json!(doc)))
 }
@@ -151,7 +157,9 @@ pub async fn get_document(
 ) -> Result<Json<Value>, ApiError> {
     let doc = state.store().get_project_document(&doc_id)?;
     if doc.project_id != project_id {
-        return Err(ApiError(MortenxError::NotFound(format!("document `{doc_id}`"))));
+        return Err(ApiError(MortenxError::NotFound(format!(
+            "document `{doc_id}`"
+        ))));
     }
     Ok(Json(json!(doc)))
 }
@@ -163,7 +171,9 @@ pub async fn delete_document(
 ) -> Result<Json<Value>, ApiError> {
     let doc = state.store().get_project_document(&doc_id)?;
     if doc.project_id != project_id {
-        return Err(ApiError(MortenxError::NotFound(format!("document `{doc_id}`"))));
+        return Err(ApiError(MortenxError::NotFound(format!(
+            "document `{doc_id}`"
+        ))));
     }
     let trashed = state.store().trash_project_document(&doc_id)?;
     Ok(Json(json!({"deleted": true, "document": trashed})))
@@ -209,11 +219,15 @@ pub async fn restore_trash_item(
     match kind.as_str() {
         "projects" | "project" => {
             let p = state.store().restore_project(&id)?;
-            Ok(Json(json!({"restored": true, "kind": "project", "project": p})))
+            Ok(Json(
+                json!({"restored": true, "kind": "project", "project": p}),
+            ))
         }
         "documents" | "document" => {
             let d = state.store().restore_project_document(&id)?;
-            Ok(Json(json!({"restored": true, "kind": "document", "document": d})))
+            Ok(Json(
+                json!({"restored": true, "kind": "document", "document": d}),
+            ))
         }
         other => Err(ApiError(MortenxError::InvalidInput(format!(
             "unknown trash kind `{other}`"

@@ -4,7 +4,9 @@ use async_trait::async_trait;
 use mortenx_core::{Content, Message, ModelConfig, MortenxError, Result, Role, ToolCall, Usage};
 use serde_json::{json, Value};
 
-use crate::{is_retryable_error, parse_arguments, ChatRequest, ModelProvider, ModelResponse, RetryConfig};
+use crate::{
+    is_retryable_error, parse_arguments, ChatRequest, ModelProvider, ModelResponse, RetryConfig,
+};
 
 /// OpenAI-compatible Chat Completions provider.
 pub struct OpenAiProvider {
@@ -54,7 +56,8 @@ impl OpenAiProvider {
             "stream": false,
         });
         if !request.tools.is_empty() {
-            body["tools"] = Value::Array(request.tools.iter().map(|t| t.to_openai_json()).collect());
+            body["tools"] =
+                Value::Array(request.tools.iter().map(|t| t.to_openai_json()).collect());
             body["tool_choice"] = json!("auto");
         }
         if let Some(max) = request.max_tokens {
@@ -97,7 +100,11 @@ impl OpenAiProvider {
         let text = resp.text().await.unwrap_or_default();
         if !status.is_success() {
             let snippet: String = text.chars().take(500).collect();
-            return Err(MortenxError::Model(format!("HTTP {}: {}", status.as_u16(), snippet)));
+            return Err(MortenxError::Model(format!(
+                "HTTP {}: {}",
+                status.as_u16(),
+                snippet
+            )));
         }
         let value: Value = serde_json::from_str(&text)
             .map_err(|e| MortenxError::Model(format!("invalid JSON response: {e}")))?;
@@ -189,7 +196,9 @@ pub fn parse_response(value: &Value, default_name: &str) -> Result<ModelResponse
             let mut out = Vec::new();
             for p in parts {
                 if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
-                    out.push(mortenx_core::message::ContentPart::Text { text: t.to_string() });
+                    out.push(mortenx_core::message::ContentPart::Text {
+                        text: t.to_string(),
+                    });
                 }
             }
             if out.is_empty() {
@@ -203,9 +212,17 @@ pub fn parse_response(value: &Value, default_name: &str) -> Result<ModelResponse
     let mut tool_calls = Vec::new();
     if let Some(calls) = message.get("tool_calls").and_then(|v| v.as_array()) {
         for c in calls {
-            let id = c.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let id = c
+                .get("id")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let func = c.get("function").unwrap_or(&Value::Null);
-            let name = func.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let name = func
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
             let raw_args = match func.get("arguments") {
                 Some(Value::String(s)) => s.clone(),
                 Some(v) => v.to_string(),
@@ -227,7 +244,10 @@ pub fn parse_response(value: &Value, default_name: &str) -> Result<ModelResponse
         .get("usage")
         .map(|u| Usage {
             input_tokens: u.get("prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
-            output_tokens: u.get("completion_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
+            output_tokens: u
+                .get("completion_tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0),
             total_tokens: u.get("total_tokens").and_then(|v| v.as_u64()).unwrap_or(0),
         })
         .unwrap_or_default();
@@ -235,7 +255,10 @@ pub fn parse_response(value: &Value, default_name: &str) -> Result<ModelResponse
     Ok(ModelResponse {
         message: msg,
         usage,
-        finish_reason: choice.get("finish_reason").and_then(|v| v.as_str()).map(String::from),
+        finish_reason: choice
+            .get("finish_reason")
+            .and_then(|v| v.as_str())
+            .map(String::from),
         raw: value.clone(),
     })
 }
@@ -266,19 +289,30 @@ mod tests {
                 Message::user("hi"),
                 Message::assistant_tool_calls(
                     Content::Text(String::new()),
-                    vec![ToolCall::new("call_1", "read_file", json!({"path": "a.txt"}))],
+                    vec![ToolCall::new(
+                        "call_1",
+                        "read_file",
+                        json!({"path": "a.txt"}),
+                    )],
                 ),
                 Message::tool_result("call_1", "read_file", "content"),
             ],
         );
-        req.tools = vec![ToolDefinition::new("read_file", "read", json!({"type": "object"}))];
+        req.tools = vec![ToolDefinition::new(
+            "read_file",
+            "read",
+            json!({"type": "object"}),
+        )];
         req.max_tokens = Some(100);
         req.temperature = Some(0.2);
         let body = provider.build_body(&req);
         assert_eq!(body["model"], "gpt-test");
         assert_eq!(body["messages"][0]["role"], "system");
         assert_eq!(body["messages"][0]["content"], "be nice");
-        assert_eq!(body["messages"][2]["tool_calls"][0]["function"]["name"], "read_file");
+        assert_eq!(
+            body["messages"][2]["tool_calls"][0]["function"]["name"],
+            "read_file"
+        );
         assert_eq!(body["messages"][3]["tool_call_id"], "call_1");
         assert!(body["messages"][3].get("name").is_none());
         assert_eq!(body["tools"][0]["function"]["name"], "read_file");

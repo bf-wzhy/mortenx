@@ -5,8 +5,8 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::Router;
 use mortenx_core::config::{parse_config_str, ModelConfig};
-use mortenx_gateway::state::AppState;
 use mortenx_gateway::build_router;
+use mortenx_gateway::state::AppState;
 use mortenx_llm::{MockProvider, ModelProvider};
 use mortenx_runtime::{ProviderFactory, RunManager};
 use serde_json::{json, Value};
@@ -26,9 +26,7 @@ default_model: mock
     .unwrap()
 }
 
-fn setup_with_provider(
-    provider: Arc<dyn ModelProvider>,
-) -> (tempfile::TempDir, Router, AppState) {
+fn setup_with_provider(provider: Arc<dyn ModelProvider>) -> (tempfile::TempDir, Router, AppState) {
     let dir = tempfile::tempdir().unwrap();
     let manager = RunManager::new(test_config(), dir.path()).unwrap();
     let factory: ProviderFactory = Arc::new(move |_cfg: &ModelConfig| Ok(provider.clone()));
@@ -63,7 +61,8 @@ fn json_req(method: Method, uri: &str, body: Value) -> Request<Body> {
 }
 
 async fn parse_body(bytes: &[u8]) -> Value {
-    serde_json::from_slice(bytes).unwrap_or_else(|e| panic!("invalid json: {e}: {}", String::from_utf8_lossy(bytes)))
+    serde_json::from_slice(bytes)
+        .unwrap_or_else(|e| panic!("invalid json: {e}: {}", String::from_utf8_lossy(bytes)))
 }
 
 async fn create_thread(app: &Router, title: &str) -> String {
@@ -73,7 +72,10 @@ async fn create_thread(app: &Router, title: &str) -> String {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    parse_body(&bytes).await["thread_id"].as_str().unwrap().to_string()
+    parse_body(&bytes).await["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string()
 }
 
 #[tokio::test]
@@ -96,7 +98,10 @@ async fn thread_crud_search_state_history_activity() {
 
     let (status, _, bytes) = send(
         &app,
-        Request::builder().uri(format!("/api/threads/{id}")).body(Body::empty()).unwrap(),
+        Request::builder()
+            .uri(format!("/api/threads/{id}"))
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -119,16 +124,29 @@ async fn thread_crud_search_state_history_activity() {
     // search
     let (status, _, bytes) = send(
         &app,
-        json_req(Method::POST, "/api/threads/search", json!({"search": "Renamed"})),
+        json_req(
+            Method::POST,
+            "/api/threads/search",
+            json!({"search": "Renamed"}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(parse_body(&bytes).await["threads"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        parse_body(&bytes).await["threads"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 
     // state (empty)
     let (status, _, bytes) = send(
         &app,
-        Request::builder().uri(format!("/api/threads/{id}/state")).body(Body::empty()).unwrap(),
+        Request::builder()
+            .uri(format!("/api/threads/{id}/state"))
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -138,23 +156,39 @@ async fn thread_crud_search_state_history_activity() {
     // history (empty)
     let (status, _, bytes) = send(
         &app,
-        json_req(Method::POST, &format!("/api/threads/{id}/history"), json!({})),
+        json_req(
+            Method::POST,
+            &format!("/api/threads/{id}/history"),
+            json!({}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(parse_body(&bytes).await["checkpoints"].as_array().unwrap().len(), 0);
+    assert_eq!(
+        parse_body(&bytes).await["checkpoints"]
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
 
     // goal / activity
     let (status, _, bytes) = send(
         &app,
-        Request::builder().uri(format!("/api/threads/{id}/goal")).body(Body::empty()).unwrap(),
+        Request::builder()
+            .uri(format!("/api/threads/{id}/goal"))
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert!(parse_body(&bytes).await["goal"].is_null());
     let (status, _, bytes) = send(
         &app,
-        Request::builder().uri(format!("/api/threads/{id}/activity")).body(Body::empty()).unwrap(),
+        Request::builder()
+            .uri(format!("/api/threads/{id}/activity"))
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -174,7 +208,10 @@ async fn thread_crud_search_state_history_activity() {
     assert_eq!(parse_body(&bytes).await["deleted"], true);
     let (status, _, _) = send(
         &app,
-        Request::builder().uri(format!("/api/threads/{id}")).body(Body::empty()).unwrap(),
+        Request::builder()
+            .uri(format!("/api/threads/{id}"))
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -195,7 +232,12 @@ async fn run_lifecycle_wait_state_history_events() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
     assert!(headers.get("content-location").is_some());
     let payload = parse_body(&bytes).await;
     assert_eq!(payload["status"], "success");
@@ -209,7 +251,10 @@ async fn run_lifecycle_wait_state_history_events() {
     // state reflects checkpoint
     let (_, _, bytes) = send(
         &app,
-        Request::builder().uri(format!("/api/threads/{id}/state")).body(Body::empty()).unwrap(),
+        Request::builder()
+            .uri(format!("/api/threads/{id}/state"))
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     let state = parse_body(&bytes).await;
@@ -220,18 +265,34 @@ async fn run_lifecycle_wait_state_history_events() {
     // history has one checkpoint
     let (_, _, bytes) = send(
         &app,
-        json_req(Method::POST, &format!("/api/threads/{id}/history"), json!({"limit": 10})),
+        json_req(
+            Method::POST,
+            &format!("/api/threads/{id}/history"),
+            json!({"limit": 10}),
+        ),
     )
     .await;
-    assert_eq!(parse_body(&bytes).await["checkpoints"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        parse_body(&bytes).await["checkpoints"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
 
     // runs list + get
     let (_, _, bytes) = send(
         &app,
-        Request::builder().uri(format!("/api/threads/{id}/runs")).body(Body::empty()).unwrap(),
+        Request::builder()
+            .uri(format!("/api/threads/{id}/runs"))
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
-    assert_eq!(parse_body(&bytes).await["runs"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        parse_body(&bytes).await["runs"].as_array().unwrap().len(),
+        1
+    );
     let (_, _, bytes) = send(
         &app,
         Request::builder()
@@ -243,7 +304,10 @@ async fn run_lifecycle_wait_state_history_events() {
     let run = parse_body(&bytes).await;
     assert_eq!(run["run_id"], run_id);
     assert_eq!(run["status"], "success");
-    assert_eq!(run["messages"].as_array().unwrap().last().unwrap()["content"], "hello api");
+    assert_eq!(
+        run["messages"].as_array().unwrap().last().unwrap()["content"],
+        "hello api"
+    );
 
     // events
     let (_, _, bytes) = send(
@@ -275,12 +339,18 @@ async fn run_lifecycle_wait_state_history_events() {
     )
     .await;
     let msgs = parse_body(&bytes).await;
-    assert_eq!(msgs["messages"].as_array().unwrap().last().unwrap()["content"], "hello api");
+    assert_eq!(
+        msgs["messages"].as_array().unwrap().last().unwrap()["content"],
+        "hello api"
+    );
 
     // activity
     let (_, _, bytes) = send(
         &app,
-        Request::builder().uri(format!("/api/threads/{id}/activity")).body(Body::empty()).unwrap(),
+        Request::builder()
+            .uri(format!("/api/threads/{id}/activity"))
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     let activity = parse_body(&bytes).await;
@@ -310,9 +380,17 @@ async fn sse_stream_create_and_join() {
         .to_str()
         .unwrap()
         .starts_with("text/event-stream"));
-    assert_eq!(headers.get("cache-control").unwrap(), "no-cache, no-transform");
+    assert_eq!(
+        headers.get("cache-control").unwrap(),
+        "no-cache, no-transform"
+    );
     assert_eq!(headers.get("x-accel-buffering").unwrap(), "no");
-    let location = headers.get("content-location").unwrap().to_str().unwrap().to_string();
+    let location = headers
+        .get("content-location")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .to_string();
     assert!(location.starts_with(&format!("/api/threads/{id}/runs/")));
     let text = String::from_utf8(bytes).unwrap();
     assert!(text.contains("event: metadata"), "{text}");
@@ -346,14 +424,21 @@ async fn langgraph_aliases_and_stateless_endpoints() {
     // stateless wait via langgraph alias
     let (status, _, bytes) = send(
         &app,
-        json_req(Method::POST, "/api/langgraph/runs/wait", json!({"input": "hello"})),
+        json_req(
+            Method::POST,
+            "/api/langgraph/runs/wait",
+            json!({"input": "hello"}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let payload = parse_body(&bytes).await;
     assert_eq!(payload["status"], "success");
     let thread_id = payload["thread_id"].as_str().unwrap().to_string();
-    assert_eq!(payload["messages"].as_array().unwrap().last().unwrap()["content"], "lg response");
+    assert_eq!(
+        payload["messages"].as_array().unwrap().last().unwrap()["content"],
+        "lg response"
+    );
 
     // langgraph thread state
     let (status, _, bytes) = send(
@@ -367,7 +452,11 @@ async fn langgraph_aliases_and_stateless_endpoints() {
     assert_eq!(status, StatusCode::OK);
     let state = parse_body(&bytes).await;
     assert_eq!(
-        state["values"]["messages"].as_array().unwrap().last().unwrap()["content"],
+        state["values"]["messages"]
+            .as_array()
+            .unwrap()
+            .last()
+            .unwrap()["content"],
         "lg response"
     );
 
@@ -378,7 +467,10 @@ async fn langgraph_aliases_and_stateless_endpoints() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let tid = parse_body(&bytes).await["thread_id"].as_str().unwrap().to_string();
+    let tid = parse_body(&bytes).await["thread_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let (status, _, bytes) = send(
         &app,
         json_req(
@@ -410,7 +502,10 @@ async fn errors_validation_and_idempotency() {
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
-    assert!(parse_body(&bytes).await["detail"].as_str().unwrap().contains("input"));
+    assert!(parse_body(&bytes).await["detail"]
+        .as_str()
+        .unwrap()
+        .contains("input"));
 
     // unsupported stream_mode
     let (status, _, _) = send(
@@ -440,7 +535,10 @@ async fn errors_validation_and_idempotency() {
     // missing thread
     let (status, _, _) = send(
         &app,
-        Request::builder().uri("/api/threads/thread_missing").body(Body::empty()).unwrap(),
+        Request::builder()
+            .uri("/api/threads/thread_missing")
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -451,16 +549,21 @@ async fn errors_validation_and_idempotency() {
         &format!("/api/threads/{id}/runs/wait"),
         json!({"input": "keyed"}),
     );
-    req1.headers_mut().insert("idempotency-key", "abc".parse().unwrap());
+    req1.headers_mut()
+        .insert("idempotency-key", "abc".parse().unwrap());
     let (status, _, bytes) = send(&app, req1).await;
     assert_eq!(status, StatusCode::OK);
-    let run_id = parse_body(&bytes).await["run_id"].as_str().unwrap().to_string();
+    let run_id = parse_body(&bytes).await["run_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     let mut req2 = json_req(
         Method::POST,
         &format!("/api/threads/{id}/runs/wait"),
         json!({"input": "keyed"}),
     );
-    req2.headers_mut().insert("idempotency-key", "abc".parse().unwrap());
+    req2.headers_mut()
+        .insert("idempotency-key", "abc".parse().unwrap());
     let (status, _, bytes) = send(&app, req2).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(parse_body(&bytes).await["run_id"], run_id.as_str());
@@ -472,7 +575,8 @@ async fn errors_validation_and_idempotency() {
         &format!("/api/threads/{id}/runs/wait"),
         json!({"input": "different"}),
     );
-    req3.headers_mut().insert("idempotency-key", "abc".parse().unwrap());
+    req3.headers_mut()
+        .insert("idempotency-key", "abc".parse().unwrap());
     let (status, _, _) = send(&app, req3).await;
     assert_eq!(status, StatusCode::CONFLICT);
 }
@@ -493,7 +597,10 @@ async fn cancel_run_via_api() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let run_id = parse_body(&bytes).await["run_id"].as_str().unwrap().to_string();
+    let run_id = parse_body(&bytes).await["run_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
     tokio::time::sleep(Duration::from_millis(60)).await;
     let (status, _, bytes) = send(
         &app,

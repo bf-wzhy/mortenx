@@ -16,7 +16,8 @@ impl From<MortenxError> for ApiError {
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let status = StatusCode::from_u16(self.0.status_code()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
+        let status =
+            StatusCode::from_u16(self.0.status_code()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
         if status.is_server_error() {
             tracing::error!(error = %self.0, "gateway internal error");
         }
@@ -42,8 +43,11 @@ pub fn parse_json(bytes: &axum::body::Bytes) -> Result<serde_json::Value, ApiErr
     if bytes.is_empty() {
         return Ok(serde_json::json!({}));
     }
-    let value: serde_json::Value = serde_json::from_slice(bytes)
-        .map_err(|e| ApiError(MortenxError::InvalidInput(format!("invalid JSON body: {e}"))))?;
+    let value: serde_json::Value = serde_json::from_slice(bytes).map_err(|e| {
+        ApiError(MortenxError::InvalidInput(format!(
+            "invalid JSON body: {e}"
+        )))
+    })?;
     if value.is_null() {
         return Ok(serde_json::json!({}));
     }

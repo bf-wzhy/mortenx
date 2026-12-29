@@ -6,16 +6,17 @@ use std::time::Instant;
 
 use clap::Parser;
 use futures::StreamExt;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     button::{Button, ButtonVariants},
-    h_flex, input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    h_flex,
+    input::{Input, InputEvent, InputState, Textarea, TextareaState},
     scroll::ScrollableElement,
     text::TextView,
     v_flex, ActiveTheme, Icon, Sizable, Theme, ThemeMode,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::StatefulInteractiveElement as _;
-use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use mortenx_core::AppConfig;
 
@@ -113,11 +114,17 @@ impl MortenxApp {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let Bridge { commands, mut events } = bridge;
+        let Bridge {
+            commands,
+            mut events,
+        } = bridge;
         let models = models_from_config(&config);
         let selected_model_idx = models.iter().position(|m| m.is_default).unwrap_or(0);
         let root_display = root.display().to_string();
-        let db_path = config.resolve_path(&root, &config.storage.path).display().to_string();
+        let db_path = config
+            .resolve_path(&root, &config.storage.path)
+            .display()
+            .to_string();
 
         let thread_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats…"));
         let composer = cx.new(|cx| {
@@ -135,32 +142,47 @@ impl MortenxApp {
                 .auto_grow(3, 8)
         });
         let memory_query = cx.new(|cx| InputState::new(window, cx).placeholder("Search memories…"));
-        let memory_input = cx.new(|cx| InputState::new(window, cx).placeholder("Add a memory note…"));
+        let memory_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder("Add a memory note…"));
         let memory_category = cx.new(|cx| InputState::new(window, cx).placeholder("category"));
         let project_name = cx.new(|cx| InputState::new(window, cx).placeholder("Project name"));
         let project_desc = cx.new(|cx| InputState::new(window, cx).placeholder("Description"));
 
-        let search_sub = cx.subscribe_in(&thread_search, window, |this: &mut Self, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                this.thread_search_query = this.thread_search.read(cx).value().to_string();
-                cx.notify();
-            }
-        });
-        let composer_sub = cx.subscribe_in(&composer, window, |this: &mut Self, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { shift, secondary } = event {
-                if !*shift || *secondary {
-                    this.send_message(window, cx);
+        let search_sub = cx.subscribe_in(
+            &thread_search,
+            window,
+            |this: &mut Self, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    this.thread_search_query = this.thread_search.read(cx).value().to_string();
+                    cx.notify();
                 }
-            }
-        });
-        let memory_search_sub = cx.subscribe_in(&memory_query, window, |this: &mut Self, _, event: &InputEvent, _, cx| {
-            if matches!(event, InputEvent::Change) {
-                let query = this.memory_query.read(cx).value().trim().to_string();
-                this.memory_query_text = query.clone();
-                this.commands.unbounded_send(WorkerCommand::SearchMemory { query }).ok();
-                cx.notify();
-            }
-        });
+            },
+        );
+        let composer_sub = cx.subscribe_in(
+            &composer,
+            window,
+            |this: &mut Self, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { shift, secondary } = event {
+                    if !*shift || *secondary {
+                        this.send_message(window, cx);
+                    }
+                }
+            },
+        );
+        let memory_search_sub = cx.subscribe_in(
+            &memory_query,
+            window,
+            |this: &mut Self, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let query = this.memory_query.read(cx).value().trim().to_string();
+                    this.memory_query_text = query.clone();
+                    this.commands
+                        .unbounded_send(WorkerCommand::SearchMemory { query })
+                        .ok();
+                    cx.notify();
+                }
+            },
+        );
 
         // Event pump: background worker -> GPUI foreground updates.
         cx.spawn(async move |this, cx| {
@@ -227,7 +249,12 @@ impl MortenxApp {
 
     fn handle_event(&mut self, event: WorkerEvent, cx: &mut Context<Self>) {
         match event {
-            WorkerEvent::Ready { models, default_model, root, db_path } => {
+            WorkerEvent::Ready {
+                models,
+                default_model,
+                root,
+                db_path,
+            } => {
                 if !models.is_empty() {
                     self.models = models;
                 }
@@ -253,7 +280,11 @@ impl MortenxApp {
                     self.threads.insert(0, thread);
                 }
             }
-            WorkerEvent::ThreadSelected { thread, messages, artifacts } => {
+            WorkerEvent::ThreadSelected {
+                thread,
+                messages,
+                artifacts,
+            } => {
                 let switching = self.active_thread_id.as_deref() != Some(thread.id.as_str());
                 if switching {
                     if self.active_thread_id.is_some() || !self.is_running {
@@ -288,14 +319,23 @@ impl MortenxApp {
                     self.reset_conversation();
                 }
             }
-            WorkerEvent::Transcript { thread_id, messages } => {
+            WorkerEvent::Transcript {
+                thread_id,
+                messages,
+            } => {
                 if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
                     self.messages = messages;
                     self.message_scroll.scroll_to_bottom();
                 }
             }
-            WorkerEvent::RunStarted { thread_id, run_id, model } => {
-                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) || self.active_thread_id.is_none() {
+            WorkerEvent::RunStarted {
+                thread_id,
+                run_id,
+                model,
+            } => {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str())
+                    || self.active_thread_id.is_none()
+                {
                     self.active_thread_id = Some(thread_id.clone());
                     self.is_running = true;
                     self.active_run_id = Some(run_id);
@@ -320,7 +360,9 @@ impl MortenxApp {
                     }
                 }
             }
-            WorkerEvent::Usage { thread_id, usage, .. } => {
+            WorkerEvent::Usage {
+                thread_id, usage, ..
+            } => {
                 if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
                     self.usage = Some(usage);
                 }
@@ -338,12 +380,16 @@ impl MortenxApp {
                     self.todos = todos;
                 }
             }
-            WorkerEvent::RunError { thread_id, name, message, .. } => {
+            WorkerEvent::RunError {
+                thread_id,
+                name,
+                message,
+                ..
+            } => {
                 if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
                     self.run_error = Some(format!("{name}: {message}"));
-                    self.activity.push(
-                        ActivityEntry::new("error", name, message).error(),
-                    );
+                    self.activity
+                        .push(ActivityEntry::new("error", name, message).error());
                 }
             }
             WorkerEvent::RunFinished {
@@ -355,7 +401,9 @@ impl MortenxApp {
                 usage,
                 ..
             } => {
-                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) || self.active_thread_id.is_none() {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str())
+                    || self.active_thread_id.is_none()
+                {
                     self.is_running = false;
                     self.active_run_id = None;
                     self.run_status = status.clone();
@@ -402,12 +450,19 @@ impl MortenxApp {
             WorkerEvent::Projects { projects } => {
                 self.projects = projects;
             }
-            WorkerEvent::Artifacts { thread_id, artifacts } => {
+            WorkerEvent::Artifacts {
+                thread_id,
+                artifacts,
+            } => {
                 if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
                     self.artifacts = artifacts;
                 }
             }
-            WorkerEvent::ArtifactContent { thread_id, path, content } => {
+            WorkerEvent::ArtifactContent {
+                thread_id,
+                path,
+                content,
+            } => {
                 if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
                     self.artifact_preview = Some((path, content));
                 }
@@ -469,7 +524,8 @@ impl MortenxApp {
         if text.is_empty() {
             return;
         }
-        self.composer.update(cx, |state, cx| state.clean(window, cx));
+        self.composer
+            .update(cx, |state, cx| state.clean(window, cx));
         self.error_banner = None;
         self.run_error = None;
         self.usage = None;
@@ -511,7 +567,11 @@ impl MortenxApp {
             return;
         }
         self.commands
-            .unbounded_send(WorkerCommand::CreateSkill { name, description, body })
+            .unbounded_send(WorkerCommand::CreateSkill {
+                name,
+                description,
+                body,
+            })
             .ok();
         self.skill_name.update(cx, |s, cx| s.clean(window, cx));
         self.skill_desc.update(cx, |s, cx| s.clean(window, cx));
@@ -530,7 +590,11 @@ impl MortenxApp {
         self.commands
             .unbounded_send(WorkerCommand::AddMemory {
                 content,
-                category: if category.is_empty() { None } else { Some(category) },
+                category: if category.is_empty() {
+                    None
+                } else {
+                    Some(category)
+                },
             })
             .ok();
         self.memory_input.update(cx, |s, cx| s.clean(window, cx));
@@ -557,7 +621,9 @@ impl MortenxApp {
     }
 
     fn selected_model(&self) -> Option<&ModelInfo> {
-        self.models.get(self.selected_model_idx).or_else(|| self.models.first())
+        self.models
+            .get(self.selected_model_idx)
+            .or_else(|| self.models.first())
     }
 
     fn cycle_model(&mut self, cx: &mut Context<Self>) {
@@ -569,7 +635,11 @@ impl MortenxApp {
 
     fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dark = !self.dark;
-        let mode = if self.dark { ThemeMode::Dark } else { ThemeMode::Light };
+        let mode = if self.dark {
+            ThemeMode::Dark
+        } else {
+            ThemeMode::Light
+        };
         apply_theme(mode, Some(window), cx);
         cx.notify();
     }
@@ -584,7 +654,9 @@ impl MortenxApp {
     }
 
     fn open_artifact(&mut self, path: String, cx: &mut Context<Self>) {
-        let Some(thread_id) = self.active_thread_id.clone() else { return };
+        let Some(thread_id) = self.active_thread_id.clone() else {
+            return;
+        };
         self.artifact_preview = Some((path.clone(), "Loading preview…".into()));
         self.right_panel_open = true;
         self.right_tab = RightTab::Files;
@@ -609,13 +681,21 @@ impl MortenxApp {
         let mut nav = v_flex().gap_1().px_2();
         for (view, label, icon) in nav_items {
             let selected = self.sidebar_view == view;
-            let item_bg = if selected { theme.sidebar_accent } else { theme.transparent };
+            let item_bg = if selected {
+                theme.sidebar_accent
+            } else {
+                theme.transparent
+            };
             let item_fg = if selected {
                 theme.sidebar_accent_foreground
             } else {
                 theme.sidebar_foreground
             };
-            let hover_bg = if selected { theme.sidebar_accent } else { theme.list_hover };
+            let hover_bg = if selected {
+                theme.sidebar_accent
+            } else {
+                theme.list_hover
+            };
             nav = nav.child(
                 h_flex()
                     .id(SharedString::from(format!("nav-{label}")))
@@ -632,7 +712,11 @@ impl MortenxApp {
                     .cursor_pointer()
                     .bg(item_bg)
                     .text_color(item_fg)
-                    .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                    .font_weight(if selected {
+                        FontWeight::MEDIUM
+                    } else {
+                        FontWeight::NORMAL
+                    })
                     .hover(move |this| this.bg(hover_bg))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                         this.sidebar_view = view;
@@ -667,7 +751,11 @@ impl MortenxApp {
                             .id(SharedString::from(format!("nav-text-{label}")))
                             .test_support()
                             .text_sm()
-                            .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                            .font_weight(if selected {
+                                FontWeight::MEDIUM
+                            } else {
+                                FontWeight::NORMAL
+                            })
                             .text_color(item_fg)
                             .child(label),
                     ),
@@ -702,13 +790,27 @@ impl MortenxApp {
                         .flex()
                         .items_center()
                         .justify_center()
-                        .child(Icon::new(IconName::Bot).small().text_color(theme.primary_foreground)),
+                        .child(
+                            Icon::new(IconName::Bot)
+                                .small()
+                                .text_color(theme.primary_foreground),
+                        ),
                 )
                 .child(
                     v_flex()
                         .gap_0()
-                        .child(div().text_base().font_weight(FontWeight::BOLD).child("mortenx"))
-                        .child(div().text_xs().text_color(theme.muted_foreground).child("agent desktop")),
+                        .child(
+                            div()
+                                .text_base()
+                                .font_weight(FontWeight::BOLD)
+                                .child("mortenx"),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child("agent desktop"),
+                        ),
                 ),
         );
 
@@ -730,7 +832,11 @@ impl MortenxApp {
                     Input::new(&self.thread_search)
                         .small()
                         .cleanable(true)
-                        .prefix(Icon::new(IconName::Search).small().text_color(theme.muted_foreground)),
+                        .prefix(
+                            Icon::new(IconName::Search)
+                                .small()
+                                .text_color(theme.muted_foreground),
+                        ),
                 ),
             );
 
@@ -742,9 +848,17 @@ impl MortenxApp {
                 .cloned()
                 .collect();
             let active_id = self.active_thread_id.clone();
-            let running_id = if self.is_running { self.active_thread_id.clone() } else { None };
+            let running_id = if self.is_running {
+                self.active_thread_id.clone()
+            } else {
+                None
+            };
 
-            let mut list = v_flex().id("thread-list").gap_1().px_2().overflow_y_scrollbar();
+            let mut list = v_flex()
+                .id("thread-list")
+                .gap_1()
+                .px_2()
+                .overflow_y_scrollbar();
             if threads.is_empty() {
                 list = list.child(
                     div()
@@ -752,14 +866,26 @@ impl MortenxApp {
                         .py_4()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(if query.is_empty() { "No conversations yet" } else { "No matching conversations" }),
+                        .child(if query.is_empty() {
+                            "No conversations yet"
+                        } else {
+                            "No matching conversations"
+                        }),
                 );
             }
             for thread in threads {
                 let selected = active_id.as_deref() == Some(thread.id.as_str());
                 let is_running_thread = running_id.as_deref() == Some(thread.id.as_str());
-                let row_bg = if selected { theme.sidebar_accent } else { theme.transparent };
-                let row_fg = if selected { theme.sidebar_accent_foreground } else { theme.sidebar_foreground };
+                let row_bg = if selected {
+                    theme.sidebar_accent
+                } else {
+                    theme.transparent
+                };
+                let row_fg = if selected {
+                    theme.sidebar_accent_foreground
+                } else {
+                    theme.sidebar_foreground
+                };
                 let row_hover = theme.list_hover;
                 let tid = thread.id.clone();
                 let tid_del = thread.id.clone();
@@ -786,15 +912,27 @@ impl MortenxApp {
                                     .child(
                                         div()
                                             .text_sm()
-                                            .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                                            .font_weight(if selected {
+                                                FontWeight::MEDIUM
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
                                             .text_ellipsis()
                                             .child(thread.title.clone()),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
-                                            .text_color(if selected { row_fg.opacity(0.75) } else { theme.muted_foreground })
-                                            .child(if is_running_thread { format!("working · {updated}") } else { updated }),
+                                            .text_color(if selected {
+                                                row_fg.opacity(0.75)
+                                            } else {
+                                                theme.muted_foreground
+                                            })
+                                            .child(if is_running_thread {
+                                                format!("working · {updated}")
+                                            } else {
+                                                updated
+                                            }),
                                     ),
                             ),
                         )
@@ -813,15 +951,22 @@ impl MortenxApp {
             sidebar = sidebar.child(div().flex_1().min_h_0().child(list));
         } else {
             sidebar = sidebar.child(
-                div().px_3().py_2().text_xs().text_color(theme.muted_foreground).child(
-                    match self.sidebar_view {
+                div()
+                    .px_3()
+                    .py_2()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(match self.sidebar_view {
                         SidebarView::Chats => "",
                         SidebarView::Skills => "Extend mortenx with reusable SKILL.md workflows.",
-                        SidebarView::Memory => "Long-term notes injected into future conversations.",
+                        SidebarView::Memory => {
+                            "Long-term notes injected into future conversations."
+                        }
                         SidebarView::Projects => "Group threads and documents around a workspace.",
-                        SidebarView::Settings => "Models, tools, sandbox and runtime configuration.",
-                    },
-                ),
+                        SidebarView::Settings => {
+                            "Models, tools, sandbox and runtime configuration."
+                        }
+                    }),
             );
             sidebar = sidebar.child(div().flex_1());
         }
@@ -839,25 +984,33 @@ impl MortenxApp {
                     h_flex()
                         .items_center()
                         .gap_2()
-                        .child(
-                            div()
-                                .size(px(7.))
-                                .rounded_full()
-                                .bg(if self.is_running { theme.warning } else { theme.success }),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(if self.is_running { "Agent running" } else { "Ready" }),
-                        ),
+                        .child(div().size(px(7.)).rounded_full().bg(if self.is_running {
+                            theme.warning
+                        } else {
+                            theme.success
+                        }))
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(
+                            if self.is_running {
+                                "Agent running"
+                            } else {
+                                "Ready"
+                            },
+                        )),
                 )
                 .child(
                     Button::new("theme-toggle")
                         .ghost()
                         .xsmall()
-                        .icon(if self.dark { IconName::Sun } else { IconName::Moon })
-                        .tooltip(if self.dark { "Switch to light theme" } else { "Switch to dark theme" })
+                        .icon(if self.dark {
+                            IconName::Sun
+                        } else {
+                            IconName::Moon
+                        })
+                        .tooltip(if self.dark {
+                            "Switch to light theme"
+                        } else {
+                            "Switch to dark theme"
+                        })
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
                 ),
         );
@@ -868,19 +1021,26 @@ impl MortenxApp {
         let theme = cx.theme().clone();
         let id = SharedString::from(format!("msg-{}", msg.id));
         match msg.role.as_str() {
-            "user" => h_flex().w_full().justify_end().child(
-                div()
-                    .max_w(px(720.))
-                    .bg(theme.primary)
-                    .text_color(theme.primary_foreground)
-                    .rounded(theme.radius_lg)
-                    .px_4()
-                    .py_3()
-                    .child(
-                        TextView::markdown(SharedString::from(format!("md-{}", msg.id)), msg.content.clone())
+            "user" => h_flex()
+                .w_full()
+                .justify_end()
+                .child(
+                    div()
+                        .max_w(px(720.))
+                        .bg(theme.primary)
+                        .text_color(theme.primary_foreground)
+                        .rounded(theme.radius_lg)
+                        .px_4()
+                        .py_3()
+                        .child(
+                            TextView::markdown(
+                                SharedString::from(format!("md-{}", msg.id)),
+                                msg.content.clone(),
+                            )
                             .text_color(theme.primary_foreground),
-                    ),
-            ).into_any_element(),
+                        ),
+                )
+                .into_any_element(),
             "assistant" => {
                 let mut content = v_flex().flex_1().min_w_0().gap_2();
                 for call in &msg.tool_calls {
@@ -896,34 +1056,50 @@ impl MortenxApp {
                             .border_1()
                             .border_color(theme.border)
                             .shadow_xs()
-                            .child(Icon::new(IconName::SquareTerminal).small().text_color(theme.muted_foreground))
                             .child(
-                                v_flex().gap_0().min_w_0().child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.foreground)
-                                        .child(format!("Tool call · {}", call.name)),
-                                ).child(
-                                    div()
-                                        .text_xs()
-                                        .font_family(theme.mono_font_family.clone())
-                                        .text_color(theme.muted_foreground)
-                                        .text_ellipsis()
-                                        .child(args_short),
-                                ),
+                                Icon::new(IconName::SquareTerminal)
+                                    .small()
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_0()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.foreground)
+                                            .child(format!("Tool call · {}", call.name)),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_family(theme.mono_font_family.clone())
+                                            .text_color(theme.muted_foreground)
+                                            .text_ellipsis()
+                                            .child(args_short),
+                                    ),
                             ),
                     );
                 }
                 if !msg.content.trim().is_empty() {
                     content = content.child(
                         div().w_full().min_w_0().text_color(theme.foreground).child(
-                            TextView::markdown(SharedString::from(format!("md-{id}")), msg.content.clone())
-                                .text_color(theme.foreground),
+                            TextView::markdown(
+                                SharedString::from(format!("md-{id}")),
+                                msg.content.clone(),
+                            )
+                            .text_color(theme.foreground),
                         ),
                     );
                 } else if msg.tool_calls.is_empty() {
-                    content = content.child(div().text_sm().text_color(theme.muted_foreground).child("(empty response)"));
+                    content = content.child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child("(empty response)"),
+                    );
                 }
                 h_flex()
                     .w_full()
@@ -947,47 +1123,76 @@ impl MortenxApp {
             "tool" => {
                 let name = msg.tool_name.clone().unwrap_or_else(|| "tool".into());
                 let content = truncate_chars(&msg.content, 4000);
-                let border = if msg.is_error { theme.danger } else { theme.border };
-                let title_color = if msg.is_error { theme.danger } else { theme.muted_foreground };
-                h_flex().w_full().items_start().gap_3().child(div().w(px(28.)).flex_shrink_0()).child(
-                    v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .gap_1()
-                        .px_3()
-                        .py_2()
-                        .rounded(theme.radius)
-                        .bg(theme.colors.list)
-                        .border_1()
-                        .border_color(border)
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .gap_2()
-                                .child(
-                                    Icon::new(if msg.is_error { IconName::CircleAlert } else { IconName::SquareTerminal })
+                let border = if msg.is_error {
+                    theme.danger
+                } else {
+                    theme.border
+                };
+                let title_color = if msg.is_error {
+                    theme.danger
+                } else {
+                    theme.muted_foreground
+                };
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .gap_3()
+                    .child(div().w(px(28.)).flex_shrink_0())
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .px_3()
+                            .py_2()
+                            .rounded(theme.radius)
+                            .bg(theme.colors.list)
+                            .border_1()
+                            .border_color(border)
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Icon::new(if msg.is_error {
+                                            IconName::CircleAlert
+                                        } else {
+                                            IconName::SquareTerminal
+                                        })
                                         .xsmall()
                                         .text_color(title_color),
-                                )
-                                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(title_color).child(
-                                    if msg.is_error { format!("Tool error · {name}") } else { format!("Tool result · {name}") },
-                                )),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_family(theme.mono_font_family.clone())
-                                .text_color(theme.foreground)
-                                .child(content),
-                        ),
-                ).into_any_element()
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(title_color)
+                                            .child(if msg.is_error {
+                                                format!("Tool error · {name}")
+                                            } else {
+                                                format!("Tool result · {name}")
+                                            }),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_color(theme.foreground)
+                                    .child(content),
+                            ),
+                    )
+                    .into_any_element()
             }
-            _ => h_flex().w_full().child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(format!("[{}] {}", msg.role, msg.content)),
-            ).into_any_element(),
+            _ => h_flex()
+                .w_full()
+                .child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(format!("[{}] {}", msg.role, msg.content)),
+                )
+                .into_any_element(),
         }
     }
 
@@ -1019,11 +1224,16 @@ impl MortenxApp {
                     .hover(|this| this.bg(theme.list_hover))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         let text = text_owned.clone();
-                        this.composer.update(cx, |state, cx| state.set_value(text, window, cx));
+                        this.composer
+                            .update(cx, |state, cx| state.set_value(text, window, cx));
                         cx.notify();
                     }))
                     .child(div().text_sm().text_color(theme.foreground).child(*text))
-                    .child(Icon::new(IconName::ArrowRight).xsmall().text_color(theme.muted_foreground)),
+                    .child(
+                        Icon::new(IconName::ArrowRight)
+                            .xsmall()
+                            .text_color(theme.muted_foreground),
+                    ),
             );
         }
         v_flex()
@@ -1045,14 +1255,19 @@ impl MortenxApp {
                     .child(Icon::new(IconName::Bot).large().text_color(theme.primary)),
             )
             .child(
-                v_flex().items_center().gap_1().child(
-                    div().text_xl().font_weight(FontWeight::BOLD).text_color(theme.foreground).child("How can I help you today?"),
-                ).child(
-                    div()
-                        .text_sm()
-                        .text_color(theme.muted_foreground)
-                        .child("Local agent harness · workspace sandbox · skills, memory, subagents & MCP"),
-                ),
+                v_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(theme.foreground)
+                            .child("How can I help you today?"),
+                    )
+                    .child(div().text_sm().text_color(theme.muted_foreground).child(
+                        "Local agent harness · workspace sandbox · skills, memory, subagents & MCP",
+                    )),
             )
             .child(cards)
             .into_any_element()
@@ -1062,7 +1277,10 @@ impl MortenxApp {
         let theme = cx.theme().clone();
         let model = self.selected_model().cloned();
         let status = if self.is_running {
-            let elapsed = self.run_started_at.map(|t| t.elapsed().as_secs()).unwrap_or(0);
+            let elapsed = self
+                .run_started_at
+                .map(|t| t.elapsed().as_secs())
+                .unwrap_or(0);
             format!("{} · {}s", status_label(&self.run_status), elapsed)
         } else {
             status_label(&self.run_status).to_string()
@@ -1112,7 +1330,12 @@ impl MortenxApp {
                             .rounded_full()
                             .bg(theme.muted)
                             .child(div().size(px(6.)).rounded_full().bg(status_color))
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(status)),
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(status),
+                            ),
                     ),
             )
             .child(
@@ -1124,15 +1347,25 @@ impl MortenxApp {
                             .ghost()
                             .small()
                             .label(model_label)
-                            .tooltip("Click to cycle configured models (local name · upstream model)")
+                            .tooltip(
+                                "Click to cycle configured models (local name · upstream model)",
+                            )
                             .on_click(cx.listener(|this, _, _window, cx| this.cycle_model(cx))),
                     )
                     .child(
                         Button::new("toggle-right-panel")
                             .ghost()
                             .small()
-                            .icon(if self.right_panel_open { IconName::PanelRightClose } else { IconName::PanelRightOpen })
-                            .tooltip(if self.right_panel_open { "Hide activity & files" } else { "Show activity & files" })
+                            .icon(if self.right_panel_open {
+                                IconName::PanelRightClose
+                            } else {
+                                IconName::PanelRightOpen
+                            })
+                            .tooltip(if self.right_panel_open {
+                                "Hide activity & files"
+                            } else {
+                                "Show activity & files"
+                            })
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.right_panel_open = !this.right_panel_open;
                                 cx.notify();
@@ -1142,7 +1375,13 @@ impl MortenxApp {
 
         // Messages / welcome
         let messages_area = if self.messages.is_empty() {
-            div().id("welcome-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.message_scroll).child(self.render_welcome(cx))
+            div()
+                .id("welcome-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.message_scroll)
+                .child(self.render_welcome(cx))
         } else {
             let message_elements: Vec<AnyElement> = self
                 .messages
@@ -1180,7 +1419,11 @@ impl MortenxApp {
                                                 .flex()
                                                 .items_center()
                                                 .justify_center()
-                                                .child(Icon::new(IconName::Loader).small().text_color(theme.primary)),
+                                                .child(
+                                                    Icon::new(IconName::Loader)
+                                                        .small()
+                                                        .text_color(theme.primary),
+                                                ),
                                         )
                                         .child(
                                             div()
@@ -1254,13 +1497,12 @@ impl MortenxApp {
                             )
                             .when_some(self.usage, |this, usage| {
                                 this.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(format!(
+                                    div().text_xs().text_color(theme.muted_foreground).child(
+                                        format!(
                                             "tokens: {} in / {} out",
                                             usage.input_tokens, usage.output_tokens
-                                        )),
+                                        ),
+                                    ),
                                 )
                             }),
                     )
@@ -1277,7 +1519,9 @@ impl MortenxApp {
                             .small()
                             .icon(IconName::ArrowUp)
                             .label("Send")
-                            .on_click(cx.listener(|this, _, window, cx| this.send_message(window, cx)))
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.send_message(window, cx)),
+                            )
                             .into_any_element()
                     }),
             );
@@ -1351,7 +1595,10 @@ impl MortenxApp {
             RightTab::Activity => {
                 let mut content = v_flex().gap_3().p_3();
                 // Status card
-                let model = self.selected_model().map(|m| format!("{} ({})", m.display_name, m.model)).unwrap_or_default();
+                let model = self
+                    .selected_model()
+                    .map(|m| format!("{} ({})", m.display_name, m.model))
+                    .unwrap_or_default();
                 content = content.child(
                     v_flex()
                         .gap_2()
@@ -1362,29 +1609,81 @@ impl MortenxApp {
                         .border_color(theme.border)
                         .shadow_xs()
                         .child(
-                            h_flex().items_center().justify_between().child(
-                                div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("CURRENT RUN"),
-                            ).child(
-                                div()
-                                    .text_xs()
-                                    .px_2()
-                                    .py_1()
-                                    .rounded_full()
-                                    .bg(theme.muted)
-                                    .text_color(theme.foreground)
-                                    .child(status_label(&self.run_status)),
-                            ),
+                            h_flex()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.muted_foreground)
+                                        .child("CURRENT RUN"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .px_2()
+                                        .py_1()
+                                        .rounded_full()
+                                        .bg(theme.muted)
+                                        .text_color(theme.foreground)
+                                        .child(status_label(&self.run_status)),
+                                ),
                         )
                         .child(div().text_sm().text_color(theme.foreground).child(model))
                         .when_some(self.usage, |this, usage| {
                             this.child(
-                                h_flex().gap_4().child(
-                                    v_flex().gap_0().child(div().text_xs().text_color(theme.muted_foreground).child("INPUT")).child(div().text_sm().text_color(theme.foreground).child(format!("{}", usage.input_tokens))),
-                                ).child(
-                                    v_flex().gap_0().child(div().text_xs().text_color(theme.muted_foreground).child("OUTPUT")).child(div().text_sm().text_color(theme.foreground).child(format!("{}", usage.output_tokens))),
-                                ).child(
-                                    v_flex().gap_0().child(div().text_xs().text_color(theme.muted_foreground).child("TOTAL")).child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.primary).child(format!("{}", usage.total_tokens))),
-                                ),
+                                h_flex()
+                                    .gap_4()
+                                    .child(
+                                        v_flex()
+                                            .gap_0()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child("INPUT"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .text_color(theme.foreground)
+                                                    .child(format!("{}", usage.input_tokens)),
+                                            ),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .gap_0()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child("OUTPUT"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .text_color(theme.foreground)
+                                                    .child(format!("{}", usage.output_tokens)),
+                                            ),
+                                    )
+                                    .child(
+                                        v_flex()
+                                            .gap_0()
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child("TOTAL"),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(theme.primary)
+                                                    .child(format!("{}", usage.total_tokens)),
+                                            ),
+                                    ),
                             )
                         }),
                 );
@@ -1397,7 +1696,13 @@ impl MortenxApp {
                         .border_1()
                         .border_color(theme.border)
                         .shadow_xs()
-                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("PLAN"));
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.muted_foreground)
+                                .child("PLAN"),
+                        );
                     for todo in &self.todos {
                         let mark = match todo.status.as_str() {
                             "completed" => "✓",
@@ -1405,11 +1710,29 @@ impl MortenxApp {
                             "cancelled" => "✕",
                             _ => "○",
                         };
-                        let color = if todo.status == "completed" { theme.success } else if todo.status == "in_progress" { theme.primary } else { theme.muted_foreground };
+                        let color = if todo.status == "completed" {
+                            theme.success
+                        } else if todo.status == "in_progress" {
+                            theme.primary
+                        } else {
+                            theme.muted_foreground
+                        };
                         todo_box = todo_box.child(
-                            h_flex().items_start().gap_2().child(div().text_sm().text_color(color).child(mark)).child(
-                                div().flex_1().text_sm().text_color(if todo.status == "completed" { theme.muted_foreground } else { theme.foreground }).child(todo.content.clone()),
-                            ),
+                            h_flex()
+                                .items_start()
+                                .gap_2()
+                                .child(div().text_sm().text_color(color).child(mark))
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .text_sm()
+                                        .text_color(if todo.status == "completed" {
+                                            theme.muted_foreground
+                                        } else {
+                                            theme.foreground
+                                        })
+                                        .child(todo.content.clone()),
+                                ),
                         );
                     }
                     content = content.child(todo_box);
@@ -1430,12 +1753,25 @@ impl MortenxApp {
                             .rounded(theme.radius_lg)
                             .border_1()
                             .border_color(theme.border)
-                            .child(Icon::new(IconName::ChartPie).small().text_color(theme.muted_foreground))
-                            .child(div().text_xs().text_color(theme.muted_foreground).child("Run activity will appear here")),
+                            .child(
+                                Icon::new(IconName::ChartPie)
+                                    .small()
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Run activity will appear here"),
+                            ),
                     );
                 }
                 for entry in self.activity.iter().rev() {
-                    let color = if entry.is_error { theme.danger } else { theme.primary };
+                    let color = if entry.is_error {
+                        theme.danger
+                    } else {
+                        theme.primary
+                    };
                     content = content.child(
                         v_flex()
                             .gap_1()
@@ -1443,13 +1779,27 @@ impl MortenxApp {
                             .rounded(theme.radius)
                             .bg(theme.colors.list)
                             .border_1()
-                            .border_color(if entry.is_error { theme.danger.opacity(0.5) } else { theme.border })
+                            .border_color(if entry.is_error {
+                                theme.danger.opacity(0.5)
+                            } else {
+                                theme.border
+                            })
                             .child(
-                                h_flex().items_center().gap_2().child(
-                                    div().size(px(6.)).rounded_full().bg(color),
-                                ).child(
-                                    div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(if entry.is_error { theme.danger } else { theme.foreground }).child(entry.title.clone()),
-                                ),
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().size(px(6.)).rounded_full().bg(color))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if entry.is_error {
+                                                theme.danger
+                                            } else {
+                                                theme.foreground
+                                            })
+                                            .child(entry.title.clone()),
+                                    ),
                             )
                             .child(
                                 div()
@@ -1479,13 +1829,26 @@ impl MortenxApp {
                             .rounded(theme.radius_lg)
                             .border_1()
                             .border_color(theme.border)
-                            .child(Icon::new(IconName::Folder).small().text_color(theme.muted_foreground))
-                            .child(div().text_xs().text_color(theme.muted_foreground).child("No files in this thread workspace yet")),
+                            .child(
+                                Icon::new(IconName::Folder)
+                                    .small()
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("No files in this thread workspace yet"),
+                            ),
                     );
                 }
                 for artifact in self.artifacts.clone() {
                     let path = artifact.path.clone();
-                    let selected = self.artifact_preview.as_ref().map(|(p, _)| p == &artifact.path).unwrap_or(false);
+                    let selected = self
+                        .artifact_preview
+                        .as_ref()
+                        .map(|(p, _)| p == &artifact.path)
+                        .unwrap_or(false);
                     content = content.child(
                         h_flex()
                             .id(SharedString::from(format!("artifact-{}", artifact.path)))
@@ -1494,21 +1857,45 @@ impl MortenxApp {
                             .px_2()
                             .py_2()
                             .rounded(theme.radius)
-                            .bg(if selected { theme.list_active } else { theme.colors.list })
+                            .bg(if selected {
+                                theme.list_active
+                            } else {
+                                theme.colors.list
+                            })
                             .border_1()
-                            .border_color(if selected { theme.list_active_border } else { theme.border })
+                            .border_color(if selected {
+                                theme.list_active_border
+                            } else {
+                                theme.border
+                            })
                             .cursor_pointer()
                             .hover(|this| this.bg(theme.list_hover))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                                 this.open_artifact(path.clone(), cx);
                             }))
-                            .child(Icon::new(IconName::FileText).small().text_color(theme.muted_foreground))
                             .child(
-                                v_flex().flex_1().min_w_0().gap_0().child(
-                                    div().text_xs().text_color(theme.foreground).text_ellipsis().child(artifact.path.clone()),
-                                ).child(
-                                    div().text_xs().text_color(theme.muted_foreground).child(format_size(artifact.size)),
-                                ),
+                                Icon::new(IconName::FileText)
+                                    .small()
+                                    .text_color(theme.muted_foreground),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_0()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.foreground)
+                                            .text_ellipsis()
+                                            .child(artifact.path.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(format_size(artifact.size)),
+                                    ),
                             ),
                     );
                 }
@@ -1524,7 +1911,12 @@ impl MortenxApp {
                             .shadow_xs()
                             .child(
                                 h_flex().items_center().justify_between().child(
-                                    div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).text_ellipsis().child(path),
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.foreground)
+                                        .text_ellipsis()
+                                        .child(path),
                                 ),
                             )
                             .child(
@@ -1592,18 +1984,36 @@ impl MortenxApp {
                     .min_w_0()
                     .child(Icon::new(icon).small().text_color(theme.primary))
                     .child(
-                        v_flex().gap_0().min_w_0().child(
-                            div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(title.to_string()),
-                        ).child(
-                            div().text_xs().text_color(theme.muted_foreground).text_ellipsis().child(subtitle.to_string()),
-                        ),
+                        v_flex()
+                            .gap_0()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .child(title.to_string()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .text_ellipsis()
+                                    .child(subtitle.to_string()),
+                            ),
                     ),
             )
             .child(action)
             .into_any_element()
     }
 
-    fn empty_state(&self, icon: IconName, title: &str, detail: &str, cx: &mut Context<Self>) -> AnyElement {
+    fn empty_state(
+        &self,
+        icon: IconName,
+        title: &str,
+        detail: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         v_flex()
             .items_center()
@@ -1611,8 +2021,19 @@ impl MortenxApp {
             .gap_2()
             .py_12()
             .child(Icon::new(icon).large().text_color(theme.muted_foreground))
-            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(title.to_string()))
-            .child(div().text_xs().text_color(theme.muted_foreground).child(detail.to_string()))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(theme.foreground)
+                    .child(title.to_string()),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(detail.to_string()),
+            )
             .into_any_element()
     }
 
@@ -1631,7 +2052,9 @@ impl MortenxApp {
                         .icon(IconName::RefreshCw)
                         .tooltip("Refresh skills")
                         .on_click(cx.listener(|this, _, _window, cx| {
-                            this.commands.unbounded_send(WorkerCommand::RefreshSkills).ok();
+                            this.commands
+                                .unbounded_send(WorkerCommand::RefreshSkills)
+                                .ok();
                             cx.notify();
                         })),
                 )
@@ -1652,45 +2075,54 @@ impl MortenxApp {
 
         let mut body = v_flex().w_full().max_w(px(1040.)).gap_3().p_6();
         if self.show_skill_form {
-            let form = v_flex()
-                .gap_3()
-                .p_4()
-                .rounded(theme.radius_lg)
-                .bg(theme.colors.list)
-                .border_1()
-                .border_color(theme.border)
-                .shadow_xs()
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child("Create skill"))
-                .child(Input::new(&self.skill_name).small())
-                .child(Input::new(&self.skill_desc).small())
-                .child(
-                    Textarea::new(&self.skill_body)
-                        .appearance(true)
-                        .bordered(true)
-                        .w_full(),
-                )
-                .child(
-                    h_flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(
-                            Button::new("cancel-skill")
-                                .ghost()
-                                .small()
-                                .label("Cancel")
-                                .on_click(cx.listener(|this, _, _window, cx| {
-                                    this.show_skill_form = false;
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new("create-skill")
-                                .primary()
-                                .small()
-                                .label("Create")
-                                .on_click(cx.listener(|this, _, window, cx| this.submit_skill(window, cx))),
-                        ),
-                );
+            let form =
+                v_flex()
+                    .gap_3()
+                    .p_4()
+                    .rounded(theme.radius_lg)
+                    .bg(theme.colors.list)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_xs()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child("Create skill"),
+                    )
+                    .child(Input::new(&self.skill_name).small())
+                    .child(Input::new(&self.skill_desc).small())
+                    .child(
+                        Textarea::new(&self.skill_body)
+                            .appearance(true)
+                            .bordered(true)
+                            .w_full(),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("cancel-skill")
+                                    .ghost()
+                                    .small()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.show_skill_form = false;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("create-skill")
+                                    .primary()
+                                    .small()
+                                    .label("Create")
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.submit_skill(window, cx)
+                                    })),
+                            ),
+                    );
             body = body.child(form);
         }
 
@@ -1703,7 +2135,11 @@ impl MortenxApp {
             ));
         } else {
             for skill in self.skills.clone() {
-                let selected = self.selected_skill.as_ref().map(|s| s.name == skill.name).unwrap_or(false);
+                let selected = self
+                    .selected_skill
+                    .as_ref()
+                    .map(|s| s.name == skill.name)
+                    .unwrap_or(false);
                 let skill_for_select = skill.clone();
                 let name_for_delete = skill.name.clone();
                 let allowed = if skill.allowed_tools.is_empty() {
@@ -1717,9 +2153,17 @@ impl MortenxApp {
                     .gap_3()
                     .p_3()
                     .rounded(theme.radius_lg)
-                    .bg(if selected { theme.list_active } else { theme.colors.list })
+                    .bg(if selected {
+                        theme.list_active
+                    } else {
+                        theme.colors.list
+                    })
                     .border_1()
-                    .border_color(if selected { theme.list_active_border } else { theme.border })
+                    .border_color(if selected {
+                        theme.list_active_border
+                    } else {
+                        theme.border
+                    })
                     .child(
                         div()
                             .id(SharedString::from(format!("skill-row-{}", skill.name)))
@@ -1739,7 +2183,11 @@ impl MortenxApp {
                                             .items_center()
                                             .gap_2()
                                             .child(
-                                                div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(skill.name.clone()),
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(theme.foreground)
+                                                    .child(skill.name.clone()),
                                             )
                                             .child(
                                                 div()
@@ -1753,10 +2201,19 @@ impl MortenxApp {
                                             ),
                                     )
                                     .child(
-                                        div().text_xs().text_color(theme.muted_foreground).child(if skill.description.is_empty() { "No description".into() } else { skill.description.clone() }),
+                                        div().text_xs().text_color(theme.muted_foreground).child(
+                                            if skill.description.is_empty() {
+                                                "No description".into()
+                                            } else {
+                                                skill.description.clone()
+                                            },
+                                        ),
                                     )
                                     .child(
-                                        div().text_xs().text_color(theme.muted_foreground).child(format!("Allowed tools: {allowed}")),
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!("Allowed tools: {allowed}")),
                                     ),
                             ),
                     )
@@ -1767,8 +2224,17 @@ impl MortenxApp {
                             .icon(IconName::Delete)
                             .tooltip("Delete skill")
                             .on_click(cx.listener(move |this, _, _window, cx| {
-                                this.commands.unbounded_send(WorkerCommand::DeleteSkill { name: name_for_delete.clone() }).ok();
-                                if this.selected_skill.as_ref().map(|s| s.name == name_for_delete).unwrap_or(false) {
+                                this.commands
+                                    .unbounded_send(WorkerCommand::DeleteSkill {
+                                        name: name_for_delete.clone(),
+                                    })
+                                    .ok();
+                                if this
+                                    .selected_skill
+                                    .as_ref()
+                                    .map(|s| s.name == name_for_delete)
+                                    .unwrap_or(false)
+                                {
                                     this.selected_skill = None;
                                 }
                                 cx.notify();
@@ -1789,20 +2255,33 @@ impl MortenxApp {
                     .border_color(theme.border)
                     .shadow_xs()
                     .child(
-                        h_flex().items_center().justify_between().child(
-                            div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(format!("Skill · {}", skill.name)),
-                        ).child(
-                            Button::new("close-skill-detail")
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Close)
-                                .on_click(cx.listener(|this, _, _window, cx| {
-                                    this.selected_skill = None;
-                                    cx.notify();
-                                })),
-                        ),
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .child(format!("Skill · {}", skill.name)),
+                            )
+                            .child(
+                                Button::new("close-skill-detail")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Close)
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.selected_skill = None;
+                                        cx.notify();
+                                    })),
+                            ),
                     )
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(skill.description.clone()))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(skill.description.clone()),
+                    )
                     .child(
                         div()
                             .id("skill-body-scroll")
@@ -1854,7 +2333,9 @@ impl MortenxApp {
                         .tooltip("Refresh memories")
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.memory_query_text.clear();
-                            this.commands.unbounded_send(WorkerCommand::RefreshMemory).ok();
+                            this.commands
+                                .unbounded_send(WorkerCommand::RefreshMemory)
+                                .ok();
                             cx.notify();
                         })),
                 )
@@ -1871,20 +2352,32 @@ impl MortenxApp {
             .border_1()
             .border_color(theme.border)
             .shadow_xs()
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child("Add memory"))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child("Add memory"),
+            )
             .child(
                 h_flex()
                     .gap_2()
                     .items_center()
                     .child(div().flex_1().child(Input::new(&self.memory_input).small()))
-                    .child(div().w(px(150.)).child(Input::new(&self.memory_category).small()))
+                    .child(
+                        div()
+                            .w(px(150.))
+                            .child(Input::new(&self.memory_category).small()),
+                    )
                     .child(
                         Button::new("add-memory")
                             .primary()
                             .small()
                             .icon(IconName::Plus)
                             .label("Add")
-                            .on_click(cx.listener(|this, _, window, cx| this.submit_memory(window, cx))),
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.submit_memory(window, cx)),
+                            ),
                     ),
             );
         body = body.child(add_form);
@@ -1894,7 +2387,11 @@ impl MortenxApp {
                     Input::new(&self.memory_query)
                         .small()
                         .cleanable(true)
-                        .prefix(Icon::new(IconName::Search).small().text_color(theme.muted_foreground)),
+                        .prefix(
+                            Icon::new(IconName::Search)
+                                .small()
+                                .text_color(theme.muted_foreground),
+                        ),
                 ),
             ),
         );
@@ -1919,13 +2416,22 @@ impl MortenxApp {
                         .border_1()
                         .border_color(theme.border)
                         .shadow_xs()
-                        .child(Icon::new(IconName::MemoryStick).small().text_color(theme.primary))
+                        .child(
+                            Icon::new(IconName::MemoryStick)
+                                .small()
+                                .text_color(theme.primary),
+                        )
                         .child(
                             v_flex()
                                 .flex_1()
                                 .min_w_0()
                                 .gap_1()
-                                .child(div().text_sm().text_color(theme.foreground).child(memory.content.clone()))
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(theme.foreground)
+                                        .child(memory.content.clone()),
+                                )
                                 .child(
                                     h_flex()
                                         .items_center()
@@ -1942,7 +2448,12 @@ impl MortenxApp {
                                                     .child(cat),
                                             )
                                         })
-                                        .child(div().text_xs().text_color(theme.muted_foreground).child(short_time(&memory.created_at))),
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(short_time(&memory.created_at)),
+                                        ),
                                 ),
                         )
                         .child(
@@ -1952,7 +2463,11 @@ impl MortenxApp {
                                 .icon(IconName::Delete)
                                 .tooltip("Delete memory")
                                 .on_click(cx.listener(move |this, _, _window, cx| {
-                                    this.commands.unbounded_send(WorkerCommand::DeleteMemory { id: id.clone() }).ok();
+                                    this.commands
+                                        .unbounded_send(WorkerCommand::DeleteMemory {
+                                            id: id.clone(),
+                                        })
+                                        .ok();
                                     cx.notify();
                                 })),
                         ),
@@ -1991,7 +2506,9 @@ impl MortenxApp {
                         .icon(IconName::RefreshCw)
                         .tooltip("Refresh projects")
                         .on_click(cx.listener(|this, _, _window, cx| {
-                            this.commands.unbounded_send(WorkerCommand::RefreshProjects).ok();
+                            this.commands
+                                .unbounded_send(WorkerCommand::RefreshProjects)
+                                .ok();
                             cx.notify();
                         })),
                 )
@@ -2009,12 +2526,22 @@ impl MortenxApp {
                 .border_1()
                 .border_color(theme.border)
                 .shadow_xs()
-                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child("New project"))
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .child("New project"),
+                )
                 .child(
                     h_flex()
                         .gap_2()
                         .items_center()
-                        .child(div().w(px(220.)).child(Input::new(&self.project_name).small()))
+                        .child(
+                            div()
+                                .w(px(220.))
+                                .child(Input::new(&self.project_name).small()),
+                        )
                         .child(div().flex_1().child(Input::new(&self.project_desc).small()))
                         .child(
                             Button::new("create-project")
@@ -2022,7 +2549,9 @@ impl MortenxApp {
                                 .small()
                                 .icon(IconName::Plus)
                                 .label("Create")
-                                .on_click(cx.listener(|this, _, window, cx| this.submit_project(window, cx))),
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.submit_project(window, cx)
+                                })),
                         ),
                 ),
         );
@@ -2069,7 +2598,11 @@ impl MortenxApp {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(Icon::new(IconName::Folder).small().text_color(theme.primary)),
+                            .child(
+                                Icon::new(IconName::Folder)
+                                    .small()
+                                    .text_color(theme.primary),
+                            ),
                     )
                     .child(
                         v_flex()
@@ -2080,7 +2613,13 @@ impl MortenxApp {
                                 h_flex()
                                     .items_center()
                                     .gap_2()
-                                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(project.name.clone()))
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.foreground)
+                                            .child(project.name.clone()),
+                                    )
                                     .child(
                                         div()
                                             .text_xs()
@@ -2092,10 +2631,19 @@ impl MortenxApp {
                                             .child(status_label),
                                     ),
                             )
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                if project.description.is_empty() {
+                                    "No description".into()
+                                } else {
+                                    project.description.clone()
+                                },
+                            ))
                             .child(
-                                div().text_xs().text_color(theme.muted_foreground).child(if project.description.is_empty() { "No description".into() } else { project.description.clone() }),
-                            )
-                            .child(div().text_xs().text_color(theme.muted_foreground).child(format!("Updated {}", short_time(&project.updated_at)))),
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("Updated {}", short_time(&project.updated_at))),
+                            ),
                     )
                     .child(
                         h_flex()
@@ -2103,19 +2651,21 @@ impl MortenxApp {
                             .when(!trashed, |this| {
                                 let archived = project.status == "archived";
                                 this.child(
-                                    Button::new(SharedString::from(format!("archive-{id_archive}")))
-                                        .ghost()
-                                        .xsmall()
-                                        .label(if archived { "Unarchive" } else { "Archive" })
-                                        .on_click(cx.listener(move |this, _, _window, cx| {
-                                            this.commands
-                                                .unbounded_send(WorkerCommand::ArchiveProject {
-                                                    id: id_archive.clone(),
-                                                    archive: !archived,
-                                                })
-                                                .ok();
-                                            cx.notify();
-                                        })),
+                                    Button::new(SharedString::from(format!(
+                                        "archive-{id_archive}"
+                                    )))
+                                    .ghost()
+                                    .xsmall()
+                                    .label(if archived { "Unarchive" } else { "Archive" })
+                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                        this.commands
+                                            .unbounded_send(WorkerCommand::ArchiveProject {
+                                                id: id_archive.clone(),
+                                                archive: !archived,
+                                            })
+                                            .ok();
+                                        cx.notify();
+                                    })),
                                 )
                                 .child(
                                     Button::new(SharedString::from(format!("trash-{id_trash}")))
@@ -2125,7 +2675,9 @@ impl MortenxApp {
                                         .tooltip("Move to trash")
                                         .on_click(cx.listener(move |this, _, _window, cx| {
                                             this.commands
-                                                .unbounded_send(WorkerCommand::TrashProject { id: id_trash.clone() })
+                                                .unbounded_send(WorkerCommand::TrashProject {
+                                                    id: id_trash.clone(),
+                                                })
                                                 .ok();
                                             cx.notify();
                                         })),
@@ -2133,19 +2685,23 @@ impl MortenxApp {
                             })
                             .when(trashed, |this| {
                                 this.child(
-                                    Button::new(SharedString::from(format!("restore-{id_restore_trash}")))
-                                        .outline()
-                                        .xsmall()
-                                        .icon(IconName::RotateCw)
-                                        .label("Restore")
-                                        .on_click(cx.listener(move |this, _, _window, cx| {
-                                            this.commands
-                                                .unbounded_send(WorkerCommand::RestoreProject { id: id_restore_trash.clone() })
-                                                .ok();
-                                            cx.notify();
-                                        })),
+                                    Button::new(SharedString::from(format!(
+                                        "restore-{id_restore_trash}"
+                                    )))
+                                    .outline()
+                                    .xsmall()
+                                    .icon(IconName::RotateCw)
+                                    .label("Restore")
+                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                        this.commands
+                                            .unbounded_send(WorkerCommand::RestoreProject {
+                                                id: id_restore_trash.clone(),
+                                            })
+                                            .ok();
+                                        cx.notify();
+                                    })),
                                 )
-                            })
+                            }),
                     );
                 body = body.child(row);
             }
@@ -2175,7 +2731,14 @@ impl MortenxApp {
             .justify_between()
             .gap_4()
             .py_1p5()
-            .child(div().w(px(220.)).flex_shrink_0().text_xs().text_color(theme.muted_foreground).child(label.to_string()))
+            .child(
+                div()
+                    .w(px(220.))
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(label.to_string()),
+            )
             .child(
                 div()
                     .flex_1()
@@ -2188,7 +2751,12 @@ impl MortenxApp {
             .into_any_element()
     }
 
-    fn settings_card(&self, title: &str, children: Vec<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
+    fn settings_card(
+        &self,
+        title: &str,
+        children: Vec<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         v_flex()
             .w_full()
@@ -2199,7 +2767,14 @@ impl MortenxApp {
             .border_1()
             .border_color(theme.border)
             .shadow_xs()
-            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).pb_1().child(title.to_string()))
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .pb_1()
+                    .child(title.to_string()),
+            )
             .children(children)
             .into_any_element()
     }
@@ -2217,8 +2792,16 @@ impl MortenxApp {
                     Button::new("settings-theme")
                         .outline()
                         .small()
-                        .icon(if self.dark { IconName::Sun } else { IconName::Moon })
-                        .label(if self.dark { "Light theme" } else { "Dark theme" })
+                        .icon(if self.dark {
+                            IconName::Sun
+                        } else {
+                            IconName::Moon
+                        })
+                        .label(if self.dark {
+                            "Light theme"
+                        } else {
+                            "Dark theme"
+                        })
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
                 )
                 .into_any_element(),
@@ -2235,13 +2818,20 @@ impl MortenxApp {
             let display = model.display_name.clone().unwrap_or_else(|| name.clone());
             let provider = model.provider.clone();
             let wire = model.model.clone();
-            let base = model.base_url.clone().unwrap_or_else(|| "(provider default)".into());
+            let base = model
+                .base_url
+                .clone()
+                .unwrap_or_else(|| "(provider default)".into());
             let caps = format!(
                 "tools: {} · vision: {} · thinking: {} · key: {}",
                 model.supports_tools,
                 model.supports_vision,
                 model.thinking,
-                if model.api_key.as_deref().unwrap_or("").is_empty() { "not set" } else { "configured" }
+                if model.api_key.as_deref().unwrap_or("").is_empty() {
+                    "not set"
+                } else {
+                    "configured"
+                }
             );
             model_rows.push(
                 v_flex()
@@ -2252,28 +2842,71 @@ impl MortenxApp {
                     .border_1()
                     .border_color(theme.border)
                     .child(
-                        h_flex().items_center().gap_2().child(
-                            div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(display),
-                        ).child(
-                            div().text_xs().px_2().py_0p5().rounded_full().bg(theme.muted).text_color(theme.muted_foreground).child(format!("name: {name}")),
-                        ).when(is_default, |this| {
-                            this.child(div().text_xs().px_2().py_0p5().rounded_full().bg(theme.primary.opacity(0.15)).text_color(theme.primary).child("default"))
-                        }),
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .child(display),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_full()
+                                    .bg(theme.muted)
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("name: {name}")),
+                            )
+                            .when(is_default, |this| {
+                                this.child(
+                                    div()
+                                        .text_xs()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded_full()
+                                        .bg(theme.primary.opacity(0.15))
+                                        .text_color(theme.primary)
+                                        .child("default"),
+                                )
+                            }),
                     )
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(format!("provider: {provider} · upstream model: {wire}")))
-                    .child(div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground).child(format!("base_url: {base}")))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(caps))
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("provider: {provider} · upstream model: {wire}")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.muted_foreground)
+                            .child(format!("base_url: {base}")),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(caps),
+                    )
                     .into_any_element(),
             );
         }
         if model_rows.is_empty() {
-            model_rows.push(div().text_xs().text_color(theme.muted_foreground).child("No models configured").into_any_element());
+            model_rows.push(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child("No models configured")
+                    .into_any_element(),
+            );
         }
-        body = body.child(self.settings_card(
-            "Models",
-            model_rows,
-            cx,
-        ));
+        body = body.child(self.settings_card("Models", model_rows, cx));
         body = body.child(
             div()
                 .text_xs()
@@ -2286,18 +2919,104 @@ impl MortenxApp {
             self.settings_row("Database", self.db_path.clone(), cx),
             self.settings_row("Storage backend", self.config.storage.backend.clone(), cx),
             self.settings_row("Default model", default_model, cx),
-            self.settings_row("Agent", format!("{} · max_turns {}", self.config.agent.name, self.config.agent.max_turns), cx),
+            self.settings_row(
+                "Agent",
+                format!(
+                    "{} · max_turns {}",
+                    self.config.agent.name, self.config.agent.max_turns
+                ),
+                cx,
+            ),
             self.settings_row("Plan mode", self.config.agent.plan_mode.to_string(), cx),
-            self.settings_row("Shell tool", if self.config.tools.shell_enabled { format!("enabled · timeout {}s", self.config.tools.shell_timeout_secs) } else { "disabled".into() }, cx),
-            self.settings_row("Approval mode", format!("{:?}", self.config.tools.approval_mode), cx),
-            self.settings_row("Sandbox", format!("{} (allow symlinks: {})", self.config.sandbox.root, self.config.sandbox.allow_symlinks), cx),
-            self.settings_row("Memory", if self.config.memory.enabled { format!("enabled · {} · max {}", self.config.memory.path, self.config.memory.max_entries) } else { "disabled".into() }, cx),
-            self.settings_row("Skills", format!("dirs: {}", self.config.skills.dirs.join(", ")), cx),
-            self.settings_row("Subagents", if self.config.subagents.enabled { format!("enabled · max_concurrent {}", self.config.subagents.max_concurrent) } else { "disabled".into() }, cx),
-            self.settings_row("Summarization", if self.config.summarization.enabled { format!("max_context_tokens {}", self.config.summarization.max_context_tokens) } else { "disabled".into() }, cx),
-            self.settings_row("Token budget", if self.config.token_budget.enabled { format!("max_tokens {}", self.config.token_budget.max_tokens) } else { "disabled".into() }, cx),
-            self.settings_row("Theme", if self.dark { "dark".into() } else { "light".into() }, cx),
-            self.settings_row("Upstream note", "model field is sent to cloud API; name is local".into(), cx),
+            self.settings_row(
+                "Shell tool",
+                if self.config.tools.shell_enabled {
+                    format!(
+                        "enabled · timeout {}s",
+                        self.config.tools.shell_timeout_secs
+                    )
+                } else {
+                    "disabled".into()
+                },
+                cx,
+            ),
+            self.settings_row(
+                "Approval mode",
+                format!("{:?}", self.config.tools.approval_mode),
+                cx,
+            ),
+            self.settings_row(
+                "Sandbox",
+                format!(
+                    "{} (allow symlinks: {})",
+                    self.config.sandbox.root, self.config.sandbox.allow_symlinks
+                ),
+                cx,
+            ),
+            self.settings_row(
+                "Memory",
+                if self.config.memory.enabled {
+                    format!(
+                        "enabled · {} · max {}",
+                        self.config.memory.path, self.config.memory.max_entries
+                    )
+                } else {
+                    "disabled".into()
+                },
+                cx,
+            ),
+            self.settings_row(
+                "Skills",
+                format!("dirs: {}", self.config.skills.dirs.join(", ")),
+                cx,
+            ),
+            self.settings_row(
+                "Subagents",
+                if self.config.subagents.enabled {
+                    format!(
+                        "enabled · max_concurrent {}",
+                        self.config.subagents.max_concurrent
+                    )
+                } else {
+                    "disabled".into()
+                },
+                cx,
+            ),
+            self.settings_row(
+                "Summarization",
+                if self.config.summarization.enabled {
+                    format!(
+                        "max_context_tokens {}",
+                        self.config.summarization.max_context_tokens
+                    )
+                } else {
+                    "disabled".into()
+                },
+                cx,
+            ),
+            self.settings_row(
+                "Token budget",
+                if self.config.token_budget.enabled {
+                    format!("max_tokens {}", self.config.token_budget.max_tokens)
+                } else {
+                    "disabled".into()
+                },
+                cx,
+            ),
+            self.settings_row(
+                "Theme",
+                if self.dark {
+                    "dark".into()
+                } else {
+                    "light".into()
+                },
+                cx,
+            ),
+            self.settings_row(
+                "Upstream note",
+                "model field is sent to cloud API; name is local".into(),
+                cx,
+            ),
         ];
         body = body.child(self.settings_card("Runtime", rows, cx));
 
@@ -2357,7 +3076,12 @@ impl MortenxApp {
                 .child(self.render_right_panel(cx))
                 .into_any_element()
         } else {
-            h_flex().flex_1().min_w_0().h_full().child(main_card).into_any_element()
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(main_card)
+                .into_any_element()
         };
         h_flex()
             .size_full()
@@ -2643,14 +3367,13 @@ pub fn run() {
         });
 }
 
-
 #[cfg(test)]
 mod tests {
     use super::{apply_theme, MortenxApp};
     use crate::bridge::{Bridge, WorkerCommand, WorkerEvent};
-    use gpui_kit::component::ThemeMode;
     use crate::types::default_desktop_config;
     use gpui_kit::base::Root;
+    use gpui_kit::component::ThemeMode;
     use gpui_kit::test::TestWindowExt;
     use gpui_kit::{
         px, size, AnyWindowHandle, App, AppContext as _, Context, Entity, Pixels, Render, Size,
@@ -2675,7 +3398,6 @@ mod tests {
         (window, content.expect("window builder ran"))
     }
 
-
     #[gpui_kit::test]
     fn app_renders_navigates_and_streams_ui(cx: &mut TestAppContext) {
         use crate::types::{models_from_config, ThreadSummary, UiMessage, UsageInfo};
@@ -2686,7 +3408,10 @@ mod tests {
         let cfg = default_desktop_config();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded::<WorkerCommand>();
         let (evt_tx, evt_rx) = mpsc::unbounded::<crate::bridge::WorkerEvent>();
-        let bridge = Bridge { commands: cmd_tx, events: evt_rx };
+        let bridge = Bridge {
+            commands: cmd_tx,
+            events: evt_rx,
+        };
         let cfg_for_app = cfg.clone();
         let root = dir.path().to_path_buf();
         let (handle, app) = open_window(cx, Some(size(px(1280.), px(820.))), move |window, cx| {
@@ -2703,7 +3428,10 @@ mod tests {
             },
             WorkerEvent::Threads { threads: vec![] },
             WorkerEvent::Skills { skills: vec![] },
-            WorkerEvent::Memory { items: vec![], query: None },
+            WorkerEvent::Memory {
+                items: vec![],
+                query: None,
+            },
             WorkerEvent::Projects { projects: vec![] },
         ] {
             evt_tx.unbounded_send(event).unwrap();
@@ -2732,11 +3460,23 @@ mod tests {
                     window.find(id).bounds().origin.x
                 })
                 .collect();
-            assert!(icon_x.windows(2).all(|w| w[0] == w[1]), "icon x mismatch: {icon_x:?}");
-            assert!(text_x.windows(2).all(|w| w[0] == w[1]), "label x mismatch: {text_x:?}");
-            assert!(text_x[0] > icon_x[0], "labels must sit to the right of icons");
+            assert!(
+                icon_x.windows(2).all(|w| w[0] == w[1]),
+                "icon x mismatch: {icon_x:?}"
+            );
+            assert!(
+                text_x.windows(2).all(|w| w[0] == w[1]),
+                "label x mismatch: {text_x:?}"
+            );
+            assert!(
+                text_x[0] > icon_x[0],
+                "labels must sit to the right of icons"
+            );
             let nav_left = window.find("nav-Chats").bounds().origin.x;
-            assert!(icon_x[0] > nav_left, "icons must be left-aligned inside padded nav row");
+            assert!(
+                icon_x[0] > nav_left,
+                "icons must be left-aligned inside padded nav row"
+            );
 
             window.click("nav-Skills", cx);
             window.render_frame(cx);
@@ -2758,7 +3498,8 @@ mod tests {
             window.click("nav-Chats", cx);
             window.render_frame(cx);
             assert!(window.try_find("new-chat").is_some());
-        }).unwrap();
+        })
+        .unwrap();
 
         // Fill composer programmatically then click Send; the UI emits a worker command.
         cx.update_window(AnyWindowHandle::from(handle), |_, window, cx| {
@@ -2768,7 +3509,8 @@ mod tests {
             });
             window.render_frame(cx);
             window.click("send-message", cx);
-        }).unwrap();
+        })
+        .unwrap();
         cx.run_until_parked();
         let text = loop {
             let command = cmd_rx
@@ -2794,15 +3536,24 @@ mod tests {
         let user_msg = UiMessage::user("hello ui");
         let mut assistant = UiMessage::user("[mock] hello ui");
         assistant.role = "assistant".into();
-        let usage = UsageInfo { input_tokens: 12, output_tokens: 8, total_tokens: 20 };
+        let usage = UsageInfo {
+            input_tokens: 12,
+            output_tokens: 8,
+            total_tokens: 20,
+        };
         for event in [
-            WorkerEvent::ThreadCreated { thread: thread.clone() },
+            WorkerEvent::ThreadCreated {
+                thread: thread.clone(),
+            },
             WorkerEvent::ThreadSelected {
                 thread: thread.clone(),
                 messages: vec![],
                 artifacts: vec![],
             },
-            WorkerEvent::Transcript { thread_id: thread.id.clone(), messages: vec![user_msg.clone()] },
+            WorkerEvent::Transcript {
+                thread_id: thread.id.clone(),
+                messages: vec![user_msg.clone()],
+            },
             WorkerEvent::RunStarted {
                 thread_id: thread.id.clone(),
                 run_id: "run_ui_test".into(),
@@ -2812,8 +3563,15 @@ mod tests {
                 thread_id: thread.id.clone(),
                 messages: vec![user_msg.clone(), assistant.clone()],
             },
-            WorkerEvent::Title { thread_id: thread.id.clone(), title: "hello ui".into() },
-            WorkerEvent::Usage { thread_id: thread.id.clone(), run_id: "run_ui_test".into(), usage },
+            WorkerEvent::Title {
+                thread_id: thread.id.clone(),
+                title: "hello ui".into(),
+            },
+            WorkerEvent::Usage {
+                thread_id: thread.id.clone(),
+                run_id: "run_ui_test".into(),
+                usage,
+            },
             WorkerEvent::RunFinished {
                 thread_id: thread.id.clone(),
                 run_id: "run_ui_test".into(),
@@ -2853,9 +3611,9 @@ mod tests {
             assert!(window.try_find("send-message").is_some());
             assert!(window.try_find("tab-files").is_some());
             assert!(window.try_find("toggle-right-panel").is_some());
-        }).unwrap();
+        })
+        .unwrap();
     }
-
 
     #[gpui_kit::test]
     fn theme_palettes_are_silver_gray_and_light_is_bright(cx: &mut TestAppContext) {
@@ -2879,10 +3637,15 @@ mod tests {
             // Switching modes again re-applies our custom palettes instead of
             // falling back to gpui-component's built-in near-black dark theme.
             apply_theme(ThemeMode::Light, None, cx);
-            assert_eq!(KitTheme::global(cx).colors.background, gpui_kit::rgb(0xE6EAF0).into());
+            assert_eq!(
+                KitTheme::global(cx).colors.background,
+                gpui_kit::rgb(0xE6EAF0).into()
+            );
             apply_theme(ThemeMode::Dark, None, cx);
-            assert_eq!(KitTheme::global(cx).colors.background, gpui_kit::rgb(0x2B3038).into());
+            assert_eq!(
+                KitTheme::global(cx).colors.background,
+                gpui_kit::rgb(0x2B3038).into()
+            );
         });
     }
-
 }

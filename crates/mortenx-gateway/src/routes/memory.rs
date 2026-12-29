@@ -35,7 +35,10 @@ pub async fn add_memory(
         .get("content")
         .and_then(|v| v.as_str())
         .ok_or_else(|| ApiError(MortenxError::InvalidInput("content is required".into())))?;
-    let category = body.get("category").and_then(|v| v.as_str()).map(String::from);
+    let category = body
+        .get("category")
+        .and_then(|v| v.as_str())
+        .map(String::from);
     let entry = store.add(content, category)?;
     Ok(Json(json!(entry)))
 }
@@ -46,7 +49,11 @@ pub async fn search_memory(
     Query(query): Query<HashMap<String, String>>,
 ) -> Result<Json<Value>, ApiError> {
     let store = memory_store(&state)?;
-    let q = query.get("q").or_else(|| query.get("query")).map(|s| s.as_str()).unwrap_or("");
+    let q = query
+        .get("q")
+        .or_else(|| query.get("query"))
+        .map(|s| s.as_str())
+        .unwrap_or("");
     let top_k = query
         .get("top_k")
         .and_then(|s| s.parse::<usize>().ok())

@@ -77,7 +77,14 @@ impl Tool for RecallTool {
         }
         Ok(hits
             .iter()
-            .map(|e| format!("- [{}] {} ({})", e.category.clone().unwrap_or_else(|| "general".into()), e.content, e.id))
+            .map(|e| {
+                format!(
+                    "- [{}] {} ({})",
+                    e.category.clone().unwrap_or_else(|| "general".into()),
+                    e.content,
+                    e.id
+                )
+            })
             .collect::<Vec<_>>()
             .join("\n"))
     }
@@ -101,7 +108,11 @@ mod tests {
         let reg = ToolRegistry::with_builtins();
         let r = reg
             .execute(
-                &ToolCall::new("1", "remember", json!({"content":"prefers dark mode","category":"preference"})),
+                &ToolCall::new(
+                    "1",
+                    "remember",
+                    json!({"content":"prefers dark mode","category":"preference"}),
+                ),
                 &ctx,
             )
             .await;
@@ -115,7 +126,10 @@ mod tests {
         let mut ctx2 = ToolContext::new(Arc::new(Workspace::new(dir.path()).unwrap()), "t", "r");
         ctx2.memory = None;
         let r = reg
-            .execute(&ToolCall::new("3", "remember", json!({"content":"x"})), &ctx2)
+            .execute(
+                &ToolCall::new("3", "remember", json!({"content":"x"})),
+                &ctx2,
+            )
             .await;
         assert!(r.is_error);
         assert!(r.content.contains("disabled"));

@@ -30,7 +30,9 @@ pub fn parse_todos(value: &Value) -> Result<Vec<TodoItem>> {
             .and_then(|v| v.as_str())
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
-            .ok_or_else(|| MortenxError::Tool(format!("todos[{idx}] requires non-empty `content`")))?;
+            .ok_or_else(|| {
+                MortenxError::Tool(format!("todos[{idx}] requires non-empty `content`"))
+            })?;
         let status = obj
             .get("status")
             .and_then(|v| v.as_str())
@@ -41,7 +43,11 @@ pub fn parse_todos(value: &Value) -> Result<Vec<TodoItem>> {
             .and_then(|v| v.as_str())
             .map(String::from)
             .unwrap_or_else(|| (idx + 1).to_string());
-        out.push(TodoItem { id, content, status });
+        out.push(TodoItem {
+            id,
+            content,
+            status,
+        });
     }
     Ok(out)
 }
@@ -144,11 +150,17 @@ mod tests {
         assert!(r.content.contains("[~] write code (in_progress)"));
         assert!(r.content.contains("[ ] test (pending)"));
         let events = sink.events();
-        assert!(events.iter().any(|e| matches!(e, crate::events::AgentEvent::Custom { name, .. } if name == "todo")));
+        assert!(events.iter().any(
+            |e| matches!(e, crate::events::AgentEvent::Custom { name, .. } if name == "todo")
+        ));
 
         let bad = reg
             .execute(
-                &ToolCall::new("2", "todo", json!({"todos":[{"content":"x","status":"bogus"}]})),
+                &ToolCall::new(
+                    "2",
+                    "todo",
+                    json!({"todos":[{"content":"x","status":"bogus"}]}),
+                ),
                 &ctx,
             )
             .await;

@@ -35,11 +35,15 @@ impl UiMessage {
             .map(|c| UiToolCall {
                 id: c.id.clone(),
                 name: c.name.clone(),
-                arguments: serde_json::to_string_pretty(&c.arguments).unwrap_or_else(|_| c.arguments.to_string()),
+                arguments: serde_json::to_string_pretty(&c.arguments)
+                    .unwrap_or_else(|_| c.arguments.to_string()),
             })
             .collect();
         Some(Self {
-            id: message.id.clone().unwrap_or_else(|| mortenx_core::new_id("ui_msg")),
+            id: message
+                .id
+                .clone()
+                .unwrap_or_else(|| mortenx_core::new_id("ui_msg")),
             role: message.role.as_str().to_string(),
             content: message.text(),
             tool_calls,
@@ -195,7 +199,11 @@ impl UsageInfo {
             .get("total_tokens")
             .and_then(|v| v.as_u64())
             .unwrap_or(input + output);
-        Some(Self { input_tokens: input, output_tokens: output, total_tokens: total })
+        Some(Self {
+            input_tokens: input,
+            output_tokens: output,
+            total_tokens: total,
+        })
     }
 }
 
@@ -217,7 +225,11 @@ pub struct ActivityEntry {
 }
 
 impl ActivityEntry {
-    pub fn new(kind: impl Into<String>, title: impl Into<String>, detail: impl Into<String>) -> Self {
+    pub fn new(
+        kind: impl Into<String>,
+        title: impl Into<String>,
+        detail: impl Into<String>,
+    ) -> Self {
         Self {
             id: mortenx_core::new_id("act"),
             kind: kind.into(),
@@ -280,10 +292,12 @@ pub fn validate_thread_id(thread_id: &str) -> bool {
 }
 
 /// Resolve desktop configuration from explicit paths / environment / defaults.
-pub fn resolve_desktop_config(root: Option<PathBuf>, config_path: Option<PathBuf>) -> (AppConfig, PathBuf, PathBuf) {
-    let root = root.unwrap_or_else(|| {
-        std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
-    });
+pub fn resolve_desktop_config(
+    root: Option<PathBuf>,
+    config_path: Option<PathBuf>,
+) -> (AppConfig, PathBuf, PathBuf) {
+    let root =
+        root.unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
     let root = root.canonicalize().unwrap_or(root);
     let config_path = match config_path {
         Some(p) if p.is_absolute() => p,
@@ -291,7 +305,11 @@ pub fn resolve_desktop_config(root: Option<PathBuf>, config_path: Option<PathBuf
         None => match std::env::var("MORTENX_CONFIG") {
             Ok(p) if !p.is_empty() => {
                 let p = PathBuf::from(p);
-                if p.is_absolute() { p } else { root.join(p) }
+                if p.is_absolute() {
+                    p
+                } else {
+                    root.join(p)
+                }
             }
             _ => root.join("config.yaml"),
         },
@@ -344,7 +362,11 @@ mod tests {
             hidden,
             Message::assistant_tool_calls(
                 "".into(),
-                vec![ToolCall::new("c1", "read_file", serde_json::json!({"path":"a.txt"}))],
+                vec![ToolCall::new(
+                    "c1",
+                    "read_file",
+                    serde_json::json!({"path":"a.txt"}),
+                )],
             ),
             Message::tool_result("c1", "read_file", "content"),
         ];
@@ -390,9 +412,14 @@ default_model: local-display
 
     #[test]
     fn usage_parsing_from_frame_values() {
-        let u = UsageInfo::from_value(&serde_json::json!({"input_tokens": 10, "output_tokens": 5, "total_tokens": 15})).unwrap();
+        let u = UsageInfo::from_value(
+            &serde_json::json!({"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}),
+        )
+        .unwrap();
         assert_eq!(u.total_tokens, 15);
-        let u = UsageInfo::from_value(&serde_json::json!({"prompt_tokens": 3, "completion_tokens": 4})).unwrap();
+        let u =
+            UsageInfo::from_value(&serde_json::json!({"prompt_tokens": 3, "completion_tokens": 4}))
+                .unwrap();
         assert_eq!(u.total_tokens, 7);
         assert!(UsageInfo::from_value(&serde_json::json!("nope")).is_none());
     }

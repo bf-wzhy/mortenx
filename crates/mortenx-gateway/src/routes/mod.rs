@@ -32,9 +32,15 @@ pub fn api_router() -> Router<AppState> {
                 .delete(threads::delete_thread),
         )
         .route("/api/threads/{id}/state", get(threads::get_thread_state))
-        .route("/api/threads/{id}/history", post(threads::get_thread_history))
+        .route(
+            "/api/threads/{id}/history",
+            post(threads::get_thread_history),
+        )
         .route("/api/threads/{id}/goal", get(threads::get_thread_goal))
-        .route("/api/threads/{id}/activity", get(threads::get_thread_activity))
+        .route(
+            "/api/threads/{id}/activity",
+            get(threads::get_thread_activity),
+        )
         // Runs (thread-scoped)
         .route(
             "/api/threads/{id}/runs",
@@ -67,10 +73,16 @@ pub fn api_router() -> Router<AppState> {
         .route("/api/runs/wait", post(runs::stateless_wait))
         .route("/api/runs/stream", post(runs::stateless_stream))
         .route("/api/runs/{run_id}/cancel", post(runs::cancel_run_global))
-        .route("/api/runs/{run_id}/messages", get(runs::run_messages_global))
+        .route(
+            "/api/runs/{run_id}/messages",
+            get(runs::run_messages_global),
+        )
         // LangGraph-compatible aliases
         .route("/api/langgraph/threads", post(threads::create_thread))
-        .route("/api/langgraph/threads/search", post(threads::search_threads))
+        .route(
+            "/api/langgraph/threads/search",
+            post(threads::search_threads),
+        )
         .route(
             "/api/langgraph/threads/{id}",
             get(threads::get_thread)
@@ -128,13 +140,19 @@ pub fn api_router() -> Router<AppState> {
             "/api/threads/{id}/uploads",
             get(uploads::list_uploads).post(uploads::upload_files),
         )
-        .route("/api/threads/{id}/artifacts", get(artifacts::list_artifacts))
+        .route(
+            "/api/threads/{id}/artifacts",
+            get(artifacts::list_artifacts),
+        )
         .route(
             "/api/threads/{id}/artifacts/{*path}",
             get(artifacts::get_artifact),
         )
         // Skills
-        .route("/api/skills", get(skills::list_skills).post(skills::create_skill))
+        .route(
+            "/api/skills",
+            get(skills::list_skills).post(skills::create_skill),
+        )
         .route(
             "/api/skills/{name}",
             get(skills::get_skill)
@@ -151,7 +169,10 @@ pub fn api_router() -> Router<AppState> {
                 .delete(memory::clear_memory),
         )
         .route("/api/memory/search", get(memory::search_memory))
-        .route("/api/memory/{id}", axum::routing::delete(memory::delete_memory))
+        .route(
+            "/api/memory/{id}",
+            axum::routing::delete(memory::delete_memory),
+        )
         // Projects & documents
         .route(
             "/api/projects",
@@ -163,8 +184,14 @@ pub fn api_router() -> Router<AppState> {
                 .patch(projects::update_project)
                 .delete(projects::delete_project),
         )
-        .route("/api/projects/{id}/archive", post(projects::archive_project))
-        .route("/api/projects/{id}/restore", post(projects::restore_project))
+        .route(
+            "/api/projects/{id}/archive",
+            post(projects::archive_project),
+        )
+        .route(
+            "/api/projects/{id}/restore",
+            post(projects::restore_project),
+        )
         .route(
             "/api/projects/{id}/documents",
             get(projects::list_documents).post(projects::add_document),
@@ -176,8 +203,14 @@ pub fn api_router() -> Router<AppState> {
         // Trash
         .route("/api/trash", get(projects::list_trash))
         .route("/api/trash/purge", post(projects::purge_trash))
-        .route("/api/trash/{kind}/{id}/restore", post(projects::restore_trash_item))
-        .route("/api/trash/{kind}/{id}/purge", post(projects::purge_trash_item))
+        .route(
+            "/api/trash/{kind}/{id}/restore",
+            post(projects::restore_trash_item),
+        )
+        .route(
+            "/api/trash/{kind}/{id}/purge",
+            post(projects::purge_trash_item),
+        )
         // Scheduled tasks
         .route(
             "/api/scheduled-tasks",
@@ -189,7 +222,10 @@ pub fn api_router() -> Router<AppState> {
                 .patch(scheduled::update_task)
                 .delete(scheduled::delete_task),
         )
-        .route("/api/scheduled-tasks/{id}/trigger", post(scheduled::trigger_task))
+        .route(
+            "/api/scheduled-tasks/{id}/trigger",
+            post(scheduled::trigger_task),
+        )
 }
 
 async fn info(axum::extract::State(state): axum::extract::State<AppState>) -> Json<Value> {

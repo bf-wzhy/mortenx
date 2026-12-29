@@ -2,9 +2,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use mortenx_core::config::{AgentConfig, ToolsConfig};
-use mortenx_core::{
-    AppConfig, Message, MortenxError, Result, Role, RunStatus, ToolResult, Usage,
-};
+use mortenx_core::{AppConfig, Message, MortenxError, Result, Role, RunStatus, ToolResult, Usage};
 use mortenx_llm::{ChatRequest, ModelProvider, ModelResponse};
 use serde_json::{json, Value};
 
@@ -32,7 +30,11 @@ pub struct AgentSettings {
 }
 
 impl AgentSettings {
-    pub fn from_config(config: &AppConfig, model_name: Option<&str>, plan_mode_override: Option<bool>) -> Self {
+    pub fn from_config(
+        config: &AppConfig,
+        model_name: Option<&str>,
+        plan_mode_override: Option<bool>,
+    ) -> Self {
         // `models[].name` is the local configuration/display name, while
         // `models[].model` is the identifier sent to the upstream API.
         let selected = config.model(model_name);
@@ -151,7 +153,8 @@ impl Agent {
         plan_mode_override: Option<bool>,
     ) -> Self {
         let base_registry = Arc::new(ToolRegistry::with_builtins());
-        let mut tool_ctx = ToolContext::new(workspace.clone(), thread_id, run_id).with_tool_config(&config.tools);
+        let mut tool_ctx =
+            ToolContext::new(workspace.clone(), thread_id, run_id).with_tool_config(&config.tools);
         let settings = AgentSettings::from_config(config, model_name, plan_mode_override);
         tool_ctx.default_timeout_secs = config.tools.shell_timeout_secs.max(30);
         let middlewares = MiddlewareChain::for_config(config);
@@ -163,14 +166,20 @@ impl Agent {
                 settings.model_name.clone(),
                 &config.subagents,
                 &config.tools,
-                crate::middleware::MiddlewareChain::default_chain(&config.tools, &config.loop_detection),
+                crate::middleware::MiddlewareChain::default_chain(
+                    &config.tools,
+                    &config.loop_detection,
+                ),
             ));
-            Arc::new(crate::subagents::registry_with_subagents(&base_registry, runner))
+            Arc::new(crate::subagents::registry_with_subagents(
+                &base_registry,
+                runner,
+            ))
         } else {
             base_registry
         };
-        let mut agent = Self::new(provider, registry, tool_ctx, settings)
-            .with_middlewares(middlewares);
+        let mut agent =
+            Self::new(provider, registry, tool_ctx, settings).with_middlewares(middlewares);
         if config.memory.enabled {
             let path = project_root.join(&config.memory.path);
             let store = Arc::new(crate::memory::MemoryStore::new(
@@ -189,7 +198,10 @@ impl Agent {
     }
 
     /// Connect configured MCP servers and merge their tools into this agent's registry.
-    pub async fn register_mcp_servers(&mut self, config: &mortenx_core::config::McpAppConfig) -> Vec<String> {
+    pub async fn register_mcp_servers(
+        &mut self,
+        config: &mortenx_core::config::McpAppConfig,
+    ) -> Vec<String> {
         let mut reg = (*self.registry).clone();
         let names = crate::mcp::register_configured_servers(&mut reg, config).await;
         if !names.is_empty() {
@@ -204,7 +216,11 @@ impl Agent {
         if ctx.model_name.is_empty() {
             ctx.model_name = self.settings.model_name.clone();
         }
-        ctx.max_turns = if ctx.max_turns == 0 { self.settings.max_turns } else { ctx.max_turns };
+        ctx.max_turns = if ctx.max_turns == 0 {
+            self.settings.max_turns
+        } else {
+            ctx.max_turns
+        };
         if ctx.system_prompt.is_empty() {
             if self.settings.system_prompt.is_empty() {
                 let mut sections = self.settings.dynamic_sections.clone();
@@ -379,8 +395,14 @@ impl Agent {
 
             let mut tool_messages = Vec::new();
             for result in results {
-                ctx.emit(AgentEvent::ToolResult { result: result.clone() });
-                let msg = Message::tool_result(&result.tool_call_id, &result.name, result.content.clone());
+                ctx.emit(AgentEvent::ToolResult {
+                    result: result.clone(),
+                });
+                let msg = Message::tool_result(
+                    &result.tool_call_id,
+                    &result.name,
+                    result.content.clone(),
+                );
                 messages.push(msg.clone());
                 generated.push(msg.clone());
                 tool_messages.push(msg);
@@ -419,7 +441,6 @@ impl Agent {
             metadata: ctx.metadata.clone(),
         }
     }
-
 }
 
 /// Return messages visible to UI projections (excludes hidden messages).
@@ -478,12 +499,20 @@ mod tests {
             dynamic_sections: vec![],
             agent_config: AgentConfig::default(),
         };
-        let mut chain = MiddlewareChain::default_chain(&ToolsConfig::default(), &LoopDetectionConfig::default());
+        let mut chain = MiddlewareChain::default_chain(
+            &ToolsConfig::default(),
+            &LoopDetectionConfig::default(),
+        );
         chain.push(Arc::new(crate::middleware::TokenBudgetMiddleware {
             config: mortenx_core::config::TokenBudgetConfig::default(),
         }));
-        let agent = Agent::new(provider, Arc::new(ToolRegistry::with_builtins()), tool_ctx, settings)
-            .with_middlewares(chain);
+        let agent = Agent::new(
+            provider,
+            Arc::new(ToolRegistry::with_builtins()),
+            tool_ctx,
+            settings,
+        )
+        .with_middlewares(chain);
         let sink = Arc::new(CollectingSink::new());
         (dir, agent, sink)
     }
@@ -513,7 +542,12 @@ default_model: "local-display-name"
         let dir = tempfile::tempdir().unwrap();
         let ws = Arc::new(Workspace::new(dir.path()).unwrap());
         let tool_ctx = ToolContext::new(ws, "t", "r");
-        let agent = Agent::new(provider.clone(), Arc::new(ToolRegistry::with_builtins()), tool_ctx, settings);
+        let agent = Agent::new(
+            provider.clone(),
+            Arc::new(ToolRegistry::with_builtins()),
+            tool_ctx,
+            settings,
+        );
         let sink = Arc::new(CollectingSink::new());
         let ctx = run_context("t", "r", sink, tokio_util::sync::CancellationToken::new());
         let outcome = agent.run(vec![Message::user("hi")], ctx).await;
@@ -535,9 +569,15 @@ default_model: "local-display-name"
         assert_eq!(outcome.messages[0].text(), "test system");
         assert_eq!(outcome.turns, 1);
         let events = sink.events();
-        assert!(events.iter().any(|e| matches!(e, AgentEvent::Message { .. })));
-        assert!(events.iter().any(|e| matches!(e, AgentEvent::Update { node, .. } if node == "model")));
-        assert!(events.iter().any(|e| matches!(e, AgentEvent::Values { .. })));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Message { .. })));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Update { node, .. } if node == "model")));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Values { .. })));
         let recorded = provider.recorded_requests();
         assert_eq!(recorded.len(), 1);
         assert_eq!(recorded[0].model, "mock-1");
@@ -563,8 +603,12 @@ default_model: "local-display-name"
             "from agent"
         );
         let events = sink.events();
-        assert!(events.iter().any(|e| matches!(e, AgentEvent::Update { node, .. } if node == "tools")));
-        assert!(events.iter().any(|e| matches!(e, AgentEvent::ToolResult { .. })));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::Update { node, .. } if node == "tools")));
+        assert!(events
+            .iter()
+            .any(|e| matches!(e, AgentEvent::ToolResult { .. })));
         // Model saw 3 messages on second call: user, assistant tool call, tool result
         let reqs = provider.recorded_requests();
         assert_eq!(reqs.len(), 2);
@@ -585,7 +629,11 @@ default_model: "local-display-name"
         let (_d, mut agent, sink) = setup(provider);
         agent.middlewares = MiddlewareChain::default_chain(
             &ToolsConfig::default(),
-            &LoopDetectionConfig { enabled: true, max_repeated_calls: 2, window: 10 },
+            &LoopDetectionConfig {
+                enabled: true,
+                max_repeated_calls: 2,
+                window: 10,
+            },
         );
         let outcome = run_agent(&agent, sink.clone(), "loop").await;
         assert_eq!(outcome.status, RunStatus::Success);
@@ -594,7 +642,9 @@ default_model: "local-display-name"
         let loop_errors: Vec<_> = events
             .iter()
             .filter_map(|e| match e {
-                AgentEvent::ToolResult { result } if result.content.contains("loop detected") => Some(result),
+                AgentEvent::ToolResult { result } if result.content.contains("loop detected") => {
+                    Some(result)
+                }
                 _ => None,
             })
             .collect();
@@ -658,7 +708,12 @@ default_model: "local-display-name"
         provider.push_text("ok");
         let (_d, mut agent, sink) = setup(provider.clone());
         agent.memory = Some(Arc::new(crate::memory::MemoryStore::in_memory(10)));
-        agent.memory.as_ref().unwrap().add("Project uses axum", Some("project".into())).unwrap();
+        agent
+            .memory
+            .as_ref()
+            .unwrap()
+            .add("Project uses axum", Some("project".into()))
+            .unwrap();
         let dir = tempfile::tempdir().unwrap();
         let store = crate::skills::SkillStore::new(vec![dir.path().join("skills")]);
         store
@@ -674,7 +729,9 @@ default_model: "local-display-name"
         agent.skills = Some(Arc::new(store));
         let mut ctx = run_context("t1", "r1", sink, tokio_util::sync::CancellationToken::new());
         agent.enrich_context(&mut ctx, "/research how does axum work");
-        let outcome = agent.run(vec![Message::user("/research how does axum work")], ctx).await;
+        let outcome = agent
+            .run(vec![Message::user("/research how does axum work")], ctx)
+            .await;
         assert_eq!(outcome.status, RunStatus::Success);
         let req = &provider.recorded_requests()[0];
         let sys = req.messages[0].text();
@@ -683,5 +740,4 @@ default_model: "local-display-name"
         assert!(sys.contains("Use multiple sources."));
         assert!(sys.contains("`research`: Research deeply"));
     }
-
 }

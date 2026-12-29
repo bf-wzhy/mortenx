@@ -5,7 +5,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use async_trait::async_trait;
-use mortenx_core::{Content, Message, ModelConfig, MortenxError, Result, Role, ToolCall, ToolDefinition, Usage};
+use mortenx_core::{
+    Content, Message, ModelConfig, MortenxError, Result, Role, ToolCall, ToolDefinition, Usage,
+};
 use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -102,7 +104,11 @@ pub struct RetryConfig {
 
 impl Default for RetryConfig {
     fn default() -> Self {
-        Self { max_attempts: 3, base_delay_ms: 300, max_delay_ms: 4000 }
+        Self {
+            max_attempts: 3,
+            base_delay_ms: 300,
+            max_delay_ms: 4000,
+        }
     }
 }
 
@@ -111,9 +117,15 @@ pub fn is_retryable_error(err: &MortenxError) -> bool {
     match err {
         MortenxError::Model(msg) => {
             let m = msg.to_ascii_lowercase();
-            m.contains("429") || m.contains("500") || m.contains("502") || m.contains("503")
-                || m.contains("504") || m.contains("timeout") || m.contains("connection")
-                || m.contains("rate limit") || m.contains("temporarily")
+            m.contains("429")
+                || m.contains("500")
+                || m.contains("502")
+                || m.contains("503")
+                || m.contains("504")
+                || m.contains("timeout")
+                || m.contains("connection")
+                || m.contains("rate limit")
+                || m.contains("temporarily")
         }
         MortenxError::Io(_) => true,
         _ => false,
@@ -222,7 +234,9 @@ pub fn create_provider(config: &ModelConfig) -> Result<Arc<dyn ModelProvider>> {
         "openai" | "openai-compatible" | "deepseek" | "vllm" | "ollama" => {
             Ok(Arc::new(OpenAiProvider::from_config(config)?))
         }
-        other => Err(MortenxError::Config(format!("unknown model provider `{other}`"))),
+        other => Err(MortenxError::Config(format!(
+            "unknown model provider `{other}`"
+        ))),
     }
 }
 
@@ -264,7 +278,11 @@ mod tests {
         let attempts = Arc::new(Mutex::new(0u32));
         let a = attempts.clone();
         let result: Result<u32> = with_retry(
-            RetryConfig { max_attempts: 3, base_delay_ms: 1, max_delay_ms: 5 },
+            RetryConfig {
+                max_attempts: 3,
+                base_delay_ms: 1,
+                max_delay_ms: 5,
+            },
             move || {
                 let a = a.clone();
                 async move {
@@ -288,7 +306,11 @@ mod tests {
         let attempts = Arc::new(Mutex::new(0u32));
         let a = attempts.clone();
         let result: Result<u32> = with_retry(
-            RetryConfig { max_attempts: 3, base_delay_ms: 1, max_delay_ms: 5 },
+            RetryConfig {
+                max_attempts: 3,
+                base_delay_ms: 1,
+                max_delay_ms: 5,
+            },
             move || {
                 let a = a.clone();
                 async move {

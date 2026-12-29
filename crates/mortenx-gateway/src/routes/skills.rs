@@ -67,7 +67,11 @@ pub async fn create_skill(
         .and_then(|v| v.as_str())
         .ok_or_else(|| ApiError(MortenxError::InvalidInput("name is required".into())))?;
     // Support raw SKILL.md content when provided.
-    if let Some(raw) = body.get("markdown").or_else(|| body.get("skill_md")).and_then(|v| v.as_str()) {
+    if let Some(raw) = body
+        .get("markdown")
+        .or_else(|| body.get("skill_md"))
+        .and_then(|v| v.as_str())
+    {
         let mut skill = parse_skill(raw)?;
         let saved = state.skill_store.create(&skill)?;
         skill = saved;
@@ -150,5 +154,3 @@ pub async fn export_skill(
         .ok_or_else(|| ApiError(MortenxError::NotFound(format!("skill `{name}`"))))?;
     Ok(render_skill(&skill))
 }
-
-

@@ -18,7 +18,13 @@ pub fn sanitize_filename(raw: &str) -> Result<String, ApiError> {
     }
     let cleaned: String = base
         .chars()
-        .map(|c| if c.is_control() || c == '/' || c == '\\' { '_' } else { c })
+        .map(|c| {
+            if c.is_control() || c == '/' || c == '\\' {
+                '_'
+            } else {
+                c
+            }
+        })
         .take(200)
         .collect();
     if cleaned.is_empty() {
@@ -55,14 +61,16 @@ fn collect_json_files(body: &Value) -> Result<Vec<(String, Vec<u8>)>, ApiError> 
             .as_array()
             .ok_or_else(|| ApiError(MortenxError::InvalidInput("files must be an array".into())))?;
         for (idx, f) in arr.iter().enumerate() {
-            let name = f
-                .get("name")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| ApiError(MortenxError::InvalidInput(format!("files[{idx}].name is required"))))?;
-            let content = f
-                .get("content")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| ApiError(MortenxError::InvalidInput(format!("files[{idx}].content must be a string"))))?;
+            let name = f.get("name").and_then(|v| v.as_str()).ok_or_else(|| {
+                ApiError(MortenxError::InvalidInput(format!(
+                    "files[{idx}].name is required"
+                )))
+            })?;
+            let content = f.get("content").and_then(|v| v.as_str()).ok_or_else(|| {
+                ApiError(MortenxError::InvalidInput(format!(
+                    "files[{idx}].content must be a string"
+                )))
+            })?;
             files.push((name.to_string(), content.as_bytes().to_vec()));
         }
     } else {
@@ -73,11 +81,17 @@ fn collect_json_files(body: &Value) -> Result<Vec<(String, Vec<u8>)>, ApiError> 
         let content = body
             .get("content")
             .and_then(|v| v.as_str())
-            .ok_or_else(|| ApiError(MortenxError::InvalidInput("content must be a string".into())))?;
+            .ok_or_else(|| {
+                ApiError(MortenxError::InvalidInput(
+                    "content must be a string".into(),
+                ))
+            })?;
         files.push((name.to_string(), content.as_bytes().to_vec()));
     }
     if files.is_empty() {
-        return Err(ApiError(MortenxError::InvalidInput("no files provided".into())));
+        return Err(ApiError(MortenxError::InvalidInput(
+            "no files provided".into(),
+        )));
     }
     Ok(files)
 }
@@ -98,23 +112,26 @@ pub async fn upload_files(
         .to_ascii_lowercase();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     if content_type.starts_with("multipart/form-data") {
-        let mut multipart = Multipart::from_request(req, &state)
-            .await
-            .map_err(|e| ApiError(MortenxError::InvalidInput(format!("invalid multipart body: {e}"))))?;
-        while let Some(field) = multipart
-            .next_field()
-            .await
-            .map_err(|e| ApiError(MortenxError::InvalidInput(format!("invalid multipart field: {e}"))))?
-        {
+        let mut multipart = Multipart::from_request(req, &state).await.map_err(|e| {
+            ApiError(MortenxError::InvalidInput(format!(
+                "invalid multipart body: {e}"
+            )))
+        })?;
+        while let Some(field) = multipart.next_field().await.map_err(|e| {
+            ApiError(MortenxError::InvalidInput(format!(
+                "invalid multipart field: {e}"
+            )))
+        })? {
             let name = field
                 .file_name()
                 .map(String::from)
                 .or_else(|| field.name().map(String::from))
                 .unwrap_or_else(|| "upload.bin".into());
-            let data = field
-                .bytes()
-                .await
-                .map_err(|e| ApiError(MortenxError::InvalidInput(format!("failed to read upload: {e}"))))?;
+            let data = field.bytes().await.map_err(|e| {
+                ApiError(MortenxError::InvalidInput(format!(
+                    "failed to read upload: {e}"
+                )))
+            })?;
             if data.len() > max {
                 return Err(ApiError(MortenxError::InvalidInput(
                     "upload exceeds maximum body size".into(),
@@ -125,12 +142,18 @@ pub async fn upload_files(
     } else {
         let bytes: Bytes = axum::body::to_bytes(req.into_body(), max)
             .await
-            .map_err(|e| ApiError(MortenxError::InvalidInput(format!("request too large or invalid: {e}"))))?;
+            .map_err(|e| {
+                ApiError(MortenxError::InvalidInput(format!(
+                    "request too large or invalid: {e}"
+                )))
+            })?;
         let body = parse_json(&bytes)?;
         files = collect_json_files(&body)?;
     }
     if files.is_empty() {
-        return Err(ApiError(MortenxError::InvalidInput("no files provided".into())));
+        return Err(ApiError(MortenxError::InvalidInput(
+            "no files provided".into(),
+        )));
     }
 
     let (_ws, uploads_dir, _outputs) = state.paths.ensure_thread_dirs(&thread_id)?;

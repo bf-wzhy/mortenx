@@ -33,7 +33,11 @@ fn content_type_for(path: &str) -> &'static str {
         "text/html; charset=utf-8"
     } else if lower.ends_with(".csv") {
         "text/csv; charset=utf-8"
-    } else if lower.ends_with(".rs") || lower.ends_with(".py") || lower.ends_with(".ts") || lower.ends_with(".js") {
+    } else if lower.ends_with(".rs")
+        || lower.ends_with(".py")
+        || lower.ends_with(".ts")
+        || lower.ends_with(".js")
+    {
         "text/plain; charset=utf-8"
     } else {
         "application/octet-stream"
@@ -71,7 +75,9 @@ fn read_artifact(
     };
     let resolved = ws.resolve_existing(rel_path)?;
     if resolved.is_dir() {
-        return Err(ApiError(MortenxError::InvalidInput("artifact path is a directory".into())));
+        return Err(ApiError(MortenxError::InvalidInput(
+            "artifact path is a directory".into(),
+        )));
     }
     let bytes = std::fs::read(&resolved)?;
     let mut resp = Response::new(Body::from(bytes));
@@ -86,7 +92,10 @@ fn read_artifact(
             .file_name()
             .and_then(|n| n.to_str())
             .unwrap_or("artifact");
-        let safe: String = filename.chars().filter(|c| *c != '"' && !c.is_control()).collect();
+        let safe: String = filename
+            .chars()
+            .filter(|c| *c != '"' && !c.is_control())
+            .collect();
         if let Ok(v) = HeaderValue::from_str(&format!("attachment; filename=\"{safe}\"")) {
             headers.insert(header::CONTENT_DISPOSITION, v);
         }
@@ -112,11 +121,16 @@ pub async fn artifact_headers_only(
     Path((thread_id, path)): Path<(String, String)>,
 ) -> Result<(StatusCode, HeaderMap), ApiError> {
     let Some(ws) = thread_workspace(&state, &thread_id)? else {
-        return Err(ApiError(MortenxError::NotFound(format!("artifact `{path}`"))));
+        return Err(ApiError(MortenxError::NotFound(format!(
+            "artifact `{path}`"
+        ))));
     };
     let resolved = ws.resolve_existing(&path)?;
     let mut headers = HeaderMap::new();
-    let len = resolved.metadata().map(|m| m.len()).map_err(|e| ApiError(MortenxError::Io(e)))?;
+    let len = resolved
+        .metadata()
+        .map(|m| m.len())
+        .map_err(|e| ApiError(MortenxError::Io(e)))?;
     if let Ok(v) = HeaderValue::from_str(&format!("{len}")) {
         headers.insert(header::CONTENT_LENGTH, v);
     }

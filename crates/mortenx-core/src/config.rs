@@ -8,7 +8,10 @@ use thiserror::Error;
 #[derive(Debug, Error)]
 pub enum ConfigError {
     #[error("failed to read config file {path}: {source}")]
-    Read { path: String, source: std::io::Error },
+    Read {
+        path: String,
+        source: std::io::Error,
+    },
     #[error("failed to parse config: {0}")]
     Parse(#[from] serde_yaml::Error),
     #[error("invalid config: {0}")]
@@ -82,7 +85,10 @@ impl Default for ServerConfig {
             host: "127.0.0.1".into(),
             port: 8001,
             api_key: None,
-            cors_origins: vec!["http://localhost:3000".into(), "http://127.0.0.1:3000".into()],
+            cors_origins: vec![
+                "http://localhost:3000".into(),
+                "http://127.0.0.1:3000".into(),
+            ],
             max_body_bytes: 32 * 1024 * 1024,
         }
     }
@@ -215,7 +221,10 @@ pub struct SandboxConfig {
 
 impl Default for SandboxConfig {
     fn default() -> Self {
-        Self { root: ".mortenx/workspace".into(), allow_symlinks: false }
+        Self {
+            root: ".mortenx/workspace".into(),
+            allow_symlinks: false,
+        }
     }
 }
 
@@ -250,7 +259,10 @@ pub struct SkillsConfig {
 
 impl Default for SkillsConfig {
     fn default() -> Self {
-        Self { enabled: true, dirs: vec!["skills".into()] }
+        Self {
+            enabled: true,
+            dirs: vec!["skills".into()],
+        }
     }
 }
 
@@ -265,7 +277,12 @@ pub struct SubagentsConfig {
 
 impl Default for SubagentsConfig {
     fn default() -> Self {
-        Self { enabled: true, max_concurrent: 3, max_turns: 20, max_depth: 2 }
+        Self {
+            enabled: true,
+            max_concurrent: 3,
+            max_turns: 20,
+            max_depth: 2,
+        }
     }
 }
 
@@ -299,7 +316,11 @@ pub struct LoopDetectionConfig {
 
 impl Default for LoopDetectionConfig {
     fn default() -> Self {
-        Self { enabled: true, max_repeated_calls: 3, window: 12 }
+        Self {
+            enabled: true,
+            max_repeated_calls: 3,
+            window: 12,
+        }
     }
 }
 
@@ -336,7 +357,10 @@ pub struct StorageConfig {
 
 impl Default for StorageConfig {
     fn default() -> Self {
-        Self { backend: "sqlite".into(), path: ".mortenx/mortenx.db".into() }
+        Self {
+            backend: "sqlite".into(),
+            path: ".mortenx/mortenx.db".into(),
+        }
     }
 }
 
@@ -371,7 +395,10 @@ pub struct SchedulerConfig {
 
 impl Default for SchedulerConfig {
     fn default() -> Self {
-        Self { poll_interval_secs: 15, enabled: true }
+        Self {
+            poll_interval_secs: 15,
+            enabled: true,
+        }
     }
 }
 
@@ -385,7 +412,11 @@ pub struct ProjectsConfig {
 
 impl Default for ProjectsConfig {
     fn default() -> Self {
-        Self { trash_retention_days: 30, shelf_index_max_entries: 20, shelf_index_max_bytes: 4096 }
+        Self {
+            trash_retention_days: 30,
+            shelf_index_max_entries: 20,
+            shelf_index_max_bytes: 4096,
+        }
     }
 }
 
@@ -445,15 +476,22 @@ impl AppConfig {
         let mut seen = std::collections::HashSet::new();
         for m in &self.models {
             if m.name.trim().is_empty() {
-                return Err(ConfigError::Invalid("model entry requires non-empty `name`".into()));
+                return Err(ConfigError::Invalid(
+                    "model entry requires non-empty `name`".into(),
+                ));
             }
             if !seen.insert(m.name.clone()) {
-                return Err(ConfigError::Invalid(format!("duplicate model name `{}`", m.name)));
+                return Err(ConfigError::Invalid(format!(
+                    "duplicate model name `{}`",
+                    m.name
+                )));
             }
         }
         if let Some(dm) = &self.default_model {
             if !self.models.iter().any(|m| &m.name == dm) {
-                return Err(ConfigError::Invalid(format!("default_model `{dm}` is not configured")));
+                return Err(ConfigError::Invalid(format!(
+                    "default_model `{dm}` is not configured"
+                )));
             }
         }
         if self.agent.max_turns == 0 {
@@ -469,28 +507,46 @@ impl AppConfig {
 /// Expand `$VAR` and `${VAR}` references with environment variables.
 /// Unknown variables expand to the empty string (matching deer-flow behavior).
 pub fn expand_env(input: &str) -> String {
-    let re = regex::Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)").unwrap();
+    let re =
+        regex::Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)").unwrap();
     re.replace_all(input, |caps: &regex::Captures| {
-        let name = caps.get(1).or_else(|| caps.get(2)).map(|m| m.as_str()).unwrap_or("");
+        let name = caps
+            .get(1)
+            .or_else(|| caps.get(2))
+            .map(|m| m.as_str())
+            .unwrap_or("");
         std::env::var(name).unwrap_or_default()
     })
     .into_owned()
 }
 
-fn expand_yaml_strings(value: serde_yaml::Value, env: &HashMap<String, String>) -> serde_yaml::Value {
+fn expand_yaml_strings(
+    value: serde_yaml::Value,
+    env: &HashMap<String, String>,
+) -> serde_yaml::Value {
     use serde_yaml::Value;
-    let re = regex::Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)").unwrap();
+    let re =
+        regex::Regex::new(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)").unwrap();
     match value {
         Value::String(s) => Value::String(
             re.replace_all(&s, |caps: &regex::Captures| {
-                let name = caps.get(1).or_else(|| caps.get(2)).map(|m| m.as_str()).unwrap_or("");
-                env.get(name).cloned().or_else(|| std::env::var(name).ok()).unwrap_or_default()
+                let name = caps
+                    .get(1)
+                    .or_else(|| caps.get(2))
+                    .map(|m| m.as_str())
+                    .unwrap_or("");
+                env.get(name)
+                    .cloned()
+                    .or_else(|| std::env::var(name).ok())
+                    .unwrap_or_default()
             })
             .into_owned(),
         ),
-        Value::Sequence(seq) => {
-            Value::Sequence(seq.into_iter().map(|v| expand_yaml_strings(v, env)).collect())
-        }
+        Value::Sequence(seq) => Value::Sequence(
+            seq.into_iter()
+                .map(|v| expand_yaml_strings(v, env))
+                .collect(),
+        ),
         Value::Mapping(map) => Value::Mapping(
             map.into_iter()
                 .map(|(k, v)| (k, expand_yaml_strings(v, env)))
@@ -510,7 +566,10 @@ pub fn parse_config_str(yaml: &str) -> Result<AppConfig, ConfigError> {
 }
 
 /// Parse config with an explicit environment overlay (takes precedence over process env).
-pub fn parse_config_str_with_env(yaml: &str, env: &HashMap<String, String>) -> Result<AppConfig, ConfigError> {
+pub fn parse_config_str_with_env(
+    yaml: &str,
+    env: &HashMap<String, String>,
+) -> Result<AppConfig, ConfigError> {
     let raw: serde_yaml::Value = serde_yaml::from_str(yaml)?;
     let expanded = expand_yaml_strings(raw, env);
     let config: AppConfig = serde_yaml::from_value(expanded)?;

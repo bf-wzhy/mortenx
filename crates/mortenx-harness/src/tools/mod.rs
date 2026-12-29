@@ -40,7 +40,11 @@ pub struct ToolContext {
 }
 
 impl ToolContext {
-    pub fn new(workspace: Arc<Workspace>, thread_id: impl Into<String>, run_id: impl Into<String>) -> Self {
+    pub fn new(
+        workspace: Arc<Workspace>,
+        thread_id: impl Into<String>,
+        run_id: impl Into<String>,
+    ) -> Self {
         Self {
             workspace,
             thread_id: thread_id.into(),
@@ -223,7 +227,9 @@ pub fn string_arg(args: &Value, key: &str) -> Result<String> {
 }
 
 pub fn optional_string_arg(args: &Value, key: &str) -> Option<String> {
-    args.get(key).and_then(|v| v.as_str()).map(|s| s.to_string())
+    args.get(key)
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string())
 }
 
 pub fn optional_bool_arg(args: &Value, key: &str, default: bool) -> bool {
@@ -286,13 +292,19 @@ mod tests {
         reg.register(Arc::new(EchoTool));
         assert_eq!(reg.names(), vec!["echo".to_string()]);
         let c = ctx();
-        let ok = reg.execute(&ToolCall::new("1", "echo", json!({"text":"hi"})), &c).await;
+        let ok = reg
+            .execute(&ToolCall::new("1", "echo", json!({"text":"hi"})), &c)
+            .await;
         assert!(!ok.is_error);
         assert_eq!(ok.content, "hi");
-        let missing = reg.execute(&ToolCall::new("2", "echo", json!({})), &c).await;
+        let missing = reg
+            .execute(&ToolCall::new("2", "echo", json!({})), &c)
+            .await;
         assert!(missing.is_error);
         assert!(missing.content.contains("missing required argument"));
-        let unknown = reg.execute(&ToolCall::new("3", "nope", json!({})), &c).await;
+        let unknown = reg
+            .execute(&ToolCall::new("3", "nope", json!({})), &c)
+            .await;
         assert!(unknown.is_error);
     }
 
@@ -301,7 +313,9 @@ mod tests {
         let mut reg = ToolRegistry::new();
         reg.register(Arc::new(SlowTool));
         let c = ctx();
-        let timed = reg.execute(&ToolCall::new("1", "slow", json!({})), &c).await;
+        let timed = reg
+            .execute(&ToolCall::new("1", "slow", json!({})), &c)
+            .await;
         assert!(timed.is_error);
         assert!(timed.content.contains("timed out"));
 
@@ -311,7 +325,9 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(20)).await;
             token.cancel();
         });
-        let cancelled = reg.execute(&ToolCall::new("2", "slow", json!({})), &ctx2).await;
+        let cancelled = reg
+            .execute(&ToolCall::new("2", "slow", json!({})), &ctx2)
+            .await;
         assert!(cancelled.is_error);
     }
 

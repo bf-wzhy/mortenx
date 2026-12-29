@@ -187,10 +187,7 @@ impl Tool for SubagentTool {
 }
 
 /// Build a tool registry with the sub-agent `task` tool registered.
-pub fn registry_with_subagents(
-    base: &ToolRegistry,
-    runner: Arc<SubagentRunner>,
-) -> ToolRegistry {
+pub fn registry_with_subagents(base: &ToolRegistry, runner: Arc<SubagentRunner>) -> ToolRegistry {
     let mut reg = base.clone();
     reg.register(Arc::new(SubagentTool::new(runner)));
     reg
@@ -205,17 +202,15 @@ mod tests {
 
     fn runner(provider: Arc<dyn ModelProvider>, ws: Arc<Workspace>) -> Arc<SubagentRunner> {
         let base = Arc::new(ToolRegistry::with_builtins());
-        let cfg = SubagentsConfig { max_concurrent: 2, max_turns: 5, ..Default::default() };
+        let cfg = SubagentsConfig {
+            max_concurrent: 2,
+            max_turns: 5,
+            ..Default::default()
+        };
         let tools_cfg = ToolsConfig::default();
         let chain = MiddlewareChain::default_chain(&tools_cfg, &LoopDetectionConfig::default());
         Arc::new(SubagentRunner::new(
-            provider,
-            base,
-            ws,
-            "mock-1",
-            &cfg,
-            &tools_cfg,
-            chain,
+            provider, base, ws, "mock-1", &cfg, &tools_cfg, chain,
         ))
     }
 
@@ -234,7 +229,10 @@ mod tests {
         let out = r.run("write sub.txt", CancellationToken::new()).await;
         assert_eq!(out.status, RunStatus::Success, "{:?}", out.error);
         assert_eq!(out.text, "subtask complete");
-        assert_eq!(std::fs::read_to_string(dir.path().join("sub.txt")).unwrap(), "from subagent");
+        assert_eq!(
+            std::fs::read_to_string(dir.path().join("sub.txt")).unwrap(),
+            "from subagent"
+        );
         assert!(out.usage.total() == 0); // mock responses have no usage
     }
 
@@ -244,7 +242,11 @@ mod tests {
         let ws = Arc::new(Workspace::new(dir.path()).unwrap());
         let provider = Arc::new(MockProvider::new("mock-1"));
         // Parent request -> task tool call; subagent -> text; parent -> final text.
-        provider.push_tool_calls(vec![ToolCall::new("t1", "task", json!({"prompt":"do subtask"}))]);
+        provider.push_tool_calls(vec![ToolCall::new(
+            "t1",
+            "task",
+            json!({"prompt":"do subtask"}),
+        )]);
         provider.push_text("sub result");
         provider.push_text("parent done");
 
@@ -256,7 +258,10 @@ mod tests {
         // Direct tool execution
         let ctx = ToolContext::new(ws.clone(), "t", "r");
         let result = reg
-            .execute(&ToolCall::new("1", "task", json!({"prompt": "do subtask"})), &ctx)
+            .execute(
+                &ToolCall::new("1", "task", json!({"prompt": "do subtask"})),
+                &ctx,
+            )
             .await;
         assert!(!result.is_error, "{}", result.content);
         assert!(result.content.contains("sub result"));

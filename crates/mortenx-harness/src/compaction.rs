@@ -92,7 +92,8 @@ pub fn compact_messages(
     }
     let older = &rest[..split];
     let recent = &rest[split..];
-    let mut summary = String::from("## Conversation Summary\nEarlier messages were compacted to save context:\n");
+    let mut summary =
+        String::from("## Conversation Summary\nEarlier messages were compacted to save context:\n");
     for m in older {
         let brief = message_brief(m, 200);
         if brief.is_empty() {
@@ -123,7 +124,11 @@ mod tests {
 
     #[test]
     fn under_budget_is_unchanged() {
-        let msgs = vec![Message::system("sys"), Message::user("hi"), Message::assistant("hello")];
+        let msgs = vec![
+            Message::system("sys"),
+            Message::user("hi"),
+            Message::assistant("hello"),
+        ];
         let r = compact_messages(&msgs, 10_000, 2, 4000);
         assert!(!r.compacted);
         assert_eq!(r.messages.len(), 3);
@@ -133,8 +138,14 @@ mod tests {
     fn over_budget_summarizes_older_messages() {
         let mut msgs = vec![Message::system("sys")];
         for i in 0..10 {
-            msgs.push(Message::user(format!("user message number {i} with padding {}", "x".repeat(200))));
-            msgs.push(Message::assistant(format!("assistant reply {i} {}", "y".repeat(200))));
+            msgs.push(Message::user(format!(
+                "user message number {i} with padding {}",
+                "x".repeat(200)
+            )));
+            msgs.push(Message::assistant(format!(
+                "assistant reply {i} {}",
+                "y".repeat(200)
+            )));
         }
         let r = compact_messages(&msgs, 200, 2, 4000);
         assert!(r.compacted);
@@ -154,7 +165,11 @@ mod tests {
             Message::user("do it"),
             Message::assistant_tool_calls(
                 "".into(),
-                vec![mortenx_core::ToolCall::new("c1", "list_dir", serde_json::json!({}))],
+                vec![mortenx_core::ToolCall::new(
+                    "c1",
+                    "list_dir",
+                    serde_json::json!({}),
+                )],
             ),
             Message::tool_result("c1", "list_dir", "a.txt"),
             Message::assistant("done"),
@@ -162,11 +177,8 @@ mod tests {
         // keep_last=1 would start at Tool; algorithm should back up to include assistant call
         let r = compact_messages(&msgs, 1, 1, 4000);
         if r.compacted {
-            let first_non_system_and_summary = r
-                .messages
-                .iter()
-                .find(|m| m.role != Role::System)
-                .unwrap();
+            let first_non_system_and_summary =
+                r.messages.iter().find(|m| m.role != Role::System).unwrap();
             assert_ne!(first_non_system_and_summary.role, Role::Tool);
         }
     }

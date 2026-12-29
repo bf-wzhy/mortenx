@@ -20,7 +20,12 @@ pub struct GrepMatch {
 }
 
 /// Read a workspace file. `offset` is a 1-based starting line, `limit` max lines.
-pub fn read_file(ws: &Workspace, rel: &str, offset: Option<usize>, limit: Option<usize>) -> Result<String> {
+pub fn read_file(
+    ws: &Workspace,
+    rel: &str,
+    offset: Option<usize>,
+    limit: Option<usize>,
+) -> Result<String> {
     let path = ws.resolve_existing(rel)?;
     if path.is_dir() {
         return Err(MortenxError::Tool(format!("{rel} is a directory")));
@@ -107,7 +112,12 @@ pub fn list_dir(ws: &Workspace, rel: &str, recursive: bool) -> Result<Vec<DirEnt
     Ok(out)
 }
 
-fn collect_dir(ws: &Workspace, dir: &Path, recursive: bool, out: &mut Vec<DirEntryInfo>) -> Result<()> {
+fn collect_dir(
+    ws: &Workspace,
+    dir: &Path,
+    recursive: bool,
+    out: &mut Vec<DirEntryInfo>,
+) -> Result<()> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
@@ -197,7 +207,9 @@ pub fn grep_files(
     files.sort();
     let mut out = Vec::new();
     for file in files {
-        let Ok(content) = std::fs::read_to_string(&file) else { continue };
+        let Ok(content) = std::fs::read_to_string(&file) else {
+            continue;
+        };
         let rel = file
             .strip_prefix(ws.root())
             .unwrap_or(&file)
@@ -271,7 +283,10 @@ mod tests {
         write_file(&ws, "a.txt", "1", false).unwrap();
         write_file(&ws, "sub/b.txt", "22", false).unwrap();
         let flat = list_dir(&ws, ".", false).unwrap();
-        assert_eq!(flat.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(), vec!["a.txt", "sub"]);
+        assert_eq!(
+            flat.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
+            vec!["a.txt", "sub"]
+        );
         let rec = list_dir(&ws, ".", true).unwrap();
         let names: Vec<_> = rec.iter().map(|e| e.path.as_str()).collect();
         assert!(names.contains(&"sub/b.txt"));
@@ -281,7 +296,13 @@ mod tests {
     #[test]
     fn glob_and_grep() {
         let (_d, ws) = setup();
-        write_file(&ws, "src/main.rs", "fn main() { println!(\"Hello\"); }", false).unwrap();
+        write_file(
+            &ws,
+            "src/main.rs",
+            "fn main() { println!(\"Hello\"); }",
+            false,
+        )
+        .unwrap();
         write_file(&ws, "src/lib.rs", "pub fn hello() {}", false).unwrap();
         write_file(&ws, "README.md", "hello world", false).unwrap();
         let rs = glob_files(&ws, "**/*.rs", 100).unwrap();

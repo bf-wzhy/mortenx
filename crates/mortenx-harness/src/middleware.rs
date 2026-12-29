@@ -93,11 +93,19 @@ pub enum ToolDecision {
 pub trait Middleware: Send + Sync {
     fn name(&self) -> &str;
 
-    async fn before_model(&self, _ctx: &mut RunContext, _messages: &mut Vec<Message>) -> Result<()> {
+    async fn before_model(
+        &self,
+        _ctx: &mut RunContext,
+        _messages: &mut Vec<Message>,
+    ) -> Result<()> {
         Ok(())
     }
 
-    async fn after_model(&self, _ctx: &mut RunContext, _response: &mut ModelResponse) -> Result<()> {
+    async fn after_model(
+        &self,
+        _ctx: &mut RunContext,
+        _response: &mut ModelResponse,
+    ) -> Result<()> {
         Ok(())
     }
 
@@ -118,7 +126,10 @@ pub struct LoopDetectionMiddleware {
 
 impl LoopDetectionMiddleware {
     pub fn new(config: &LoopDetectionConfig) -> Self {
-        Self { max_repeats: config.max_repeated_calls.max(1), window: config.window.max(1) }
+        Self {
+            max_repeats: config.max_repeated_calls.max(1),
+            window: config.window.max(1),
+        }
     }
 
     pub fn signature(call: &ToolCall) -> String {
@@ -172,7 +183,6 @@ impl Middleware for LoopDetectionMiddleware {
         }
         Ok(ToolDecision::Allow)
     }
-
 }
 
 /// Record tool call signatures after execution (separate from before_tool deny).
@@ -300,7 +310,10 @@ pub struct ApprovalMiddleware {
 
 impl ApprovalMiddleware {
     pub fn new(tools: &mortenx_core::config::ToolsConfig) -> Self {
-        Self { mode: tools.approval_mode, rules: tools.approval_rules.clone() }
+        Self {
+            mode: tools.approval_mode,
+            rules: tools.approval_rules.clone(),
+        }
     }
 
     pub fn matches_rule(&self, call: &ToolCall) -> bool {
@@ -334,7 +347,8 @@ impl Middleware for ApprovalMiddleware {
 
     async fn before_tool(&self, ctx: &mut RunContext, call: &ToolCall) -> Result<ToolDecision> {
         use mortenx_core::config::ApprovalMode;
-        let dangerous = call.name == "bash" || matches!(call.name.as_str(), "delete_file" | "write_file");
+        let dangerous =
+            call.name == "bash" || matches!(call.name.as_str(), "delete_file" | "write_file");
         let needs_approval = match self.mode {
             ApprovalMode::Always => true,
             ApprovalMode::Never => dangerous || self.matches_rule(call),
@@ -385,7 +399,9 @@ pub struct SummarizationMiddleware {
 
 impl SummarizationMiddleware {
     pub fn new(config: &SummarizationConfig) -> Self {
-        Self { config: config.clone() }
+        Self {
+            config: config.clone(),
+        }
     }
 }
 
@@ -439,7 +455,10 @@ pub fn derive_title(query: &str, response: &str) -> String {
     };
     let cleaned = clean(&source);
     let title: String = cleaned.chars().take(40).collect();
-    let title = title.trim_end_matches(['.', '。', ',', '，', ':', '：']).trim().to_string();
+    let title = title
+        .trim_end_matches(['.', '。', ',', '，', ':', '：'])
+        .trim()
+        .to_string();
     if title.is_empty() {
         "New Conversation".into()
     } else if cleaned.chars().count() > 40 {
@@ -481,7 +500,10 @@ impl MiddlewareChain {
         Self::default()
     }
 
-    pub fn default_chain(tools_cfg: &mortenx_core::config::ToolsConfig, loop_cfg: &LoopDetectionConfig) -> Self {
+    pub fn default_chain(
+        tools_cfg: &mortenx_core::config::ToolsConfig,
+        loop_cfg: &LoopDetectionConfig,
+    ) -> Self {
         Self::default_chain_with_budget(tools_cfg, loop_cfg, TokenBudgetConfig::default())
     }
 
@@ -494,10 +516,14 @@ impl MiddlewareChain {
         chain.push(Arc::new(ApprovalMiddleware::new(tools_cfg)));
         chain.push(Arc::new(LoopDetectionMiddleware::new(loop_cfg)));
         chain.push(Arc::new(ToolCallRecorder));
-        chain.push(Arc::new(ToolOutputBudgetMiddleware { max_bytes: tools_cfg.max_result_bytes }));
+        chain.push(Arc::new(ToolOutputBudgetMiddleware {
+            max_bytes: tools_cfg.max_result_bytes,
+        }));
         chain.push(Arc::new(ToolErrorHandlingMiddleware));
         chain.push(Arc::new(TokenUsageMiddleware));
-        chain.push(Arc::new(TokenBudgetMiddleware { config: token_budget }));
+        chain.push(Arc::new(TokenBudgetMiddleware {
+            config: token_budget,
+        }));
         chain
     }
 
@@ -508,7 +534,9 @@ impl MiddlewareChain {
             config.token_budget.clone(),
         );
         if config.summarization.enabled {
-            chain.insert_front(Arc::new(SummarizationMiddleware::new(&config.summarization)));
+            chain.insert_front(Arc::new(SummarizationMiddleware::new(
+                &config.summarization,
+            )));
         }
         chain.push(Arc::new(TitleMiddleware));
         chain
@@ -526,14 +554,22 @@ impl MiddlewareChain {
         &self.items
     }
 
-    pub async fn before_model(&self, ctx: &mut RunContext, messages: &mut Vec<Message>) -> Result<()> {
+    pub async fn before_model(
+        &self,
+        ctx: &mut RunContext,
+        messages: &mut Vec<Message>,
+    ) -> Result<()> {
         for mw in &self.items {
             mw.before_model(ctx, messages).await?;
         }
         Ok(())
     }
 
-    pub async fn after_model(&self, ctx: &mut RunContext, response: &mut ModelResponse) -> Result<()> {
+    pub async fn after_model(
+        &self,
+        ctx: &mut RunContext,
+        response: &mut ModelResponse,
+    ) -> Result<()> {
         for mw in &self.items {
             mw.after_model(ctx, response).await?;
         }
@@ -577,18 +613,31 @@ mod tests {
 
     #[tokio::test]
     async fn loop_detection_denies_repeats() {
-        let cfg = LoopDetectionConfig { enabled: true, max_repeated_calls: 2, window: 10 };
+        let cfg = LoopDetectionConfig {
+            enabled: true,
+            max_repeated_calls: 2,
+            window: 10,
+        };
         let mw = LoopDetectionMiddleware::new(&cfg);
         let mut ctx = RunContext::new("t", "r");
         let call = ToolCall::new("1", "read_file", json!({"path":"a.txt"}));
         for _ in 0..2 {
-            assert_eq!(mw.before_tool(&mut ctx, &call).await.unwrap(), ToolDecision::Allow);
+            assert_eq!(
+                mw.before_tool(&mut ctx, &call).await.unwrap(),
+                ToolDecision::Allow
+            );
             ToolCallRecorder.before_tool(&mut ctx, &call).await.unwrap();
         }
-        assert!(matches!(mw.before_tool(&mut ctx, &call).await.unwrap(), ToolDecision::Deny(_)));
+        assert!(matches!(
+            mw.before_tool(&mut ctx, &call).await.unwrap(),
+            ToolDecision::Deny(_)
+        ));
         // Different args are fine.
         let other = ToolCall::new("2", "read_file", json!({"path":"b.txt"}));
-        assert_eq!(mw.before_tool(&mut ctx, &other).await.unwrap(), ToolDecision::Allow);
+        assert_eq!(
+            mw.before_tool(&mut ctx, &other).await.unwrap(),
+            ToolDecision::Allow
+        );
     }
 
     #[tokio::test]
@@ -612,7 +661,9 @@ mod tests {
             ..Default::default()
         };
         ctx.total_usage.total_tokens = 60;
-        let mw = TokenBudgetMiddleware { config: ctx.token_budget.clone() };
+        let mw = TokenBudgetMiddleware {
+            config: ctx.token_budget.clone(),
+        };
         let mut messages = vec![];
         mw.before_model(&mut ctx, &mut messages).await.unwrap();
         assert_eq!(messages.len(), 1);
@@ -645,19 +696,31 @@ mod tests {
         let mw = ApprovalMiddleware::new(&tools);
         let mut ctx = RunContext::new("t", "r");
         let safe = ToolCall::new("1", "bash", json!({"command":"echo hi"}));
-        assert_eq!(mw.before_tool(&mut ctx, &safe).await.unwrap(), ToolDecision::Allow);
+        assert_eq!(
+            mw.before_tool(&mut ctx, &safe).await.unwrap(),
+            ToolDecision::Allow
+        );
         let risky = ToolCall::new("2", "bash", json!({"command":"rm -rf /tmp/x"}));
         // No approver in auto mode -> allowed by default.
-        assert_eq!(mw.before_tool(&mut ctx, &risky).await.unwrap(), ToolDecision::Allow);
+        assert_eq!(
+            mw.before_tool(&mut ctx, &risky).await.unwrap(),
+            ToolDecision::Allow
+        );
         ctx.approver = Some(Arc::new(DenyAll));
-        assert!(matches!(mw.before_tool(&mut ctx, &risky).await.unwrap(), ToolDecision::Deny(_)));
+        assert!(matches!(
+            mw.before_tool(&mut ctx, &risky).await.unwrap(),
+            ToolDecision::Deny(_)
+        ));
 
         let never = ApprovalMiddleware {
             mode: ApprovalMode::Never,
             rules: vec![],
         };
         let mut ctx2 = RunContext::new("t", "r");
-        assert!(matches!(never.before_tool(&mut ctx2, &risky).await.unwrap(), ToolDecision::Deny(_)));
+        assert!(matches!(
+            never.before_tool(&mut ctx2, &risky).await.unwrap(),
+            ToolDecision::Deny(_)
+        ));
     }
 
     #[tokio::test]
@@ -674,7 +737,10 @@ mod tests {
         });
         let mut msgs = vec![Message::system("system")];
         for i in 0..6 {
-            msgs.push(Message::user(format!("old message {i} {}", "padding ".repeat(20))));
+            msgs.push(Message::user(format!(
+                "old message {i} {}",
+                "padding ".repeat(20)
+            )));
         }
         let before = msgs.len();
         mw.before_model(&mut ctx, &mut msgs).await.unwrap();
@@ -692,15 +758,22 @@ mod tests {
         ctx.turn = 1;
         ctx.last_user_query = Some("/research explain rust ownership please".into());
         let mut resp = ModelResponse::text("ok");
-        TitleMiddleware.after_model(&mut ctx, &mut resp).await.unwrap();
+        TitleMiddleware
+            .after_model(&mut ctx, &mut resp)
+            .await
+            .unwrap();
         assert_eq!(ctx.title.as_deref(), Some("explain rust ownership please"));
-        assert!(sink.events().iter().any(|e| matches!(e, crate::events::AgentEvent::Custom { name, .. } if name == "title")));
+        assert!(sink.events().iter().any(
+            |e| matches!(e, crate::events::AgentEvent::Custom { name, .. } if name == "title")
+        ));
         // second turn does not overwrite
         ctx.turn = 2;
         ctx.last_user_query = Some("other".into());
-        TitleMiddleware.after_model(&mut ctx, &mut resp).await.unwrap();
+        TitleMiddleware
+            .after_model(&mut ctx, &mut resp)
+            .await
+            .unwrap();
         assert_eq!(ctx.title.as_deref(), Some("explain rust ownership please"));
         assert_eq!(derive_title("", ""), "New Conversation");
     }
-
 }

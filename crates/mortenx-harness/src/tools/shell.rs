@@ -5,7 +5,9 @@ use mortenx_core::{MortenxError, Result, ToolCall, ToolDefinition};
 use serde_json::json;
 use tokio::process::Command;
 
-use super::{optional_string_arg, optional_usize_arg, string_arg, truncate_bytes, Tool, ToolContext};
+use super::{
+    optional_string_arg, optional_usize_arg, string_arg, truncate_bytes, Tool, ToolContext,
+};
 
 /// Controlled shell execution inside the workspace.
 pub struct ShellTool;
@@ -17,9 +19,9 @@ impl ShellTool {
         }
         let trimmed = command.trim();
         let first = trimmed.split_whitespace().next().unwrap_or("");
-        allowed.iter().any(|a| {
-            a == first || trimmed == a || trimmed.starts_with(&format!("{a} "))
-        })
+        allowed
+            .iter()
+            .any(|a| a == first || trimmed == a || trimmed.starts_with(&format!("{a} ")))
     }
 }
 
@@ -72,7 +74,8 @@ impl Tool for ShellTool {
         if !workdir.is_dir() {
             return Err(MortenxError::Tool("workdir is not a directory".into()));
         }
-        let requested = optional_usize_arg(&call.arguments, "timeout_secs").unwrap_or(ctx.shell_timeout_secs as usize) as u64;
+        let requested = optional_usize_arg(&call.arguments, "timeout_secs")
+            .unwrap_or(ctx.shell_timeout_secs as usize) as u64;
         let timeout_secs = requested.min(ctx.shell_timeout_secs.max(1));
         let timeout = Duration::from_secs(timeout_secs.max(1));
 
@@ -97,7 +100,10 @@ impl Tool for ShellTool {
 
         let max = ctx.max_result_bytes;
         let mut out = String::new();
-        out.push_str(&format!("exit_code: {}\n", output.status.code().unwrap_or(-1)));
+        out.push_str(&format!(
+            "exit_code: {}\n",
+            output.status.code().unwrap_or(-1)
+        ));
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         if !stdout.is_empty() {
@@ -139,7 +145,12 @@ mod tests {
     async fn disabled_shell_is_rejected() {
         let (_d, ctx) = setup(false, vec![]);
         let reg = ToolRegistry::with_builtins();
-        let r = reg.execute(&ToolCall::new("1", "bash", json!({"command":"echo hi"})), &ctx).await;
+        let r = reg
+            .execute(
+                &ToolCall::new("1", "bash", json!({"command":"echo hi"})),
+                &ctx,
+            )
+            .await;
         assert!(r.is_error);
         assert!(r.content.contains("disabled"));
     }
@@ -148,24 +159,41 @@ mod tests {
     async fn shell_runs_command_in_workspace() {
         let (_d, ctx) = setup(true, vec![]);
         let reg = ToolRegistry::with_builtins();
-        let r = reg.execute(&ToolCall::new("1", "bash", json!({"command":"pwd && echo hello"})), &ctx).await;
+        let r = reg
+            .execute(
+                &ToolCall::new("1", "bash", json!({"command":"pwd && echo hello"})),
+                &ctx,
+            )
+            .await;
         assert!(!r.is_error, "{}", r.content);
         assert!(r.content.contains("exit_code: 0"));
         assert!(r.content.contains("hello"));
-        assert!(r.content.contains(&ctx.workspace.root().display().to_string()));
+        assert!(r
+            .content
+            .contains(&ctx.workspace.root().display().to_string()));
     }
 
     #[tokio::test]
     async fn shell_allowlist_and_workdir_escape() {
         let (_d, ctx) = setup(true, vec!["echo".into()]);
         let reg = ToolRegistry::with_builtins();
-        let denied = reg.execute(&ToolCall::new("1", "bash", json!({"command":"ls"})), &ctx).await;
+        let denied = reg
+            .execute(&ToolCall::new("1", "bash", json!({"command":"ls"})), &ctx)
+            .await;
         assert!(denied.is_error);
         assert!(denied.content.contains("allowlist"));
-        let ok = reg.execute(&ToolCall::new("2", "bash", json!({"command":"echo ok"})), &ctx).await;
+        let ok = reg
+            .execute(
+                &ToolCall::new("2", "bash", json!({"command":"echo ok"})),
+                &ctx,
+            )
+            .await;
         assert!(!ok.is_error);
         let escape = reg
-            .execute(&ToolCall::new("3", "bash", json!({"command":"echo ok","workdir":".."})), &ctx)
+            .execute(
+                &ToolCall::new("3", "bash", json!({"command":"echo ok","workdir":".."})),
+                &ctx,
+            )
             .await;
         assert!(escape.is_error);
     }
@@ -176,7 +204,10 @@ mod tests {
         ctx.shell_timeout_secs = 1;
         let reg = ToolRegistry::with_builtins();
         let r = reg
-            .execute(&ToolCall::new("1", "bash", json!({"command":"sleep 5"})), &ctx)
+            .execute(
+                &ToolCall::new("1", "bash", json!({"command":"sleep 5"})),
+                &ctx,
+            )
             .await;
         assert!(r.is_error);
         assert!(r.content.contains("timed out"));

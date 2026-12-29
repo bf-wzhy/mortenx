@@ -4,8 +4,8 @@ use axum::body::Body;
 use axum::http::{HeaderMap, Method, Request, StatusCode};
 use axum::Router;
 use mortenx_core::config::{parse_config_str, ModelConfig};
-use mortenx_gateway::state::AppState;
 use mortenx_gateway::build_router;
+use mortenx_gateway::state::AppState;
 use mortenx_llm::{MockProvider, ModelProvider};
 use mortenx_runtime::{ProviderFactory, RunManager};
 use serde_json::{json, Value};
@@ -42,7 +42,10 @@ async fn send(app: &Router, req: Request<Body>) -> (StatusCode, HeaderMap, Vec<u
     let resp = app.clone().oneshot(req).await.unwrap();
     let status = resp.status();
     let headers = resp.headers().clone();
-    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap().to_vec();
+    let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+        .await
+        .unwrap()
+        .to_vec();
     (status, headers, bytes)
 }
 
@@ -56,7 +59,8 @@ fn req_json(method: Method, uri: &str, body: Value) -> Request<Body> {
 }
 
 fn parse(bytes: &[u8]) -> Value {
-    serde_json::from_slice(bytes).unwrap_or_else(|e| panic!("bad json: {e}: {}", String::from_utf8_lossy(bytes)))
+    serde_json::from_slice(bytes)
+        .unwrap_or_else(|e| panic!("bad json: {e}: {}", String::from_utf8_lossy(bytes)))
 }
 
 async fn create_thread(app: &Router) -> String {
@@ -79,12 +83,20 @@ async fn uploads_json_and_multipart_are_sandboxed() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
     let body = parse(&bytes);
     assert_eq!(body["files"][0]["name"], "evil.txt");
     assert_eq!(body["files"][0]["size"], 12);
     let uploads_dir = state.paths.thread_uploads(&tid).unwrap();
-    assert_eq!(std::fs::read_to_string(uploads_dir.join("evil.txt")).unwrap(), "hello upload");
+    assert_eq!(
+        std::fs::read_to_string(uploads_dir.join("evil.txt")).unwrap(),
+        "hello upload"
+    );
     assert!(!state.paths.project_root().join("evil.txt").exists());
 
     // JSON files array, duplicate name gets unique suffix
@@ -110,15 +122,26 @@ async fn uploads_json_and_multipart_are_sandboxed() {
         Request::builder()
             .method(Method::POST)
             .uri(format!("/api/threads/{tid}/uploads"))
-            .header("content-type", format!("multipart/form-data; boundary={boundary}"))
+            .header(
+                "content-type",
+                format!("multipart/form-data; boundary={boundary}"),
+            )
             .body(Body::from(multipart))
             .unwrap(),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
     let body = parse(&bytes);
     assert_eq!(body["files"][0]["name"], "mp.txt");
-    assert_eq!(std::fs::read_to_string(uploads_dir.join("mp.txt")).unwrap(), "multipart body");
+    assert_eq!(
+        std::fs::read_to_string(uploads_dir.join("mp.txt")).unwrap(),
+        "multipart body"
+    );
 
     // list
     let (status, _, bytes) = send(
@@ -135,7 +158,11 @@ async fn uploads_json_and_multipart_are_sandboxed() {
     // empty / invalid upload rejected
     let (status, _, _) = send(
         &app,
-        req_json(Method::POST, &format!("/api/threads/{tid}/uploads"), json!({})),
+        req_json(
+            Method::POST,
+            &format!("/api/threads/{tid}/uploads"),
+            json!({}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
@@ -191,13 +218,18 @@ async fn artifacts_list_read_download_after_tool_run() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    assert_eq!(headers.get("content-type").unwrap(), "text/plain; charset=utf-8");
+    assert_eq!(
+        headers.get("content-type").unwrap(),
+        "text/plain; charset=utf-8"
+    );
     assert_eq!(String::from_utf8(bytes).unwrap(), "artifact data");
 
     let (status, headers, bytes) = send(
         &app,
         Request::builder()
-            .uri(format!("/api/threads/{tid}/artifacts/reports/out.txt/download"))
+            .uri(format!(
+                "/api/threads/{tid}/artifacts/reports/out.txt/download"
+            ))
             .body(Body::empty())
             .unwrap(),
     )
@@ -220,7 +252,11 @@ async fn artifacts_list_read_download_after_tool_run() {
             .unwrap(),
     )
     .await;
-    assert!(status == StatusCode::BAD_REQUEST || status == StatusCode::NOT_FOUND || status == StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(
+        status == StatusCode::BAD_REQUEST
+            || status == StatusCode::NOT_FOUND
+            || status == StatusCode::UNPROCESSABLE_ENTITY
+    );
     let _ = state;
 }
 
@@ -229,7 +265,10 @@ async fn skills_crud_and_export() {
     let (_d, app, _state) = setup();
     let (status, _, bytes) = send(
         &app,
-        Request::builder().uri("/api/skills").body(Body::empty()).unwrap(),
+        Request::builder()
+            .uri("/api/skills")
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -244,7 +283,12 @@ async fn skills_crud_and_export() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
     let created = parse(&bytes);
     assert_eq!(created["name"], "research");
     assert_eq!(created["body"], "Step 1\nStep 2");
@@ -252,14 +296,21 @@ async fn skills_crud_and_export() {
     // duplicate -> 409
     let (status, _, _) = send(
         &app,
-        req_json(Method::POST, "/api/skills", json!({"name": "research", "body": "x"})),
+        req_json(
+            Method::POST,
+            "/api/skills",
+            json!({"name": "research", "body": "x"}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::CONFLICT);
 
     let (status, _, bytes) = send(
         &app,
-        Request::builder().uri("/api/skills/research").body(Body::empty()).unwrap(),
+        Request::builder()
+            .uri("/api/skills/research")
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -281,7 +332,10 @@ async fn skills_crud_and_export() {
 
     let (status, _, bytes) = send(
         &app,
-        Request::builder().uri("/api/skills/research/export").body(Body::empty()).unwrap(),
+        Request::builder()
+            .uri("/api/skills/research/export")
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -304,7 +358,10 @@ async fn skills_crud_and_export() {
 
     let (_status, _, bytes) = send(
         &app,
-        Request::builder().uri("/api/skills").body(Body::empty()).unwrap(),
+        Request::builder()
+            .uri("/api/skills")
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     assert_eq!(parse(&bytes)["skills"].as_array().unwrap().len(), 2);
@@ -321,7 +378,10 @@ async fn skills_crud_and_export() {
     assert_eq!(status, StatusCode::OK);
     let (status, _, _) = send(
         &app,
-        Request::builder().uri("/api/skills/research").body(Body::empty()).unwrap(),
+        Request::builder()
+            .uri("/api/skills/research")
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -332,7 +392,10 @@ async fn memory_crud_search_and_disable() {
     let (_d, app, state) = setup();
     let (status, _, bytes) = send(
         &app,
-        Request::builder().uri("/api/memory").body(Body::empty()).unwrap(),
+        Request::builder()
+            .uri("/api/memory")
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -340,7 +403,11 @@ async fn memory_crud_search_and_disable() {
 
     let (status, _, bytes) = send(
         &app,
-        req_json(Method::POST, "/api/memory", json!({"content": "User loves Rust", "category": "preference"})),
+        req_json(
+            Method::POST,
+            "/api/memory",
+            json!({"content": "User loves Rust", "category": "preference"}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -350,14 +417,21 @@ async fn memory_crud_search_and_disable() {
     // duplicate dedupe
     let (_, _, bytes) = send(
         &app,
-        req_json(Method::POST, "/api/memory", json!({"content": "User loves Rust"})),
+        req_json(
+            Method::POST,
+            "/api/memory",
+            json!({"content": "User loves Rust"}),
+        ),
     )
     .await;
     assert_eq!(parse(&bytes)["id"], id.as_str());
 
     let (status, _, bytes) = send(
         &app,
-        Request::builder().uri("/api/memory/search?q=rust").body(Body::empty()).unwrap(),
+        Request::builder()
+            .uri("/api/memory/search?q=rust")
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -365,7 +439,9 @@ async fn memory_crud_search_and_disable() {
 
     // persisted to disk
     let mem_path = state.paths.project_root().join(".mortenx/memory.json");
-    assert!(std::fs::read_to_string(mem_path).unwrap().contains("User loves Rust"));
+    assert!(std::fs::read_to_string(mem_path)
+        .unwrap()
+        .contains("User loves Rust"));
 
     let (status, _, _) = send(
         &app,
@@ -379,7 +455,10 @@ async fn memory_crud_search_and_disable() {
     assert_eq!(status, StatusCode::OK);
     let (_, _, bytes) = send(
         &app,
-        Request::builder().uri("/api/memory").body(Body::empty()).unwrap(),
+        Request::builder()
+            .uri("/api/memory")
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     assert_eq!(parse(&bytes)["memories"].as_array().unwrap().len(), 0);
@@ -393,7 +472,10 @@ async fn memory_crud_search_and_disable() {
     let app2 = build_router(state2);
     let (status, _, _) = send(
         &app2,
-        Request::builder().uri("/api/memory").body(Body::empty()).unwrap(),
+        Request::builder()
+            .uri("/api/memory")
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
@@ -418,7 +500,11 @@ async fn projects_documents_archive_and_trash_flow() {
 
     let (status, _, bytes) = send(
         &app,
-        req_json(Method::PATCH, &format!("/api/projects/{pid}"), json!({"description": "new desc"})),
+        req_json(
+            Method::PATCH,
+            &format!("/api/projects/{pid}"),
+            json!({"description": "new desc"}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -427,12 +513,23 @@ async fn projects_documents_archive_and_trash_flow() {
     // archive hides from default list
     let (status, _, bytes) = send(
         &app,
-        req_json(Method::POST, &format!("/api/projects/{pid}/archive"), json!({})),
+        req_json(
+            Method::POST,
+            &format!("/api/projects/{pid}/archive"),
+            json!({}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(parse(&bytes)["status"], "archived");
-    let (_, _, bytes) = send(&app, Request::builder().uri("/api/projects").body(Body::empty()).unwrap()).await;
+    let (_, _, bytes) = send(
+        &app,
+        Request::builder()
+            .uri("/api/projects")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(parse(&bytes)["projects"].as_array().unwrap().len(), 0);
     let (_, _, bytes) = send(
         &app,
@@ -445,7 +542,11 @@ async fn projects_documents_archive_and_trash_flow() {
     assert_eq!(parse(&bytes)["projects"].as_array().unwrap().len(), 1);
     let (_, _, bytes) = send(
         &app,
-        req_json(Method::POST, &format!("/api/projects/{pid}/restore"), json!({})),
+        req_json(
+            Method::POST,
+            &format!("/api/projects/{pid}/restore"),
+            json!({}),
+        ),
     )
     .await;
     assert_eq!(parse(&bytes)["status"], "active");
@@ -494,16 +595,34 @@ async fn projects_documents_archive_and_trash_flow() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (_, _, bytes) = send(&app, Request::builder().uri("/api/trash").body(Body::empty()).unwrap()).await;
+    let (_, _, bytes) = send(
+        &app,
+        Request::builder()
+            .uri("/api/trash")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     let trash = parse(&bytes);
     assert_eq!(trash["documents"].as_array().unwrap().len(), 1);
     let (status, _, _) = send(
         &app,
-        req_json(Method::POST, &format!("/api/trash/documents/{did}/restore"), json!({})),
+        req_json(
+            Method::POST,
+            &format!("/api/trash/documents/{did}/restore"),
+            json!({}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (_, _, bytes) = send(&app, Request::builder().uri("/api/trash").body(Body::empty()).unwrap()).await;
+    let (_, _, bytes) = send(
+        &app,
+        Request::builder()
+            .uri("/api/trash")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(parse(&bytes)["documents"].as_array().unwrap().len(), 0);
 
     // delete project to trash then purge all
@@ -517,18 +636,25 @@ async fn projects_documents_archive_and_trash_flow() {
     )
     .await;
     assert_eq!(status, StatusCode::OK);
-    let (_, _, bytes) = send(&app, Request::builder().uri("/api/trash").body(Body::empty()).unwrap()).await;
-    assert_eq!(parse(&bytes)["projects"].as_array().unwrap().len(), 1);
-    let (status, _, bytes) = send(
+    let (_, _, bytes) = send(
         &app,
-        req_json(Method::POST, "/api/trash/purge", json!({})),
+        Request::builder()
+            .uri("/api/trash")
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
+    assert_eq!(parse(&bytes)["projects"].as_array().unwrap().len(), 1);
+    let (status, _, bytes) =
+        send(&app, req_json(Method::POST, "/api/trash/purge", json!({}))).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(parse(&bytes)["purged_projects"], 1);
     let (status, _, _) = send(
         &app,
-        Request::builder().uri(format!("/api/projects/{pid}")).body(Body::empty()).unwrap(),
+        Request::builder()
+            .uri(format!("/api/projects/{pid}"))
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
@@ -548,15 +674,31 @@ async fn scheduled_tasks_crud_and_trigger() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::OK, "{}", String::from_utf8_lossy(&bytes));
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
     let task = parse(&bytes);
     let id = task["id"].as_str().unwrap().to_string();
-    let (_, _, bytes) = send(&app, Request::builder().uri("/api/scheduled-tasks").body(Body::empty()).unwrap()).await;
+    let (_, _, bytes) = send(
+        &app,
+        Request::builder()
+            .uri("/api/scheduled-tasks")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
     assert_eq!(parse(&bytes)["tasks"].as_array().unwrap().len(), 1);
 
     let (status, _, bytes) = send(
         &app,
-        req_json(Method::PATCH, &format!("/api/scheduled-tasks/{id}"), json!({"name": "weekly", "enabled": false})),
+        req_json(
+            Method::PATCH,
+            &format!("/api/scheduled-tasks/{id}"),
+            json!({"name": "weekly", "enabled": false}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -567,13 +709,21 @@ async fn scheduled_tasks_crud_and_trigger() {
     // trigger runs immediately
     let (status, _, bytes) = send(
         &app,
-        req_json(Method::POST, &format!("/api/scheduled-tasks/{id}/trigger"), json!({})),
+        req_json(
+            Method::POST,
+            &format!("/api/scheduled-tasks/{id}/trigger"),
+            json!({}),
+        ),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
     let trig = parse(&bytes);
     let run_id = trig["run_id"].as_str().unwrap().to_string();
-    let done = state.manager.wait_run(&run_id, Some(std::time::Duration::from_secs(5))).await.unwrap();
+    let done = state
+        .manager
+        .wait_run(&run_id, Some(std::time::Duration::from_secs(5)))
+        .await
+        .unwrap();
     assert_eq!(done.status, mortenx_core::RunStatus::Success);
 
     let (status, _, _) = send(
@@ -588,7 +738,10 @@ async fn scheduled_tasks_crud_and_trigger() {
     assert_eq!(status, StatusCode::OK);
     let (status, _, _) = send(
         &app,
-        Request::builder().uri(format!("/api/scheduled-tasks/{id}")).body(Body::empty()).unwrap(),
+        Request::builder()
+            .uri(format!("/api/scheduled-tasks/{id}"))
+            .body(Body::empty())
+            .unwrap(),
     )
     .await;
     assert_eq!(status, StatusCode::NOT_FOUND);
