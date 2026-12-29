@@ -2333,13 +2333,24 @@ fn format_size(size: u64) -> String {
 /// Entry point for the desktop application.
 pub fn run() {
     let args = Args::parse();
-    let _ = tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+    // Default to concise logs: gpui/gpui-platform probe fonts with a
+    // deliberately-missing family and report notification availability at
+    // info level on every launch, which is noisy and not an application error.
+    // Users can still override with RUST_LOG.
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
+        tracing_subscriber::EnvFilter::new(
+            "warn,gpui=error,gpui_platform_macos=error,mortenx_desktop=info",
         )
+    });
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(filter)
+        .with_target(false)
         .try_init();
     let (config, root, _config_path) = resolve_desktop_config(args.root, args.config);
+    println!(
+        "mortenx desktop starting — root: {} (close the window to quit)",
+        root.display()
+    );
     let config_for_app = config.clone();
     let config_for_worker = config.clone();
     let root_for_app = root.clone();
