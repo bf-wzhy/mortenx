@@ -182,7 +182,7 @@ impl MortenxApp {
             commands,
             models,
             selected_model_idx,
-            dark: true,
+            dark: false,
             sidebar_view: SidebarView::Chats,
             threads: Vec::new(),
             thread_search,
@@ -570,7 +570,7 @@ impl MortenxApp {
     fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dark = !self.dark;
         let mode = if self.dark { ThemeMode::Dark } else { ThemeMode::Light };
-        Theme::change(mode, Some(window), cx);
+        apply_theme(mode, Some(window), cx);
         cx.notify();
     }
 
@@ -2305,6 +2305,188 @@ impl Render for MortenxApp {
     }
 }
 
+/// Apply the app theme mode plus the mortenx silver-gray palette overrides.
+///
+/// gpui-component's built-in dark theme is near-black; mortenx uses a lighter
+/// silver-gray dark palette and a bright silver-white light palette. The
+/// overrides are re-applied after every `Theme::change` because loading a
+/// registered theme resets colors to the built-in defaults.
+pub fn apply_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
+    Theme::change(mode, window, cx);
+    let dark = matches!(mode, ThemeMode::Dark);
+    Theme::update(cx, |theme| {
+        let c = &mut theme.colors;
+        if dark {
+            // Lighter silver-gray dark mode (not black).
+            let background = rgb(0x343A44).into();
+            let sidebar = rgb(0x3F4652).into();
+            let surface = rgb(0x414854).into();
+            let surface_hover = rgb(0x4C5563).into();
+            let border = rgb(0x5B6575).into();
+            let fg = rgb(0xF2F5F9).into();
+            let fg_muted = rgb(0xC6CED9).into();
+            c.background = background;
+            c.foreground = fg;
+            c.border = border;
+            c.sidebar = sidebar;
+            c.sidebar_border = border;
+            c.sidebar_foreground = rgb(0xE8EDF4).into();
+            c.sidebar_accent = surface_hover;
+            c.sidebar_accent_foreground = rgb(0xFFFFFF).into();
+            c.sidebar_primary = rgb(0x8FB6FF).into();
+            c.sidebar_primary_foreground = rgb(0x162033).into();
+            c.primary = rgb(0x7FA9F7).into();
+            c.primary_hover = rgb(0x95B9FF).into();
+            c.primary_active = rgb(0x6B96E8).into();
+            c.primary_foreground = rgb(0x111A28).into();
+            c.secondary = surface_hover;
+            c.secondary_hover = rgb(0x596273).into();
+            c.secondary_active = rgb(0x636E81).into();
+            c.secondary_foreground = fg;
+            c.muted = rgb(0x48505D).into();
+            c.muted_foreground = fg_muted;
+            c.accent = rgb(0x50617E).into();
+            c.accent_foreground = rgb(0xEEF4FF).into();
+            c.list = surface;
+            c.list_hover = surface_hover;
+            c.list_active = rgb(0x50617E).into();
+            c.list_active_border = rgb(0x90B4EA).into();
+            c.list_even = rgb(0x464E5B).into();
+            c.list_head = rgb(0x4A5361).into();
+            c.input = rgb(0x6A7586).into();
+            c.popover = surface;
+            c.popover_foreground = fg;
+            c.group_box = rgb(0x48505D).into();
+            c.group_box_foreground = fg;
+            c.ring = rgb(0x95B9FF).into();
+            c.selection = rgb(0x566E94).into();
+            c.caret = fg;
+            c.success = rgb(0x6ECFA2).into();
+            c.warning = rgb(0xE5BA63).into();
+            c.danger = rgb(0xF29393).into();
+            c.info = rgb(0x95B9FF).into();
+            c.link = rgb(0xA5C8FF).into();
+            c.link_hover = rgb(0xBED8FF).into();
+            c.link_active = rgb(0x8DB4F2).into();
+            c.button = surface_hover;
+            c.button_hover = rgb(0x5A6374).into();
+            c.button_active = rgb(0x646F82).into();
+            c.button_foreground = fg;
+            c.button_primary = c.primary;
+            c.button_primary_hover = c.primary_hover;
+            c.button_primary_active = c.primary_active;
+            c.button_primary_foreground = c.primary_foreground;
+            c.button_secondary = c.secondary;
+            c.button_secondary_hover = c.secondary_hover;
+            c.button_secondary_active = c.secondary_active;
+            c.button_secondary_foreground = c.secondary_foreground;
+            c.tab_bar = rgb(0x3D444F).into();
+            c.tab_active = surface_hover;
+            c.tab_active_foreground = rgb(0xFFFFFF).into();
+            c.tab_foreground = fg_muted;
+            c.title_bar = sidebar;
+            c.title_bar_border = border;
+            c.status_bar = sidebar;
+            c.status_bar_border = border;
+            c.table = surface;
+            c.table_even = rgb(0x464E5B).into();
+            c.table_hover = surface_hover;
+            c.table_active = rgb(0x50617E).into();
+            c.table_head = rgb(0x4A5361).into();
+            c.table_head_foreground = rgb(0xDCE3EC).into();
+            c.scrollbar = rgb(0x4C5563).into();
+            c.scrollbar_thumb = rgb(0x7F8A9B).into();
+            c.scrollbar_thumb_hover = rgb(0x9DA8B8).into();
+            c.switch = rgb(0x748093).into();
+            c.switch_thumb = rgb(0xF6F8FB).into();
+        } else {
+            // Bright silver-white light mode (default).
+            let background = rgb(0xF6F7F9).into();
+            let sidebar = rgb(0xECEFF3).into();
+            let surface = rgb(0xFFFFFF).into();
+            let surface_soft = rgb(0xF0F3F7).into();
+            let surface_hover = rgb(0xE7ECF3).into();
+            let border = rgb(0xD3DAE3).into();
+            let fg = rgb(0x1F2933).into();
+            let fg_muted = rgb(0x5E6A79).into();
+            c.background = background;
+            c.foreground = fg;
+            c.border = border;
+            c.sidebar = sidebar;
+            c.sidebar_border = border;
+            c.sidebar_foreground = rgb(0x2A3441).into();
+            c.sidebar_accent = rgb(0xDCE4EE).into();
+            c.sidebar_accent_foreground = rgb(0x111A24).into();
+            c.sidebar_primary = rgb(0x3D6FD6).into();
+            c.sidebar_primary_foreground = rgb(0xFFFFFF).into();
+            c.primary = rgb(0x3D6FD6).into();
+            c.primary_hover = rgb(0x4F80E6).into();
+            c.primary_active = rgb(0x315CB8).into();
+            c.primary_foreground = rgb(0xFFFFFF).into();
+            c.secondary = rgb(0xE3E8EF).into();
+            c.secondary_hover = rgb(0xD8DFE8).into();
+            c.secondary_active = rgb(0xCCD5E0).into();
+            c.secondary_foreground = rgb(0x24303D).into();
+            c.muted = rgb(0xE6EAF0).into();
+            c.muted_foreground = fg_muted;
+            c.accent = rgb(0xDDE7F6).into();
+            c.accent_foreground = rgb(0x1D3A66).into();
+            c.list = surface;
+            c.list_hover = surface_hover;
+            c.list_active = rgb(0xDCE8F7).into();
+            c.list_active_border = rgb(0x93B1DB).into();
+            c.list_even = rgb(0xF8FAFC).into();
+            c.list_head = surface_soft;
+            c.input = rgb(0xCCD4DE).into();
+            c.popover = surface;
+            c.popover_foreground = fg;
+            c.group_box = surface_soft;
+            c.group_box_foreground = fg;
+            c.ring = rgb(0x4F80E6).into();
+            c.selection = rgb(0xD1E1F7).into();
+            c.caret = fg;
+            c.success = rgb(0x2E9E6B).into();
+            c.warning = rgb(0xC58B1B).into();
+            c.danger = rgb(0xC94A4A).into();
+            c.info = rgb(0x3D6FD6).into();
+            c.link = rgb(0x2F62C4).into();
+            c.link_hover = rgb(0x4F80E6).into();
+            c.link_active = rgb(0x244FA6).into();
+            c.button = rgb(0xE6EBF1).into();
+            c.button_hover = rgb(0xDCE3EB).into();
+            c.button_active = rgb(0xCFD8E3).into();
+            c.button_foreground = fg;
+            c.button_primary = c.primary;
+            c.button_primary_hover = c.primary_hover;
+            c.button_primary_active = c.primary_active;
+            c.button_primary_foreground = c.primary_foreground;
+            c.button_secondary = c.secondary;
+            c.button_secondary_hover = c.secondary_hover;
+            c.button_secondary_active = c.secondary_active;
+            c.button_secondary_foreground = c.secondary_foreground;
+            c.tab_bar = rgb(0xE8ECF1).into();
+            c.tab_active = surface;
+            c.tab_active_foreground = fg;
+            c.tab_foreground = fg_muted;
+            c.title_bar = sidebar;
+            c.title_bar_border = border;
+            c.status_bar = sidebar;
+            c.status_bar_border = border;
+            c.table = surface;
+            c.table_even = rgb(0xF7F9FB).into();
+            c.table_hover = rgb(0xEDF1F6).into();
+            c.table_active = rgb(0xDCE8F7).into();
+            c.table_head = surface_soft;
+            c.table_head_foreground = rgb(0x2A3441).into();
+            c.scrollbar = rgb(0xD5DBE3).into();
+            c.scrollbar_thumb = rgb(0xB4BECA).into();
+            c.scrollbar_thumb_hover = rgb(0x96A3B2).into();
+            c.switch = rgb(0xC3CCD8).into();
+            c.switch_thumb = rgb(0xFFFFFF).into();
+        }
+    });
+}
+
 fn truncate_chars(s: &str, max: usize) -> String {
     let count = s.chars().count();
     if count <= max {
@@ -2358,7 +2540,7 @@ pub fn run() {
         .with_assets(gpui_kit::assets::Assets)
         .run(move |cx| {
             gpui_kit::init(cx);
-            Theme::change(ThemeMode::Dark, None, cx);
+            apply_theme(ThemeMode::Light, None, cx);
             let bridge = Bridge::spawn(config_for_worker.clone(), root_for_app.clone());
             let options = WindowOptions {
                 titlebar: Some(TitlebarOptions {
@@ -2385,8 +2567,9 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::MortenxApp;
+    use super::{apply_theme, MortenxApp};
     use crate::bridge::{Bridge, WorkerCommand, WorkerEvent};
+    use gpui_kit::component::ThemeMode;
     use crate::types::default_desktop_config;
     use gpui_kit::base::Root;
     use gpui_kit::test::TestWindowExt;
@@ -2571,6 +2754,34 @@ mod tests {
             assert!(window.try_find("tab-files").is_some());
             assert!(window.try_find("toggle-right-panel").is_some());
         }).unwrap();
+    }
+
+
+    #[gpui_kit::test]
+    fn theme_palettes_are_silver_gray_and_light_is_bright(cx: &mut TestAppContext) {
+        use gpui_kit::component::Theme as KitTheme;
+        cx.update(gpui_kit::init);
+        cx.update(|cx| {
+            apply_theme(ThemeMode::Light, None, cx);
+            let light = KitTheme::global(cx);
+            assert!(!light.is_dark());
+            assert_eq!(light.colors.background, gpui_kit::rgb(0xF6F7F9).into());
+            assert_eq!(light.colors.sidebar, gpui_kit::rgb(0xECEFF3).into());
+
+            apply_theme(ThemeMode::Dark, None, cx);
+            let dark = KitTheme::global(cx);
+            assert!(dark.is_dark());
+            // Lighter silver-gray dark background (not near-black).
+            assert_eq!(dark.colors.background, gpui_kit::rgb(0x343A44).into());
+            assert_eq!(dark.colors.sidebar, gpui_kit::rgb(0x3F4652).into());
+
+            // Switching modes again re-applies our custom palettes instead of
+            // falling back to gpui-component's built-in near-black dark theme.
+            apply_theme(ThemeMode::Light, None, cx);
+            assert_eq!(KitTheme::global(cx).colors.background, gpui_kit::rgb(0xF6F7F9).into());
+            apply_theme(ThemeMode::Dark, None, cx);
+            assert_eq!(KitTheme::global(cx).colors.background, gpui_kit::rgb(0x343A44).into());
+        });
     }
 
 }
