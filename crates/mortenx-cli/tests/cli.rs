@@ -356,3 +356,25 @@ fn search_command_finds_title_and_message_content() {
     assert!(none.status.success());
     assert!(stdout(&none).contains("no matches"));
 }
+
+#[test]
+fn stats_command_reports_workspace_summary() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(run_cli(dir.path(), &["init"]).status.success());
+    let run = run_cli(dir.path(), &["run", "stats please"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+
+    let out = run_cli(dir.path(), &["stats", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let stats: Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(stats["threads"], 1);
+    assert_eq!(stats["runs"]["total"], 1);
+    assert_eq!(stats["runs"]["by_status"]["success"], 1);
+    assert_eq!(stats["models"][0]["model_name"], "mock");
+
+    let text = run_cli(dir.path(), &["stats"]);
+    assert!(text.status.success());
+    let rendered = stdout(&text);
+    assert!(rendered.contains("threads:  1"), "{rendered}");
+    assert!(rendered.contains("model mock"), "{rendered}");
+}

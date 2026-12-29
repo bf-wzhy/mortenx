@@ -1220,6 +1220,120 @@ impl SqliteStore {
         Ok(out)
     }
 
+    /// Aggregate workspace statistics for dashboards and CLI reporting.
+    pub fn stats(&self) -> Result<Value> {
+        let conn = self.conn.lock();
+        let scalar = |sql: &str| -> Result<i64> {
+            conn.query_row(sql, [], |row| row.get(0))
+                .map_err(|e| MortenxError::Storage(e.to_string()))
+        };
+        let threads = scalar("SELECT COUNT(*) FROM threads WHERE deleted_at IS NULL")?;
+        let events = scalar("SELECT COUNT(*) FROM run_events")?;
+        let checkpoints = scalar("SELECT COUNT(*) FROM checkpoints")?;
+        let active_projects = scalar(
+            "SELECT COUNT(*) FROM projects WHERE trashed_at IS NULL AND status != 'archived'",
+        )?;
+        let archived_projects = scalar(
+            "SELECT COUNT(*) FROM projects WHERE trashed_at IS NULL AND status = 'archived'",
+        )?;
+        let trashed_projects =
+            scalar("SELECT COUNT(*) FROM projects WHERE trashed_at IS NOT NULL")?;
+        let scheduled_total = scalar("SELECT COUNT(*) FROM scheduled_tasks")?;
+        let scheduled_enabled = scalar("SELECT COUNT(*) FROM scheduled_tasks WHERE enabled = 1")?;
+
+        let mut stmt = conn
+            .prepare("SELECT status, model_name, output_json FROM runs")
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                ))
+            })
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        let mut by_status: std::collections::BTreeMap<String, i64> =
+            std::collections::BTreeMap::new();
+        let mut runs_total = 0i64;
+        let mut input_tokens = 0u64;
+        let mut output_tokens = 0u64;
+        let mut total_tokens = 0u64;
+        let mut models: std::collections::BTreeMap<String, (i64, u64, u64, u64)> =
+            std::collections::BTreeMap::new();
+        for row in rows {
+            let (status, model_name, output_json) =
+                row.map_err(|e| MortenxError::Storage(e.to_string()))?;
+            runs_total += 1;
+            *by_status.entry(status).or_insert(0) += 1;
+            let usage = output_json
+                .as_deref()
+                .and_then(|raw| serde_json::from_str::<Value>(raw).ok())
+                .and_then(|v| v.get("usage").cloned())
+                .unwrap_or(Value::Null);
+            let input = usage
+                .get("input_tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let output = usage
+                .get("output_tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0);
+            let total = usage
+                .get("total_tokens")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(input + output);
+            input_tokens += input;
+            output_tokens += output;
+            total_tokens += total;
+            let entry = models
+                .entry(model_name.unwrap_or_else(|| "(unknown)".into()))
+                .or_insert((0, 0, 0, 0));
+            entry.0 += 1;
+            entry.1 += input;
+            entry.2 += output;
+            entry.3 += total;
+        }
+        let model_list: Vec<Value> = models
+            .into_iter()
+            .map(|(name, (runs, input, output, total))| {
+                serde_json::json!({
+                    "model_name": name,
+                    "runs": runs,
+                    "input_tokens": input,
+                    "output_tokens": output,
+                    "total_tokens": total,
+                })
+            })
+            .collect();
+        Ok(serde_json::json!({
+            "threads": threads,
+            "runs": {
+                "total": runs_total,
+                "by_status": by_status,
+                "active": by_status.get("pending").copied().unwrap_or(0)
+                    + by_status.get("running").copied().unwrap_or(0),
+            },
+            "tokens": {
+                "input": input_tokens,
+                "output": output_tokens,
+                "total": total_tokens,
+            },
+            "models": model_list,
+            "events": events,
+            "checkpoints": checkpoints,
+            "projects": {
+                "active": active_projects,
+                "archived": archived_projects,
+                "trashed": trashed_projects,
+            },
+            "scheduled_tasks": {
+                "total": scheduled_total,
+                "enabled": scheduled_enabled,
+            },
+        }))
+    }
+
     // ------------------------- Scheduled tasks -------------------------
 
     pub fn create_scheduled_task(&self, input: NewScheduledTask) -> Result<ScheduledTask> {
@@ -1684,5 +1798,47 @@ mod tests {
         assert!(store
             .create_scheduled_task(NewScheduledTask::default())
             .is_err());
+    }
+
+    #[test]
+    fn stats_aggregates_runs_and_usage() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let t = store.create_thread(NewThread::default()).unwrap();
+        let run = store
+            .create_run(
+                &t.id,
+                &serde_json::json!({"input":"x"}),
+                Some("mock"),
+                &serde_json::json!({}),
+                None,
+            )
+            .unwrap();
+        store.mark_run_running(&run.id).unwrap();
+        store
+            .finish_run(
+                &run.id,
+                RunStatus::Success,
+                Some(&serde_json::json!({
+                    "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15}
+                })),
+                None,
+                None,
+            )
+            .unwrap();
+        store
+            .create_scheduled_task(NewScheduledTask {
+                name: "t".into(),
+                schedule: "every 60s".into(),
+                enabled: true,
+                ..Default::default()
+            })
+            .unwrap();
+        let stats = store.stats().unwrap();
+        assert_eq!(stats["threads"], 1);
+        assert_eq!(stats["runs"]["total"], 1);
+        assert_eq!(stats["runs"]["by_status"]["success"], 1);
+        assert_eq!(stats["tokens"]["total"], 15);
+        assert_eq!(stats["models"][0]["model_name"], "mock");
+        assert_eq!(stats["scheduled_tasks"]["total"], 1);
     }
 }

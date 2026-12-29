@@ -172,6 +172,11 @@ enum Commands {
         #[arg(long)]
         model: Option<String>,
     },
+    /// Show workspace usage statistics
+    Stats {
+        #[arg(long)]
+        json: bool,
+    },
     /// Search thread titles and message content
     Search {
         query: String,
@@ -332,6 +337,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             timeout,
         } => cmd_run(&env, &message, thread, model, json, timeout).await,
         Commands::Chat { thread, model } => cmd_chat(&env, thread, model).await,
+        Commands::Stats { json } => cmd_stats(&env, json).await,
         Commands::Search { query, limit, json } => cmd_search(&env, &query, limit, json).await,
         Commands::Threads { command } => cmd_threads(&env, command).await,
         Commands::Skills { command } => cmd_skills(&env, command).await,
@@ -701,6 +707,55 @@ async fn cmd_chat(env: &Env, thread: Option<String>, model: Option<String>) -> R
                 done.error.unwrap_or_else(|| "unknown error".into())
             );
         }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn cmd_stats(env: &Env, json_out: bool) -> Result<ExitCode> {
+    let config = env.load_config()?;
+    let manager = Arc::new(RunManager::new(config, &env.root)?);
+    let stats = manager.store().stats()?;
+    if json_out {
+        println!("{}", serde_json::to_string_pretty(&stats)?);
+    } else {
+        println!("threads:  {}", stats["threads"]);
+        println!(
+            "runs:     {} (active: {})",
+            stats["runs"]["total"], stats["runs"]["active"]
+        );
+        if let Some(by_status) = stats["runs"]["by_status"].as_object() {
+            for (status, count) in by_status {
+                println!("  {:<10} {}", status, count);
+            }
+        }
+        println!(
+            "tokens:   total={} input={} output={}",
+            stats["tokens"]["total"], stats["tokens"]["input"], stats["tokens"]["output"]
+        );
+        if let Some(models) = stats["models"].as_array() {
+            for m in models {
+                println!(
+                    "  model {}: {} run(s), {} token(s)",
+                    m["model_name"].as_str().unwrap_or("?"),
+                    m["runs"],
+                    m["total_tokens"]
+                );
+            }
+        }
+        println!(
+            "events:   {}  checkpoints: {}",
+            stats["events"], stats["checkpoints"]
+        );
+        println!(
+            "projects: active={} archived={} trashed={}",
+            stats["projects"]["active"],
+            stats["projects"]["archived"],
+            stats["projects"]["trashed"]
+        );
+        println!(
+            "tasks:    total={} enabled={}",
+            stats["scheduled_tasks"]["total"], stats["scheduled_tasks"]["enabled"]
+        );
     }
     Ok(ExitCode::SUCCESS)
 }

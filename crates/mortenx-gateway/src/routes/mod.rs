@@ -21,6 +21,7 @@ pub fn api_router() -> Router<AppState> {
         .route("/api/models", get(models::list_models))
         .route("/api/models/{name}", get(models::get_model))
         .route("/api/search", get(search))
+        .route("/api/stats", get(stats))
         .route("/api/info", get(info))
         .route("/api/features", get(features))
         // Threads
@@ -233,6 +234,12 @@ pub fn api_router() -> Router<AppState> {
             "/api/scheduled-tasks/{id}/trigger",
             post(scheduled::trigger_task),
         )
+}
+
+async fn stats(
+    axum::extract::State(state): axum::extract::State<AppState>,
+) -> Result<Json<Value>, crate::error::ApiError> {
+    Ok(Json(state.store().stats()?))
 }
 
 async fn search(

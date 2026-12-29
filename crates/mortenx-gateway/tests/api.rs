@@ -892,3 +892,37 @@ async fn global_search_finds_thread_titles_and_message_content() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[tokio::test]
+async fn stats_endpoint_summarizes_workspace_usage() {
+    let (_d, app, _state) = setup();
+    let id = create_thread(&app, "Stats Thread").await;
+    let (status, _, _) = send(
+        &app,
+        json_req(
+            Method::POST,
+            &format!("/api/threads/{id}/runs/wait"),
+            json!({"input": "count my tokens"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, bytes) = send(
+        &app,
+        Request::builder()
+            .uri("/api/stats")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body = parse_body(&bytes).await;
+    assert_eq!(body["threads"], 1);
+    assert_eq!(body["runs"]["total"], 1);
+    assert_eq!(body["runs"]["by_status"]["success"], 1);
+    assert_eq!(body["models"][0]["model_name"], "mock");
+    assert!(body["events"].as_i64().unwrap() >= 1);
+    assert!(body["checkpoints"].as_i64().unwrap() >= 1);
+    assert_eq!(body["tokens"]["input"], 0);
+}

@@ -13,6 +13,7 @@
 | --- | --- | --- |
 | GET | `/` | 服务名称、版本、模型数 |
 | GET | `/health`、`/api/health` | `{"status":"ok","version":"0.1.0","models":n,"storage":"sqlite"}` |
+| GET | `/api/stats` | 工作区统计：线程/运行状态/token 用量/模型/事件/项目/定时任务汇总 |
 | GET | `/api/models` | `{"models":[{name,display_name,provider,model,base_url,max_tokens,supports_tools,supports_vision,thinking,default}],"default_model":"..."}` |
 | GET | `/api/models/{name}` | 模型详情（含 API Key 是否配置，不泄露密钥） |
 | GET | `/api/info` | 默认模型、agent、工具/沙箱/存储摘要 |
