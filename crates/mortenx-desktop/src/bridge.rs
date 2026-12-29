@@ -762,7 +762,7 @@ default_model: "mock"
         let dir = tempfile::tempdir().unwrap();
         let Bridge { commands, mut events } = Bridge::spawn(mock_config(), dir.path().to_path_buf());
         let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Ready { .. })).await;
-        commands.unbounded_send(WorkerCommand::CreateThread { title: Some("Hello Desktop".into()) });
+        let _ = commands.unbounded_send(WorkerCommand::CreateThread { title: Some("Hello Desktop".into()) });
         let created = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::ThreadCreated { .. })).await;
         let thread_id = if let WorkerEvent::ThreadCreated { thread } = created {
             assert_eq!(thread.title, "Hello Desktop");
@@ -770,14 +770,14 @@ default_model: "mock"
         } else {
             unreachable!()
         };
-        commands.unbounded_send(WorkerCommand::SelectThread { thread_id: thread_id.clone() });
+        let _ = commands.unbounded_send(WorkerCommand::SelectThread { thread_id: thread_id.clone() });
         let selected = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::ThreadSelected { .. })).await;
         if let WorkerEvent::ThreadSelected { thread, messages, artifacts } = selected {
             assert_eq!(thread.id, thread_id);
             assert!(messages.is_empty());
             assert!(artifacts.is_empty());
         }
-        commands.unbounded_send(WorkerCommand::DeleteThread { thread_id: thread_id.clone() });
+        let _ = commands.unbounded_send(WorkerCommand::DeleteThread { thread_id: thread_id.clone() });
         let deleted = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::ThreadDeleted { .. })).await;
         if let WorkerEvent::ThreadDeleted { thread_id: tid } = deleted {
             assert_eq!(tid, thread_id);
@@ -789,7 +789,7 @@ default_model: "mock"
         let dir = tempfile::tempdir().unwrap();
         let Bridge { commands, mut events } = Bridge::spawn(mock_config(), dir.path().to_path_buf());
         let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Ready { .. })).await;
-        commands.unbounded_send(WorkerCommand::SendMessage {
+        let _ = commands.unbounded_send(WorkerCommand::SendMessage {
             thread_id: None,
             text: "hello desktop".into(),
             model: None,
@@ -837,7 +837,7 @@ default_model: "mock"
             .any(|m| m.role == "assistant" && m.content.contains("[mock] hello desktop")));
 
         // Select thread later loads persisted checkpoint transcript.
-        commands.unbounded_send(WorkerCommand::SelectThread { thread_id: thread_id.clone() });
+        let _ = commands.unbounded_send(WorkerCommand::SelectThread { thread_id: thread_id.clone() });
         let selected = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::ThreadSelected { .. })).await;
         if let WorkerEvent::ThreadSelected { thread, messages, .. } = selected {
             assert_eq!(thread.title, "hello desktop");
@@ -856,7 +856,7 @@ default_model: "mock"
         let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Projects { .. })).await;
 
         // Skills create/list/delete
-        commands.unbounded_send(WorkerCommand::CreateSkill {
+        let _ = commands.unbounded_send(WorkerCommand::CreateSkill {
             name: "Research".into(),
             description: "Deep research".into(),
             body: "Step 1".into(),
@@ -866,11 +866,11 @@ default_model: "mock"
             assert_eq!(skills[0].name, "research");
             assert_eq!(skills[0].body, "Step 1");
         }
-        commands.unbounded_send(WorkerCommand::DeleteSkill { name: "research".into() });
+        let _ = commands.unbounded_send(WorkerCommand::DeleteSkill { name: "research".into() });
         let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Skills { skills } if skills.is_empty())).await;
 
         // Memory add/search/delete
-        commands.unbounded_send(WorkerCommand::AddMemory { content: "User likes Rust".into(), category: Some("pref".into()) });
+        let _ = commands.unbounded_send(WorkerCommand::AddMemory { content: "User likes Rust".into(), category: Some("pref".into()) });
         let ev = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Memory { items, .. } if !items.is_empty())).await;
         let mem_id = if let WorkerEvent::Memory { items, .. } = ev {
             assert_eq!(items[0].content, "User likes Rust");
@@ -878,17 +878,17 @@ default_model: "mock"
         } else {
             unreachable!()
         };
-        commands.unbounded_send(WorkerCommand::SearchMemory { query: "rust".into() });
+        let _ = commands.unbounded_send(WorkerCommand::SearchMemory { query: "rust".into() });
         let ev = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Memory { query: Some(_), .. })).await;
         if let WorkerEvent::Memory { items, query } = ev {
             assert_eq!(query.as_deref(), Some("rust"));
             assert_eq!(items.len(), 1);
         }
-        commands.unbounded_send(WorkerCommand::DeleteMemory { id: mem_id });
+        let _ = commands.unbounded_send(WorkerCommand::DeleteMemory { id: mem_id });
         let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Memory { items, query: None } if items.is_empty())).await;
 
         // Projects create/archive/restore/trash
-        commands.unbounded_send(WorkerCommand::CreateProject { name: "Demo".into(), description: "desc".into() });
+        let _ = commands.unbounded_send(WorkerCommand::CreateProject { name: "Demo".into(), description: "desc".into() });
         let ev = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Projects { projects } if !projects.is_empty())).await;
         let proj_id = if let WorkerEvent::Projects { projects } = ev {
             assert_eq!(projects[0].name, "Demo");
@@ -896,35 +896,35 @@ default_model: "mock"
         } else {
             unreachable!()
         };
-        commands.unbounded_send(WorkerCommand::ArchiveProject { id: proj_id.clone(), archive: true });
+        let _ = commands.unbounded_send(WorkerCommand::ArchiveProject { id: proj_id.clone(), archive: true });
         let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Projects { projects } if projects.iter().any(|p| p.status == "archived"))).await;
-        commands.unbounded_send(WorkerCommand::ArchiveProject { id: proj_id.clone(), archive: false });
+        let _ = commands.unbounded_send(WorkerCommand::ArchiveProject { id: proj_id.clone(), archive: false });
         let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Projects { projects } if projects.iter().any(|p| p.status == "active"))).await;
-        commands.unbounded_send(WorkerCommand::TrashProject { id: proj_id.clone() });
+        let _ = commands.unbounded_send(WorkerCommand::TrashProject { id: proj_id.clone() });
         let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Projects { projects } if projects.iter().any(|p| p.trashed_at.is_some()))).await;
-        commands.unbounded_send(WorkerCommand::RestoreProject { id: proj_id.clone() });
+        let _ = commands.unbounded_send(WorkerCommand::RestoreProject { id: proj_id.clone() });
         let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Projects { projects } if projects.iter().any(|p| p.id == proj_id && p.trashed_at.is_none() && p.status == "active"))).await;
 
         // Artifacts: create thread and write a file in its workspace
-        commands.unbounded_send(WorkerCommand::CreateThread { title: None });
+        let _ = commands.unbounded_send(WorkerCommand::CreateThread { title: None });
         let created = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::ThreadCreated { .. })).await;
         let thread_id = if let WorkerEvent::ThreadCreated { thread } = created { thread.id } else { unreachable!() };
         let ws_dir = dir.path().canonicalize().unwrap().join(".mortenx/workspace").join(&thread_id);
         std::fs::create_dir_all(&ws_dir).unwrap();
         std::fs::write(ws_dir.join("note.txt"), "artifact preview").unwrap();
-        commands.unbounded_send(WorkerCommand::RefreshArtifacts { thread_id: thread_id.clone() });
+        let _ = commands.unbounded_send(WorkerCommand::RefreshArtifacts { thread_id: thread_id.clone() });
         let ev = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Artifacts { artifacts, .. } if !artifacts.is_empty())).await;
         if let WorkerEvent::Artifacts { artifacts, .. } = ev {
             assert_eq!(artifacts[0].path, "note.txt");
             assert_eq!(artifacts[0].size, 16);
         }
-        commands.unbounded_send(WorkerCommand::ReadArtifact { thread_id: thread_id.clone(), path: "note.txt".into() });
+        let _ = commands.unbounded_send(WorkerCommand::ReadArtifact { thread_id: thread_id.clone(), path: "note.txt".into() });
         let ev = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::ArtifactContent { .. })).await;
         if let WorkerEvent::ArtifactContent { content, .. } = ev {
             assert_eq!(content, "artifact preview");
         }
         // traversal blocked
-        commands.unbounded_send(WorkerCommand::ReadArtifact { thread_id, path: "../secret.txt".into() });
+        let _ = commands.unbounded_send(WorkerCommand::ReadArtifact { thread_id, path: "../secret.txt".into() });
         let ev = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Error { .. })).await;
         if let WorkerEvent::Error { message } = ev {
             assert!(!message.is_empty());

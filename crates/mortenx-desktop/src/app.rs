@@ -599,9 +599,9 @@ impl MortenxApp {
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let nav_items: [(SidebarView, &str, IconName); 5] = [
-            (SidebarView::Chats, "Chats", IconName::MessageSquare),
+            (SidebarView::Chats, "Chats", IconName::Inbox),
             (SidebarView::Skills, "Skills", IconName::BookOpen),
-            (SidebarView::Memory, "Memory", IconName::Brain),
+            (SidebarView::Memory, "Memory", IconName::MemoryStick),
             (SidebarView::Projects, "Projects", IconName::Folder),
             (SidebarView::Settings, "Settings", IconName::Settings),
         ];
@@ -609,37 +609,28 @@ impl MortenxApp {
         let mut nav = v_flex().gap_1().px_2();
         for (view, label, icon) in nav_items {
             let selected = self.sidebar_view == view;
-            let bg = if selected { theme.sidebar_accent } else { theme.transparent };
-            let fg = if selected { theme.sidebar_accent_foreground } else { theme.sidebar_foreground };
             nav = nav.child(
-                h_flex()
-                    .id(SharedString::from(format!("nav-{label}")))
+                Button::new(SharedString::from(format!("nav-{label}")))
+                    .ghost()
+                    .small()
                     .w_full()
-                    .items_center()
-                    .gap_2()
-                    .px_3()
-                    .py_2()
-                    .rounded(theme.radius)
-                    .cursor_pointer()
-                    .bg(bg)
-                    .text_color(fg)
-                    .hover(|this| this.bg(theme.list_hover))
+                    .icon(icon)
+                    .label(label)
+                    .toggled(selected)
                     .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                         this.sidebar_view = view;
                         this.error_banner = None;
                         if view == SidebarView::Chats {
-                            this.commands.unbounded_send(WorkerCommand::RefreshThreads).ok();
+                            let _ = this.commands.unbounded_send(WorkerCommand::RefreshThreads);
                         } else if view == SidebarView::Skills {
-                            this.commands.unbounded_send(WorkerCommand::RefreshSkills).ok();
+                            let _ = this.commands.unbounded_send(WorkerCommand::RefreshSkills);
                         } else if view == SidebarView::Memory {
-                            this.commands.unbounded_send(WorkerCommand::RefreshMemory).ok();
+                            let _ = this.commands.unbounded_send(WorkerCommand::RefreshMemory);
                         } else if view == SidebarView::Projects {
-                            this.commands.unbounded_send(WorkerCommand::RefreshProjects).ok();
+                            let _ = this.commands.unbounded_send(WorkerCommand::RefreshProjects);
                         }
                         cx.notify();
-                    }))
-                    .child(Icon::new(icon).small())
-                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label)),
+                    })),
             );
         }
 
@@ -1195,6 +1186,7 @@ impl MortenxApp {
         composer_box = composer_box
             .child(
                 Textarea::new(&self.composer)
+                    .accessibility_id("composer")
                     .appearance(false)
                     .bordered(false)
                     .w_full()
@@ -1391,7 +1383,7 @@ impl MortenxApp {
                             .rounded(theme.radius_lg)
                             .border_1()
                             .border_color(theme.border)
-                            .child(Icon::new(IconName::Activity).small().text_color(theme.muted_foreground))
+                            .child(Icon::new(IconName::ChartPie).small().text_color(theme.muted_foreground))
                             .child(div().text_xs().text_color(theme.muted_foreground).child("Run activity will appear here")),
                     );
                 }
@@ -1798,7 +1790,7 @@ impl MortenxApp {
         let header = self.page_header(
             "Memory",
             "Long-term notes stored locally and injected into future conversations",
-            IconName::Brain,
+            IconName::MemoryStick,
             h_flex()
                 .gap_2()
                 .child(
@@ -1855,7 +1847,7 @@ impl MortenxApp {
 
         if self.memories.is_empty() {
             body = body.child(self.empty_state(
-                IconName::Brain,
+                IconName::MemoryStick,
                 "No memories",
                 "Ask the agent to remember something, or add a note above.",
                 cx,
@@ -1872,7 +1864,7 @@ impl MortenxApp {
                         .bg(theme.colors.list)
                         .border_1()
                         .border_color(theme.border)
-                        .child(Icon::new(IconName::StickyNote).small().text_color(theme.primary))
+                        .child(Icon::new(IconName::MemoryStick).small().text_color(theme.primary))
                         .child(
                             v_flex()
                                 .flex_1()
@@ -2087,7 +2079,7 @@ impl MortenxApp {
                                     Button::new(SharedString::from(format!("restore-{id_restore_trash}")))
                                         .outline()
                                         .xsmall()
-                                        .icon(IconName::ArchiveRestore)
+                                        .icon(IconName::RotateCw)
                                         .label("Restore")
                                         .on_click(cx.listener(move |this, _, _window, cx| {
                                             this.commands
@@ -2377,4 +2369,197 @@ pub fn run() {
             })
             .detach_and_log_err(cx);
         });
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::MortenxApp;
+    use crate::bridge::{Bridge, WorkerCommand, WorkerEvent};
+    use crate::types::default_desktop_config;
+    use gpui_kit::base::Root;
+    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{
+        px, size, AnyWindowHandle, App, AppContext as _, Context, Entity, Pixels, Render, Size,
+        TestAppContext, Window, WindowHandle,
+    };
+
+    fn open_window<V: Render>(
+        cx: &mut TestAppContext,
+        size: Option<Size<Pixels>>,
+        build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+    ) -> (WindowHandle<Root>, Entity<V>) {
+        let mut content = None;
+        let build = |window: &mut Window, cx: &mut Context<Root>| {
+            let view = build(window, cx);
+            content = Some(view.clone());
+            Root::new(view, window, cx)
+        };
+        let window = match size {
+            Some(size) => cx.open_window(size, build),
+            None => cx.add_window(build),
+        };
+        (window, content.expect("window builder ran"))
+    }
+
+
+    #[gpui_kit::test]
+    fn app_renders_navigates_and_streams_ui(cx: &mut TestAppContext) {
+        use crate::types::{models_from_config, ThreadSummary, UiMessage, UsageInfo};
+        use futures::channel::mpsc;
+
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = default_desktop_config();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded::<WorkerCommand>();
+        let (evt_tx, evt_rx) = mpsc::unbounded::<crate::bridge::WorkerEvent>();
+        let bridge = Bridge { commands: cmd_tx, events: evt_rx };
+        let cfg_for_app = cfg.clone();
+        let root = dir.path().to_path_buf();
+        let (handle, app) = open_window(cx, Some(size(px(1280.), px(820.))), move |window, cx| {
+            cx.new(|cx| MortenxApp::new(cfg_for_app.clone(), root.clone(), bridge, window, cx))
+        });
+
+        // Feed initial worker events on the test thread (deterministic scheduler).
+        for event in [
+            WorkerEvent::Ready {
+                models: models_from_config(&cfg),
+                default_model: Some("mock".into()),
+                root: dir.path().display().to_string(),
+                db_path: dir.path().join(".mortenx/mortenx.db").display().to_string(),
+            },
+            WorkerEvent::Threads { threads: vec![] },
+            WorkerEvent::Skills { skills: vec![] },
+            WorkerEvent::Memory { items: vec![], query: None },
+            WorkerEvent::Projects { projects: vec![] },
+        ] {
+            evt_tx.unbounded_send(event).unwrap();
+        }
+        cx.run_until_parked();
+        let models_loaded = cx.update(|cx| !app.read(cx).models.is_empty());
+        assert!(models_loaded);
+
+        cx.update_window(AnyWindowHandle::from(handle), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("new-chat").is_some());
+            assert!(window.try_find("send-message").is_some());
+
+            window.click("nav-Skills", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("new-skill").is_some());
+            assert!(window.try_find("refresh-skills").is_some());
+
+            window.click("nav-Memory", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("add-memory").is_some());
+
+            window.click("nav-Projects", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("create-project").is_some());
+
+            window.click("nav-Settings", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("settings-theme").is_some());
+
+            window.click("nav-Chats", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("new-chat").is_some());
+        }).unwrap();
+
+        // Fill composer programmatically then click Send; the UI emits a worker command.
+        cx.update_window(AnyWindowHandle::from(handle), |_, window, cx| {
+            app.update(cx, |app, cx| {
+                app.composer
+                    .update(cx, |state, cx| state.set_value("hello ui", window, cx));
+            });
+            window.render_frame(cx);
+            window.click("send-message", cx);
+        }).unwrap();
+        cx.run_until_parked();
+        let text = loop {
+            let command = cmd_rx
+                .try_recv()
+                .expect("send-message should emit WorkerCommand");
+            match command {
+                WorkerCommand::SendMessage { text, model, .. } => {
+                    assert_eq!(model.as_deref(), Some("mock"));
+                    break text;
+                }
+                _ => continue,
+            }
+        };
+        assert_eq!(text, "hello ui");
+
+        // Simulate the worker stream events for the new thread.
+        let thread = ThreadSummary {
+            id: "thread_ui_test".into(),
+            title: "hello ui".into(),
+            updated_at: "2026-01-01T00:00:00.000Z".into(),
+            created_at: "2026-01-01T00:00:00.000Z".into(),
+        };
+        let user_msg = UiMessage::user("hello ui");
+        let mut assistant = UiMessage::user("[mock] hello ui");
+        assistant.role = "assistant".into();
+        let usage = UsageInfo { input_tokens: 12, output_tokens: 8, total_tokens: 20 };
+        for event in [
+            WorkerEvent::ThreadCreated { thread: thread.clone() },
+            WorkerEvent::ThreadSelected {
+                thread: thread.clone(),
+                messages: vec![],
+                artifacts: vec![],
+            },
+            WorkerEvent::Transcript { thread_id: thread.id.clone(), messages: vec![user_msg.clone()] },
+            WorkerEvent::RunStarted {
+                thread_id: thread.id.clone(),
+                run_id: "run_ui_test".into(),
+                model: "mock-1".into(),
+            },
+            WorkerEvent::Transcript {
+                thread_id: thread.id.clone(),
+                messages: vec![user_msg.clone(), assistant.clone()],
+            },
+            WorkerEvent::Title { thread_id: thread.id.clone(), title: "hello ui".into() },
+            WorkerEvent::Usage { thread_id: thread.id.clone(), run_id: "run_ui_test".into(), usage },
+            WorkerEvent::RunFinished {
+                thread_id: thread.id.clone(),
+                run_id: "run_ui_test".into(),
+                status: "success".into(),
+                error: None,
+                stop_reason: None,
+                title: Some("hello ui".into()),
+                usage: Some(usage),
+            },
+        ] {
+            evt_tx.unbounded_send(event).unwrap();
+        }
+        cx.run_until_parked();
+        cx.run_until_parked();
+
+        let state = cx.update(|cx| {
+            let app = app.read(cx);
+            (
+                app.messages.len(),
+                app.active_thread_id.clone(),
+                app.active_thread_title.clone(),
+                app.usage.is_some(),
+                app.activity.len(),
+                app.is_running,
+            )
+        });
+        assert!(state.0 >= 2, "messages: {}", state.0);
+        assert_eq!(state.1.as_deref(), Some("thread_ui_test"));
+        assert_eq!(state.2, "hello ui");
+        assert!(state.3);
+        assert!(state.4 > 0);
+        assert!(!state.5);
+
+        // Re-render after completion to assert the final chat UI stays healthy.
+        cx.update_window(AnyWindowHandle::from(handle), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("send-message").is_some());
+            assert!(window.try_find("tab-files").is_some());
+            assert!(window.try_find("toggle-right-panel").is_some());
+        }).unwrap();
+    }
+
 }

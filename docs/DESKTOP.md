@@ -124,3 +124,17 @@
 - 使用 mock 模型可完成：新建线程 → 发送消息 → 流式更新 → 标题/用量/产物显示 →
   取消运行；技能/记忆/项目可增删改查
 - 文档：`docs/DESKTOP.md`、`docs/features/16..20-*.md`、README 更新
+
+## 8. 实现状态与使用方式（已完成）
+
+桌面端已完成实现并通过验证：
+
+- 启动：`mise exec -- cargo run -p mortenx-desktop`（可选 `--root` / `--config`）
+- 无 `config.yaml` 时自动回退到内置 mock 配置，可离线体验完整聊天/工具/流式链路
+- 已完成视图：Chats（线程搜索/新建/删除/切换、流式聊天、Markdown、工具卡片、取消运行）、
+  Skills（创建/查看/删除）、Memory（添加/搜索/删除）、Projects（创建/归档/恢复/回收站）、
+  Settings（模型表、运行时配置、主题切换）
+- 右侧面板：Activity（状态/用量/Todo/时间线）、Files（产物列表/预览）
+- 测试：`crates/mortenx-desktop` 11 项（10 项类型与真实 worker 桥接集成 + 1 项
+  gpui-kit headless UI 集成测试），全 workspace 测试与 clippy 零告警
+- 详细实现见 `docs/features/16-desktop-scaffold.md` ~ `20-desktop-tests-release.md`

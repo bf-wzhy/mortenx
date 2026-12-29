@@ -1,3 +1,4 @@
+#![recursion_limit = "1024"]
 //! mortenx-desktop: native desktop agent app built on gpui-kit and the mortenx harness.
 
 pub mod bridge;

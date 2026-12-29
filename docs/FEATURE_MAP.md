@@ -36,6 +36,10 @@
 | Scheduled tasks | `mortenx-gateway` | 🟡 | CRUD + 手动触发；无 cron 后台调度；见 12 |
 | CLI（init/doctor/serve/run/chat/threads/skills） | `mortenx-cli` | ✅ | 见 13 |
 | 集成/端到端测试 | 各 crate `tests/` | ✅ | runtime/gateway/cli 全覆盖 100+ 用例；见 14 |
+| 桌面端聊天界面（侧边栏/线程/Markdown/流式/活动与文件面板） | `mortenx-desktop`（gpui-kit） | ✅ | 现代深/浅主题、Enter 发送、取消运行、产物预览；见 16–18 |
+| 桌面端管理视图（Skills/Memory/Projects/Settings） | `mortenx-desktop` | ✅ | CRUD + 主题切换 + 配置概览；见 19 |
+| 桌面端 Worker 桥接（harness/runtime 直连） | `mortenx-desktop::bridge` | ✅ | 独立线程 Tokio + futures mpsc + 事件映射；见 17 |
+| 桌面端 UI 自动化测试 | gpui-kit headless test | ✅ | 渲染/导航/发送命令/流式状态收敛；见 20 |
 | Next.js 前端 | — | ⬜ | 非目标 |
 | IM 渠道（Slack/飞书/Telegram...） | — | ⬜ | 非目标 |
 | 远程云沙箱（boxd/veFaaS/E2B...） | — | ⬜ | 非目标 |

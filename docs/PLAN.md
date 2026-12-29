@@ -138,3 +138,10 @@ mortenx/
 - 修复模型配置名称语义：`models[].name` 仅作为本系统内模型配置/展示名，
   传给上游 API 的请求体 `model` 字段使用 `models[].model`（见
   `docs/features/15-fix-model-name.md`）。
+
+## 11. 桌面端扩展（后续里程碑）
+
+在 SDK/平台应用之上新增基于 **gpui-kit** 的原生桌面应用 `mortenx-desktop`，
+参考 deer-flow Web 应用实现聊天、流式运行、Activity/Files 面板及
+Skills/Memory/Projects/Settings 管理视图。规划见 `docs/DESKTOP.md`，
+实现与验证见 `docs/features/16..20-*.md`。

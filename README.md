@@ -1,11 +1,8 @@
 # mortenx
 
-`mortenx` 是 [deer-flow](https://github.com/bytedance/deer-flow) 的 Rust 重写版本：
-一套可嵌入的 **agent harness SDK** + 一个内置的 **agent 平台应用（Gateway + CLI）**。
+`mortenx` 是一套可嵌入的 **agent harness SDK** + 一个内置的 **agent 管理编排应用（Gateway + CLI + Desktop Client）**。
 
 - 工具链由 [mise](https://mise.jdx.dev/) 管理（`mise.toml` 固定 Rust stable）
-- 版本由 Git 管理；每个基本功能点对应一次独立提交（源码 + 测试 + `docs/features/*.md`）
-- 使用 Mock 模型即可离线运行完整链路（工具调用、子智能体、SQLite 检查点、SSE、网关）
 
 ## 快速开始
 
@@ -25,7 +22,13 @@ mise exec -- cargo run -p mortenx-cli -- doctor    # 环境体检
 mise exec -- cargo run -p mortenx-cli -- run "你好，介绍一下你自己"
 mise exec -- cargo run -p mortenx-cli -- chat      # 交互式对话（/new /threads /exit）
 mise exec -- cargo run -p mortenx-cli -- serve     # 启动网关 http://127.0.0.1:8001
+mise exec -- cargo run -p mortenx-desktop         # 启动桌面端 Agent 应用（gpui-kit）
 ```
+
+桌面应用基于 **gpui-kit**（GPUI Fast + gpui-component）与 mortenx harness/runtime：
+左侧线程/导航栏、Markdown 聊天与流式运行、Activity/Files 右侧面板、模型切换、
+Skills/Memory/Projects/Settings 管理视图、深/浅主题；后台 worker 线程 + Tokio 运行时
+承载 harness，GPUI 主线程事件驱动渲染。规划见 [docs/DESKTOP.md](docs/DESKTOP.md)。
 
 网关示例：
 
@@ -58,6 +61,7 @@ curl -N -X POST http://127.0.0.1:8001/api/threads/<thread_id>/runs/stream \
 | `mortenx-runtime` | SQLite 持久化（线程/运行/事件/检查点/项目/文档/上传/任务）、RunManager、取消、幂等、多任务策略、SSE 流与事件回放 |
 | `mortenx-gateway` | axum HTTP/SSE 服务：鉴权/CORS/Trace、健康与模型、线程/运行、上传/产物、技能/记忆、项目/回收站、定时任务、LangGraph 别名 |
 | `mortenx-cli` | `mortenx` 二进制：init/doctor/serve/run/chat/threads/skills |
+| `mortenx-desktop` | gpui-kit 桌面端 Agent 应用：聊天/流式/Activity/Files + Skills/Memory/Projects/Settings 视图 |
 
 依赖方向：`core ← llm/harness/runtime ← gateway ← cli`。
 
@@ -70,7 +74,8 @@ curl -N -X POST http://127.0.0.1:8001/api/threads/<thread_id>/runs/stream \
 | [docs/FEATURE_MAP.md](docs/FEATURE_MAP.md) | deer-flow → mortenx 功能对照矩阵（含差异与未实现项） |
 | [docs/CONFIG.md](docs/CONFIG.md) | `config.yaml` 配置参考 |
 | [docs/API.md](docs/API.md) | Gateway HTTP / SSE API 参考 |
-| [docs/features/](docs/features/) | 14 个功能点的实现说明与测试清单 |
+| [docs/DESKTOP.md](docs/DESKTOP.md) | 桌面端 Agent 应用规划、架构与使用方式 |
+| [docs/features/](docs/features/) | 20 个功能点的实现说明与测试清单（含桌面端 16–20） |
 
 ## 安全默认
 
@@ -88,4 +93,4 @@ MCP 仅 stdio、SSE 发送完整消息而非 token 增量、定时任务仅 CRUD
 
 ## 许可证
 
-MIT（见 [LICENSE](LICENSE)）。设计灵感来自 deer-flow（MIT）。
+MIT（见 [LICENSE](LICENSE)）。
