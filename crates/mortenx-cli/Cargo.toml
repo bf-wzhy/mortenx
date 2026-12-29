@@ -1,0 +1,26 @@
+[package]
+name = "mortenx-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mortenx"
+path = "src/main.rs"
+
+[dependencies]
+mortenx-core = { path = "../mortenx-core" }
+mortenx-harness = { path = "../mortenx-harness" }
+mortenx-runtime = { path = "../mortenx-runtime" }
+mortenx-gateway = { path = "../mortenx-gateway" }
+clap.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+
+[dev-dependencies]
+tempfile = "3"
+reqwest.workspace = true
+tokio.workspace = true

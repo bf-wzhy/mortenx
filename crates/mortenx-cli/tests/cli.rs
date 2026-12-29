@@ -1,0 +1,171 @@
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::Duration;
+
+use serde_json::Value;
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_mortenx")
+}
+
+fn run_cli(dir: &Path, args: &[&str]) -> std::process::Output {
+    Command::new(bin())
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .expect("failed to run mortenx binary")
+}
+
+fn stdout(out: &std::process::Output) -> String {
+    String::from_utf8_lossy(&out.stdout).to_string()
+}
+
+fn stderr(out: &std::process::Output) -> String {
+    String::from_utf8_lossy(&out.stderr).to_string()
+}
+
+#[test]
+fn init_creates_config_and_handles_existing() {
+    let dir = tempfile::tempdir().unwrap();
+    let out = run_cli(dir.path(), &["init"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(dir.path().join("config.yaml").exists());
+    assert!(dir.path().join("skills").is_dir());
+    assert!(stdout(&out).contains("Next steps"));
+
+    let again = run_cli(dir.path(), &["init"]);
+    assert!(!again.status.success());
+    assert!(stderr(&again).contains("already exists"));
+
+    let forced = run_cli(dir.path(), &["init", "--force"]);
+    assert!(forced.status.success(), "{}", stderr(&forced));
+}
+
+#[test]
+fn doctor_json_and_run_json() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(run_cli(dir.path(), &["init"]).status.success());
+
+    let doc = run_cli(dir.path(), &["doctor", "--json"]);
+    assert!(doc.status.success(), "{}", stderr(&doc));
+    let value: Value = serde_json::from_str(&stdout(&doc)).unwrap();
+    assert_eq!(value["ok"], true);
+    assert!(value["checks"].as_array().unwrap().iter().any(|c| c["name"] == "config" && c["ok"] == true));
+
+    // doctor fails without config
+    let empty = tempfile::tempdir().unwrap();
+    let missing = run_cli(empty.path(), &["doctor", "--json"]);
+    assert!(!missing.status.success());
+    let value: Value = serde_json::from_str(&stdout(&missing)).unwrap();
+    assert_eq!(value["ok"], false);
+
+    // run with mock provider
+    let out = run_cli(dir.path(), &["run", "hello"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert!(stdout(&out).contains("[mock] hello"), "{}", stdout(&out));
+
+    let out = run_cli(dir.path(), &["run", "hello json", "--json"]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let value: Value = serde_json::from_str(&stdout(&out)).unwrap();
+    assert_eq!(value["status"], "success");
+    assert_eq!(value["assistant"], "[mock] hello json");
+    assert!(value["thread_id"].as_str().unwrap().starts_with("thread_"));
+}
+
+#[test]
+fn chat_repl_and_thread_commands() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(run_cli(dir.path(), &["init"]).status.success());
+
+    // interactive chat via piped stdin
+    let mut child = Command::new(bin())
+        .args(["chat"])
+        .current_dir(dir.path())
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    {
+        let stdin = child.stdin.as_mut().unwrap();
+        stdin.write_all(b"hi there\n/exit\n").unwrap();
+    }
+    let out = child.wait_with_output().unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&out.stdout).contains("[mock] hi there"));
+
+    // threads commands
+    let create = run_cli(dir.path(), &["threads", "create", "--title", "CLI Thread"]);
+    assert!(create.status.success(), "{}", stderr(&create));
+    let thread: Value = serde_json::from_str(&stdout(&create)).unwrap();
+    let id = thread["id"].as_str().unwrap().to_string();
+
+    let list = run_cli(dir.path(), &["threads", "list", "--json"]);
+    assert!(list.status.success());
+    let threads: Value = serde_json::from_str(&stdout(&list)).unwrap();
+    assert!(threads.as_array().unwrap().iter().any(|t| t["id"] == id.as_str()));
+
+    let get = run_cli(dir.path(), &["threads", "get", &id]);
+    assert!(get.status.success());
+    assert!(stdout(&get).contains("CLI Thread"));
+
+    let del = run_cli(dir.path(), &["threads", "delete", &id]);
+    assert!(del.status.success());
+    let gone = run_cli(dir.path(), &["threads", "get", &id]);
+    assert!(!gone.status.success());
+
+    // skills commands
+    let created = run_cli(
+        dir.path(),
+        &["skills", "create", "Research", "--description", "Deep research", "--body", "Step one"],
+    );
+    assert!(created.status.success(), "{}", stderr(&created));
+    let list = run_cli(dir.path(), &["skills", "list", "--json"]);
+    let skills: Value = serde_json::from_str(&stdout(&list)).unwrap();
+    assert_eq!(skills.as_array().unwrap().len(), 1);
+    assert_eq!(skills[0]["name"], "research");
+    let show = run_cli(dir.path(), &["skills", "show", "research"]);
+    assert!(show.status.success());
+    let skill: Value = serde_json::from_str(&stdout(&show)).unwrap();
+    assert_eq!(skill["body"], "Step one");
+    let del = run_cli(dir.path(), &["skills", "delete", "research"]);
+    assert!(del.status.success());
+    let missing = run_cli(dir.path(), &["skills", "show", "research"]);
+    assert!(!missing.status.success());
+}
+
+#[tokio::test]
+async fn serve_starts_and_serves_health() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(run_cli(dir.path(), &["init"]).status.success());
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    drop(listener);
+
+    let mut child = Command::new(bin())
+        .args(["serve", "--port", &port.to_string()])
+        .current_dir(dir.path())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+
+    let client = reqwest::Client::new();
+    let url = format!("http://127.0.0.1:{port}/health");
+    let mut ok = false;
+    for _ in 0..60 {
+        if let Ok(resp) = client.get(&url).send().await {
+            if resp.status().is_success() {
+                let value: Value = resp.json().await.unwrap();
+                assert_eq!(value["status"], "ok");
+                ok = true;
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let _ = child.kill();
+    let _ = child.wait();
+    assert!(ok, "server did not become healthy on port {port}");
+}
