@@ -1,10 +1,18 @@
 //! mortenx-harness: agent harness SDK — sandbox, tools, agent loop, middleware,
 //! skills, memory, subagents and MCP client.
 
+pub mod agent;
+pub mod events;
 pub mod fs;
+pub mod middleware;
+pub mod prompt;
 pub mod sandbox;
 pub mod tools;
 
 pub use fs::{DirEntryInfo, GrepMatch};
+pub use agent::{Agent, AgentOutcome, AgentSettings};
+pub use events::{AgentEvent, CollectingSink, EventSink};
+pub use middleware::{Middleware, MiddlewareChain, RunContext};
+pub use prompt::build_system_prompt;
 pub use sandbox::Workspace;
 pub use tools::{Tool, ToolContext, ToolRegistry};

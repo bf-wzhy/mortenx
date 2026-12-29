@@ -4,12 +4,14 @@ pub mod config;
 pub mod error;
 pub mod event;
 pub mod message;
+pub mod run;
 pub mod tool;
 
 pub use config::{load_config, AppConfig, ConfigError, ModelConfig};
 pub use error::{MortenxError, Result};
 pub use event::{EventCategory, RunEvent, StreamFrame};
 pub use message::{Content, Message, Role, Usage};
+pub use run::{Goal, RunStatus, TodoItem};
 pub use tool::{ToolCall, ToolDefinition, ToolResult};
 
 /// Generate a new short identifier with a prefix.
