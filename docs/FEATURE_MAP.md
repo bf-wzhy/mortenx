@@ -32,7 +32,7 @@
 | SSE 流式（values/messages/updates/custom/error/end） | `mortenx-gateway` | ✅ | 模型 token 级增量 `messages-tuple` 流 + 完整快照；`stream_mode` 未过滤；见 11/28 |
 | 上传 / 产物 API | `mortenx-gateway` | 🟡 | multipart/JSON 上传、工作区产物读取/下载；无归档/交付校验；见 12 |
 | Skills / Memory API | `mortenx-gateway` | ✅ | CRUD、导出、检索、禁用 503；见 12 |
-| Projects / Trash API | `mortenx-gateway` | 🟡 | 项目/文档/归档/回收站/清除；无内容寻址与按天清理；见 12 |
+| Projects / Trash API | `mortenx-gateway` | 🟡 | 项目/文档/归档/回收站/清除 + 会话归属与公共数据区域上传；无内容寻址与按天清理；见 12/29 |
 | Scheduled tasks | `mortenx-gateway` | 🟡 | CRUD + 手动触发；无 cron 后台调度；见 12 |
 | CLI（init/doctor/serve/run/chat/threads/skills） | `mortenx-cli` | ✅ | 见 13 |
 | 集成/端到端测试 | 各 crate `tests/` | ✅ | runtime/gateway/cli 全覆盖 100+ 用例；见 14 |

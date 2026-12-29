@@ -13,7 +13,7 @@ use crate::state::AppState;
 
 fn thread_workspace(state: &AppState, thread_id: &str) -> Result<Option<Workspace>, ApiError> {
     state.store().get_thread(thread_id)?;
-    let dir = state.paths.thread_workspace(thread_id)?;
+    let dir = state.manager.thread_workspace_dir(thread_id)?;
     if !dir.exists() {
         return Ok(None);
     }

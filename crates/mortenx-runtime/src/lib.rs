@@ -10,6 +10,6 @@ pub use manager::{
 };
 pub use paths::RuntimePaths;
 pub use store::{
-    CheckpointRecord, NewScheduledTask, NewThread, Project, ProjectDocument, RunRecord,
-    ScheduledTask, SqliteStore, ThreadRecord, UploadRecord,
+    CheckpointRecord, NewScheduledTask, NewThread, Project, ProjectDocument, ProjectUpload,
+    RunRecord, ScheduledTask, SqliteStore, ThreadRecord, UploadRecord,
 };

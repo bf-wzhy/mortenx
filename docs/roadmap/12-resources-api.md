@@ -50,6 +50,9 @@
 - `POST/GET /api/projects`：创建/列出（`include_archived`、`include_trashed` 查询参数）
 - `GET/PATCH/DELETE /api/projects/{id}`：详情/更新/软删除进入回收站
 - `POST /api/projects/{id}/archive`、`/restore`：归档与恢复（`active|archived`）
+- 会话归属与公共数据区域（功能 29 新增）：`GET/POST /api/projects/{id}/threads`、
+  `DELETE /api/projects/{id}/threads/{thread_id}`、`GET/POST /api/projects/{id}/uploads`、
+  `DELETE /api/projects/{id}/uploads/{upload_id}`
 - `POST /api/projects/{id}/documents`：添加文档（`summary` 为首个非空行，截断 120 字符）
 - `GET /api/projects/{id}/documents`、`GET .../{doc_id}`、`DELETE .../{doc_id}`（移入回收站）
 - `GET /api/trash`：回收站中的项目与文档

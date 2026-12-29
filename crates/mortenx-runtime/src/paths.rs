@@ -65,6 +65,38 @@ impl RuntimePaths {
         Ok(self.thread_dir(thread_id)?.join("outputs"))
     }
 
+    pub fn project_dir(&self, project_id: &str) -> Result<PathBuf> {
+        let id = Self::sanitize_id(project_id)?;
+        Ok(self.home.join("projects").join(id))
+    }
+
+    /// Shared workspace for all threads assigned to a project.
+    pub fn project_workspace(&self, project_id: &str) -> Result<PathBuf> {
+        Ok(self.project_dir(project_id)?.join("workspace"))
+    }
+
+    /// Cross-conversation public data area exposed as `shared/` inside the
+    /// project workspace.
+    pub fn project_shared(&self, project_id: &str) -> Result<PathBuf> {
+        Ok(self.project_workspace(project_id)?.join("shared"))
+    }
+
+    pub fn ensure_project_dirs(&self, project_id: &str) -> Result<(PathBuf, PathBuf)> {
+        let ws = self.project_workspace(project_id)?;
+        let shared = self.project_shared(project_id)?;
+        std::fs::create_dir_all(&shared)?;
+        Ok((ws, shared))
+    }
+
+    /// Remove all on-disk data for a project.
+    pub fn delete_project_dir(&self, project_id: &str) -> Result<()> {
+        let dir = self.project_dir(project_id)?;
+        if dir.exists() {
+            std::fs::remove_dir_all(dir)?;
+        }
+        Ok(())
+    }
+
     pub fn ensure_thread_dirs(&self, thread_id: &str) -> Result<(PathBuf, PathBuf, PathBuf)> {
         let ws = self.thread_workspace(thread_id)?;
         let uploads = self.thread_uploads(thread_id)?;

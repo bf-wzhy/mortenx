@@ -21,6 +21,10 @@ pub enum WorkerCommand {
     SelectThread {
         thread_id: String,
     },
+    AssignThreadToProject {
+        thread_id: String,
+        project_id: Option<String>,
+    },
     DeleteThread {
         thread_id: String,
     },
@@ -73,6 +77,18 @@ pub enum WorkerCommand {
     ReadArtifact {
         thread_id: String,
         path: String,
+    },
+    RefreshProjectUploads {
+        project_id: String,
+    },
+    UploadProjectFile {
+        project_id: String,
+        name: String,
+        content: String,
+    },
+    DeleteProjectUpload {
+        project_id: String,
+        upload_id: String,
     },
 }
 
@@ -154,6 +170,10 @@ pub enum WorkerEvent {
     },
     Projects {
         projects: Vec<ProjectItem>,
+    },
+    ProjectUploads {
+        project_id: String,
+        uploads: Vec<ProjectUploadItem>,
     },
     Artifacts {
         thread_id: String,
@@ -287,7 +307,7 @@ impl Worker {
     }
 
     fn list_artifacts(&self, thread_id: &str) -> Vec<ArtifactInfo> {
-        let Ok(dir) = self.manager.paths().thread_workspace(thread_id) else {
+        let Ok(dir) = self.manager.thread_workspace_dir(thread_id) else {
             return Vec::new();
         };
         if !dir.exists() {
@@ -315,6 +335,95 @@ impl Worker {
         });
     }
 
+    fn load_project_uploads(&self, project_id: &str) {
+        match self.manager.store().list_project_uploads(project_id) {
+            Ok(uploads) => self.emit(WorkerEvent::ProjectUploads {
+                project_id: project_id.to_string(),
+                uploads: uploads.iter().map(ProjectUploadItem::from).collect(),
+            }),
+            Err(e) => self.emit(WorkerEvent::Error {
+                message: e.to_string(),
+            }),
+        }
+    }
+
+    fn delete_project_file(&self, project_id: &str, upload_id: &str) -> mortenx_core::Result<()> {
+        let record = self
+            .manager
+            .store()
+            .get_project_upload(project_id, upload_id)?;
+        let (_ws, shared_dir) = self.manager.paths().ensure_project_dirs(project_id)?;
+        if let (Ok(shared_canon), Ok(file_canon)) = (
+            shared_dir.canonicalize(),
+            std::path::Path::new(&record.stored_path).canonicalize(),
+        ) {
+            if file_canon.starts_with(&shared_canon) {
+                let _ = std::fs::remove_file(&file_canon);
+            }
+        }
+        self.manager
+            .store()
+            .delete_project_upload(project_id, upload_id)?;
+        Ok(())
+    }
+
+    fn store_project_file(
+        &self,
+        project_id: &str,
+        raw_name: &str,
+        data: &[u8],
+    ) -> mortenx_core::Result<()> {
+        let project = self.manager.store().get_project(project_id)?;
+        if project.trashed_at.is_some() {
+            return Err(mortenx_core::MortenxError::NotFound(format!(
+                "project `{project_id}`"
+            )));
+        }
+        let base = raw_name
+            .replace('\\', "/")
+            .rsplit('/')
+            .next()
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        if base.is_empty() || base == "." || base == ".." {
+            return Err(mortenx_core::MortenxError::InvalidInput(format!(
+                "invalid file name `{raw_name}`"
+            )));
+        }
+        let safe: String = base
+            .chars()
+            .map(|c| if c.is_control() { '_' } else { c })
+            .take(200)
+            .collect();
+        let (_ws, shared_dir) = self.manager.paths().ensure_project_dirs(project_id)?;
+        let mut final_name = safe.clone();
+        if shared_dir.join(&final_name).exists() {
+            let path = std::path::Path::new(&safe);
+            let stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or(&safe);
+            let ext = path.extension().and_then(|s| s.to_str());
+            for i in 1..10_000 {
+                let candidate = match ext {
+                    Some(e) => format!("{stem}-{i}.{e}"),
+                    None => format!("{stem}-{i}"),
+                };
+                if !shared_dir.join(&candidate).exists() {
+                    final_name = candidate;
+                    break;
+                }
+            }
+        }
+        let target = shared_dir.join(&final_name);
+        std::fs::write(&target, data)?;
+        self.manager.store().add_project_upload(
+            project_id,
+            &final_name,
+            &target.to_string_lossy(),
+            data.len() as i64,
+        )?;
+        Ok(())
+    }
+
     fn load_messages(&self, thread_id: &str) -> Vec<UiMessage> {
         match self.manager.store().latest_checkpoint(thread_id) {
             Ok(Some(cp)) => cp
@@ -340,6 +449,47 @@ impl Worker {
                     self.emit(WorkerEvent::ThreadCreated { thread: summary });
                     self.load_threads();
                 }
+                Err(e) => self.emit(WorkerEvent::Error {
+                    message: e.to_string(),
+                }),
+            },
+            WorkerCommand::AssignThreadToProject {
+                thread_id,
+                project_id,
+            } => {
+                let project_arg = Some(project_id.as_deref());
+                match self
+                    .manager
+                    .store()
+                    .update_thread(&thread_id, None, None, project_arg)
+                {
+                    Ok(_) => self.load_threads(),
+                    Err(e) => self.emit(WorkerEvent::Error {
+                        message: e.to_string(),
+                    }),
+                }
+            }
+            WorkerCommand::RefreshProjectUploads { project_id } => {
+                self.load_project_uploads(&project_id)
+            }
+            WorkerCommand::UploadProjectFile {
+                project_id,
+                name,
+                content,
+            } => {
+                if let Err(e) = self.store_project_file(&project_id, &name, content.as_bytes()) {
+                    self.emit(WorkerEvent::Error {
+                        message: e.to_string(),
+                    });
+                } else {
+                    self.load_project_uploads(&project_id);
+                }
+            }
+            WorkerCommand::DeleteProjectUpload {
+                project_id,
+                upload_id,
+            } => match self.delete_project_file(&project_id, &upload_id) {
+                Ok(()) => self.load_project_uploads(&project_id),
                 Err(e) => self.emit(WorkerEvent::Error {
                     message: e.to_string(),
                 }),
@@ -501,7 +651,7 @@ impl Worker {
     fn read_artifact(&self, thread_id: &str, path: &str) -> mortenx_core::Result<String> {
         let thread = self.manager.store().get_thread(thread_id)?;
         let _ = thread;
-        let dir = self.manager.paths().thread_workspace(thread_id)?;
+        let dir = self.manager.thread_workspace_dir(thread_id)?;
         if !dir.exists() {
             return Err(mortenx_core::MortenxError::NotFound(format!(
                 "artifact `{path}`"
@@ -1263,12 +1413,49 @@ default_model: "mock"
         } else {
             unreachable!()
         };
+        // Assign thread to the project and share files in its public data area.
+        let _ = commands.unbounded_send(WorkerCommand::AssignThreadToProject {
+            thread_id: thread_id.clone(),
+            project_id: Some(proj_id.clone()),
+        });
+        let _ = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::Threads { threads }
+                if threads.iter().any(|t| t.id == thread_id && t.project_id.as_deref() == Some(proj_id.as_str())))
+        })
+        .await;
+        let _ = commands.unbounded_send(WorkerCommand::UploadProjectFile {
+            project_id: proj_id.clone(),
+            name: "shared.txt".into(),
+            content: "hello shared".into(),
+        });
+        let ev = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::ProjectUploads { project_id, uploads }
+                if project_id == &proj_id && !uploads.is_empty())
+        })
+        .await;
+        if let WorkerEvent::ProjectUploads { uploads, .. } = ev {
+            assert_eq!(uploads[0].name, "shared.txt");
+            assert_eq!(uploads[0].path, "shared/shared.txt");
+        }
+        let shared_file = dir
+            .path()
+            .canonicalize()
+            .unwrap()
+            .join(".mortenx/projects")
+            .join(&proj_id)
+            .join("workspace/shared/shared.txt");
+        assert_eq!(
+            std::fs::read_to_string(&shared_file).unwrap(),
+            "hello shared"
+        );
+
         let ws_dir = dir
             .path()
             .canonicalize()
             .unwrap()
-            .join(".mortenx/workspace")
-            .join(&thread_id);
+            .join(".mortenx/projects")
+            .join(&proj_id)
+            .join("workspace");
         std::fs::create_dir_all(&ws_dir).unwrap();
         std::fs::write(ws_dir.join("note.txt"), "artifact preview").unwrap();
         let _ = commands.unbounded_send(WorkerCommand::RefreshArtifacts {

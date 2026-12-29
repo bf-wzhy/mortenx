@@ -177,11 +177,20 @@ data: <json>
 
 ### 项目、文档与回收站
 
+项目会话共享项目工作区 `.mortenx/projects/{id}/workspace`，其中 `shared/` 为跨会话
+公共数据区域：项目公共上传文件、任一项目会话写入的 `shared/` 文件对所有项目会话可见
+（通过 `GET /api/threads/{id}/artifacts` 读取 `shared/<name>`，智能体也可用文件工具
+直接读写）。运行项目会话时系统提示会注入项目名称/说明/指令及公共文件清单。
+
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET/POST | `/api/projects` | 列表（`?include_archived=true&include_trashed=true`）/ 创建 `{name, description?, instructions?}` |
 | GET/PATCH/DELETE | `/api/projects/{id}` | 详情 / 更新 / 软删除进入回收站 |
 | POST | `/api/projects/{id}/archive`、`/restore` | 归档 / 恢复为 active |
+| GET/POST | `/api/projects/{id}/threads` | 项目会话列表 / 加入已有会话 `{thread_id}` 或新建会话 `{title?, metadata?}` |
+| DELETE | `/api/projects/{id}/threads/{thread_id}` | 将会话移出项目（`project_id` 置空） |
+| GET/POST | `/api/projects/{id}/uploads` | 项目公共数据区域文件列表 / 上传（multipart `files` 或 JSON `{name, content}` / `{files:[...]}`） |
+| DELETE | `/api/projects/{id}/uploads/{upload_id}` | 删除公共文件（同时移除磁盘文件与记录） |
 | GET/POST | `/api/projects/{id}/documents` | 文档列表 / 添加 `{name, content}`（summary 为首个非空行） |
 | GET/DELETE | `/api/projects/{id}/documents/{doc_id}` | 读取 / 移入回收站 |
 | GET | `/api/trash` | `{projects:[...], documents:[...]}` |
