@@ -215,6 +215,8 @@ impl Agent {
         tool_ctx.thread_id = ctx.thread_id.clone();
         tool_ctx.run_id = ctx.run_id.clone();
         tool_ctx.cancel = ctx.cancel.clone();
+        tool_ctx.todo = Some(ctx.todo.clone());
+        tool_ctx.sink = Some(ctx.sink.clone());
 
         loop {
             if ctx.turn >= ctx.max_turns {
@@ -231,6 +233,11 @@ impl Agent {
             ctx.turn += 1;
             turns = ctx.turn;
 
+            ctx.last_user_query = messages
+                .iter()
+                .rev()
+                .find(|m| m.role == Role::User)
+                .map(|m| m.text());
             // before_model hooks
             if let Err(e) = self.middlewares.before_model(&mut ctx, &mut messages).await {
                 status = RunStatus::Error;

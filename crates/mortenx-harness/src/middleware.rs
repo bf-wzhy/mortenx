@@ -3,8 +3,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use async_trait::async_trait;
-use mortenx_core::config::{LoopDetectionConfig, TokenBudgetConfig};
-use mortenx_core::{Message, MortenxError, Result, ToolCall, ToolResult, Usage};
+use mortenx_core::config::{LoopDetectionConfig, SummarizationConfig, TokenBudgetConfig};
+use mortenx_core::{Message, MortenxError, Result, TodoItem, ToolCall, ToolResult, Usage};
 use mortenx_llm::ModelResponse;
 use parking_lot::Mutex;
 use serde_json::{json, Value};
@@ -37,6 +37,8 @@ pub struct RunContext {
     pub workspace_root: Option<PathBuf>,
     pub dynamic_sections: Vec<String>,
     pub approver: Option<Arc<dyn ApprovalCallback>>,
+    pub todo: Arc<Mutex<Vec<TodoItem>>>,
+    pub last_user_query: Option<String>,
 }
 
 impl RunContext {
@@ -65,6 +67,8 @@ impl RunContext {
             workspace_root: None,
             dynamic_sections: Vec::new(),
             approver: None,
+            todo: Arc::new(Mutex::new(Vec::new())),
+            last_user_query: None,
         }
     }
 
@@ -374,6 +378,98 @@ impl Middleware for ApprovalMiddleware {
     }
 }
 
+/// Compacts old messages when the estimated context exceeds the configured budget.
+pub struct SummarizationMiddleware {
+    pub config: SummarizationConfig,
+}
+
+impl SummarizationMiddleware {
+    pub fn new(config: &SummarizationConfig) -> Self {
+        Self { config: config.clone() }
+    }
+}
+
+#[async_trait]
+impl Middleware for SummarizationMiddleware {
+    fn name(&self) -> &str {
+        "summarization"
+    }
+
+    async fn before_model(&self, ctx: &mut RunContext, messages: &mut Vec<Message>) -> Result<()> {
+        let result = crate::compaction::compact_messages(
+            messages,
+            self.config.max_context_tokens,
+            self.config.keep_last_messages,
+            self.config.max_summary_chars,
+        );
+        if result.compacted {
+            *messages = result.messages;
+            ctx.emit(crate::events::AgentEvent::Custom {
+                name: "context_compacted".into(),
+                data: json!({
+                    "summarized_messages": result.summarized,
+                    "estimated_tokens": crate::compaction::total_tokens(messages),
+                }),
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Derives a short conversation title from the first user turn and response.
+pub struct TitleMiddleware;
+
+pub fn derive_title(query: &str, response: &str) -> String {
+    fn clean(s: &str) -> String {
+        s.split_whitespace().collect::<Vec<_>>().join(" ")
+    }
+    let mut q = query.trim().to_string();
+    if let Some(rest) = q.strip_prefix('/') {
+        // Strip leading slash skill command.
+        if let Some(idx) = rest.find(char::is_whitespace) {
+            q = rest[idx..].trim().to_string();
+        } else {
+            q.clear();
+        }
+    }
+    let source = if !q.is_empty() {
+        q
+    } else {
+        response.lines().next().unwrap_or("").to_string()
+    };
+    let cleaned = clean(&source);
+    let title: String = cleaned.chars().take(40).collect();
+    let title = title.trim_end_matches(['.', '。', ',', '，', ':', '：']).trim().to_string();
+    if title.is_empty() {
+        "New Conversation".into()
+    } else if cleaned.chars().count() > 40 {
+        format!("{title}…")
+    } else {
+        title
+    }
+}
+
+#[async_trait]
+impl Middleware for TitleMiddleware {
+    fn name(&self) -> &str {
+        "title"
+    }
+
+    async fn after_model(&self, ctx: &mut RunContext, response: &mut ModelResponse) -> Result<()> {
+        if ctx.title.is_some() || ctx.turn != 1 {
+            return Ok(());
+        }
+        let query = ctx.last_user_query.clone().unwrap_or_default();
+        let title = derive_title(&query, &response.message.text());
+        ctx.title = Some(title.clone());
+        ctx.emit(crate::events::AgentEvent::Custom {
+            name: "title".into(),
+            data: json!({"title": title}),
+        });
+        Ok(())
+    }
+}
+
 /// Ordered middleware chain.
 #[derive(Clone, Default)]
 pub struct MiddlewareChain {
@@ -406,11 +502,16 @@ impl MiddlewareChain {
     }
 
     pub fn for_config(config: &mortenx_core::AppConfig) -> Self {
-        Self::default_chain_with_budget(
+        let mut chain = Self::default_chain_with_budget(
             &config.tools,
             &config.loop_detection,
             config.token_budget.clone(),
-        )
+        );
+        if config.summarization.enabled {
+            chain.insert_front(Arc::new(SummarizationMiddleware::new(&config.summarization)));
+        }
+        chain.push(Arc::new(TitleMiddleware));
+        chain
     }
 
     pub fn push(&mut self, mw: Arc<dyn Middleware>) {
@@ -558,4 +659,48 @@ mod tests {
         let mut ctx2 = RunContext::new("t", "r");
         assert!(matches!(never.before_tool(&mut ctx2, &risky).await.unwrap(), ToolDecision::Deny(_)));
     }
+
+    #[tokio::test]
+    async fn summarization_middleware_compacts_and_emits_event() {
+        use crate::events::CollectingSink;
+        let sink = Arc::new(CollectingSink::new());
+        let mut ctx = RunContext::new("t", "r");
+        ctx.sink = sink.clone();
+        let mw = SummarizationMiddleware::new(&SummarizationConfig {
+            enabled: true,
+            max_context_tokens: 50,
+            keep_last_messages: 2,
+            max_summary_chars: 500,
+        });
+        let mut msgs = vec![Message::system("system")];
+        for i in 0..6 {
+            msgs.push(Message::user(format!("old message {i} {}", "padding ".repeat(20))));
+        }
+        let before = msgs.len();
+        mw.before_model(&mut ctx, &mut msgs).await.unwrap();
+        assert!(msgs.len() < before);
+        assert!(sink.events().iter().any(|e| matches!(e, crate::events::AgentEvent::Custom { name, .. } if name == "context_compacted")));
+    }
+
+    #[tokio::test]
+    async fn title_middleware_derives_title_once() {
+        use crate::events::CollectingSink;
+        use mortenx_llm::ModelResponse;
+        let sink = Arc::new(CollectingSink::new());
+        let mut ctx = RunContext::new("t", "r");
+        ctx.sink = sink.clone();
+        ctx.turn = 1;
+        ctx.last_user_query = Some("/research explain rust ownership please".into());
+        let mut resp = ModelResponse::text("ok");
+        TitleMiddleware.after_model(&mut ctx, &mut resp).await.unwrap();
+        assert_eq!(ctx.title.as_deref(), Some("explain rust ownership please"));
+        assert!(sink.events().iter().any(|e| matches!(e, crate::events::AgentEvent::Custom { name, .. } if name == "title")));
+        // second turn does not overwrite
+        ctx.turn = 2;
+        ctx.last_user_query = Some("other".into());
+        TitleMiddleware.after_model(&mut ctx, &mut resp).await.unwrap();
+        assert_eq!(ctx.title.as_deref(), Some("explain rust ownership please"));
+        assert_eq!(derive_title("", ""), "New Conversation");
+    }
+
 }

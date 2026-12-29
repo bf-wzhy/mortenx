@@ -2,6 +2,7 @@
 //! skills, memory, subagents and MCP client.
 
 pub mod agent;
+pub mod compaction;
 pub mod events;
 pub mod fs;
 pub mod memory;
@@ -13,6 +14,7 @@ pub mod tools;
 
 pub use fs::{DirEntryInfo, GrepMatch};
 pub use agent::{Agent, AgentOutcome, AgentSettings};
+pub use compaction::{compact_messages, CompactionResult};
 pub use events::{AgentEvent, CollectingSink, EventSink};
 pub use memory::{MemoryEntry, MemoryStore};
 pub use skills::{parse_skill, render_skill, Skill, SkillStore};

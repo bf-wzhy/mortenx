@@ -13,10 +13,12 @@ use crate::sandbox::Workspace;
 pub mod fs;
 pub mod memory;
 pub mod shell;
+pub mod todo;
 
 pub use fs::{EditFileTool, GlobTool, GrepTool, ListDirTool, ReadFileTool, WriteFileTool};
 pub use memory::{RecallTool, RememberTool};
 pub use shell::ShellTool;
+pub use todo::TodoTool;
 
 /// Execution context passed to tools.
 #[derive(Clone)]
@@ -33,6 +35,8 @@ pub struct ToolContext {
     /// Optional per-run approval hook. Returns Ok(()) when approved.
     pub approver: Option<Arc<dyn ApprovalCallback>>,
     pub memory: Option<Arc<crate::memory::MemoryStore>>,
+    pub todo: Option<Arc<parking_lot::Mutex<Vec<mortenx_core::TodoItem>>>>,
+    pub sink: Option<Arc<dyn crate::events::EventSink>>,
 }
 
 impl ToolContext {
@@ -49,6 +53,8 @@ impl ToolContext {
             cancel: tokio_util::sync::CancellationToken::new(),
             approver: None,
             memory: None,
+            todo: None,
+            sink: None,
         }
     }
 
@@ -107,6 +113,7 @@ impl ToolRegistry {
         r.register(Arc::new(ShellTool));
         r.register(Arc::new(RememberTool));
         r.register(Arc::new(RecallTool));
+        r.register(Arc::new(TodoTool));
         r
     }
 
