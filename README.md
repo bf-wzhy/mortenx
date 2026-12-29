@@ -1,5 +1,7 @@
 # mortenx
 
+[![CI](https://github.com/bf-wzhy/mortenx/actions/workflows/ci.yml/badge.svg)](https://github.com/bf-wzhy/mortenx/actions/workflows/ci.yml)
+
 > 个人Vibe Coding项目
 
 `mortenx` 是一套可嵌入的 **agent harness SDK** + 一个内置的 **agent 管理编排应用（Gateway + CLI + Desktop Client）**。
@@ -77,7 +79,7 @@ curl -N -X POST http://127.0.0.1:8001/api/threads/<thread_id>/runs/stream \
 | [docs/CONFIG.md](docs/CONFIG.md) | `config.yaml` 配置参考 |
 | [docs/API.md](docs/API.md) | Gateway HTTP / SSE API 参考 |
 | [docs/DESKTOP.md](docs/DESKTOP.md) | 桌面端 Agent 应用规划、架构与使用方式 |
-| [docs/roadmap/](docs/roadmap/) | 24 个功能点的实现说明与测试清单（含桌面端 16–24） |
+| [docs/roadmap/](docs/roadmap/) | 26 个功能点的实现说明与测试清单（含桌面端 16–24、CI/CD 26） |
 
 ## 安全默认
 

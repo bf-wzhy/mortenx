@@ -1,0 +1,69 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_BACKTRACE: "1"
+
+jobs:
+  fmt:
+    name: Format (rustfmt)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          cache: true
+      - run: mise exec -- cargo fmt --all -- --check
+
+  sdk:
+    name: SDK & Gateway (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          cache: true
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.os }}-sdk
+      - name: Clippy (workspace excluding desktop)
+        run: mise exec -- cargo clippy --workspace --exclude mortenx-desktop --all-targets --locked -- -D warnings
+      - name: Test (workspace excluding desktop)
+        run: mise exec -- cargo test --workspace --exclude mortenx-desktop --locked
+
+  desktop:
+    name: Desktop (macOS gpui-kit)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: jdx/mise-action@v2
+        with:
+          cache: true
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: macos-desktop
+      - name: Clippy (desktop)
+        run: mise exec -- cargo clippy -p mortenx-desktop --all-targets --locked -- -D warnings
+      - name: Test (desktop bridge + headless UI)
+        run: mise exec -- cargo test -p mortenx-desktop --locked
+      - name: Build desktop binary
+        run: mise exec -- cargo build -p mortenx-desktop --locked
+      - name: Build CLI binary
+        run: mise exec -- cargo build -p mortenx-cli --locked
