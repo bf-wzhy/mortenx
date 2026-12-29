@@ -1,0 +1,28 @@
+[package]
+name = "mortenx-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+mortenx-core = { path = "../mortenx-core" }
+mortenx-harness = { path = "../mortenx-harness" }
+mortenx-llm = { path = "../mortenx-llm" }
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+async-trait.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+rusqlite.workspace = true
+chrono.workspace = true
+uuid.workspace = true
+parking_lot.workspace = true
+dashmap.workspace = true
+tracing.workspace = true
+futures.workspace = true
+async-stream.workspace = true
+
+[dev-dependencies]
+tokio.workspace = true
+tempfile = "3"

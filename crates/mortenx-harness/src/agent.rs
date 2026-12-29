@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use mortenx_core::config::{AgentConfig, ToolsConfig};
 use mortenx_core::{
-    AppConfig, Message, MortenxError, Result, Role, RunStatus, ToolCall, ToolResult, Usage,
+    AppConfig, Message, MortenxError, Result, Role, RunStatus, ToolResult, Usage,
 };
 use mortenx_llm::{ChatRequest, ModelProvider, ModelResponse};
 use serde_json::{json, Value};
@@ -178,6 +178,16 @@ impl Agent {
         agent
     }
 
+    /// Connect configured MCP servers and merge their tools into this agent's registry.
+    pub async fn register_mcp_servers(&mut self, config: &mortenx_core::config::McpAppConfig) -> Vec<String> {
+        let mut reg = (*self.registry).clone();
+        let names = crate::mcp::register_configured_servers(&mut reg, config).await;
+        if !names.is_empty() {
+            self.registry = Arc::new(reg);
+        }
+        names
+    }
+
     /// Run the agent on `initial_messages` (full conversation, may or may not include system).
     pub async fn run(&self, initial_messages: Vec<Message>, mut ctx: RunContext) -> AgentOutcome {
         // Sync run context with settings/defaults.
@@ -215,7 +225,7 @@ impl Agent {
         }
 
         let mut generated: Vec<Message> = Vec::new();
-        let mut status = RunStatus::Success;
+        let mut status: RunStatus = RunStatus::Success;
         let mut error: Option<String> = None;
         let mut turns = 0u32;
 

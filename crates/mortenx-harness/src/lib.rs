@@ -15,7 +15,7 @@ pub mod sandbox;
 pub mod tools;
 
 pub use fs::{DirEntryInfo, GrepMatch};
-pub use agent::{Agent, AgentOutcome, AgentSettings};
+pub use agent::{run_context, Agent, AgentOutcome, AgentSettings};
 pub use compaction::{compact_messages, CompactionResult};
 pub use events::{AgentEvent, CollectingSink, EventSink};
 pub use memory::{MemoryEntry, MemoryStore};

@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use mortenx_core::config::{SubagentsConfig, ToolsConfig};
-use mortenx_core::{Message, MortenxError, Result, RunStatus, ToolDefinition, Usage};
+use mortenx_core::{Message, MortenxError, Result, RunStatus, ToolCall, ToolDefinition, Usage};
 use mortenx_llm::ModelProvider;
 use serde_json::json;
 use tokio::sync::Semaphore;
