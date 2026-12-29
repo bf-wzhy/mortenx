@@ -620,3 +620,74 @@ async fn cancel_run_via_api() {
         .unwrap();
     assert_eq!(done.status, mortenx_core::RunStatus::Cancelled);
 }
+
+#[tokio::test]
+async fn thread_export_json_and_markdown() {
+    let (_d, app, _state) = setup();
+    let id = create_thread(&app, "Exportable").await;
+    let (status, _, _) = send(
+        &app,
+        json_req(
+            Method::POST,
+            &format!("/api/threads/{id}/runs/wait"),
+            json!({"input": "hello export"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, bytes) = send(
+        &app,
+        Request::builder()
+            .uri(format!("/api/threads/{id}/export"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body = parse_body(&bytes).await;
+    assert_eq!(body["thread"]["title"], "Exportable");
+    let roles: Vec<&str> = body["messages"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["role"].as_str())
+        .collect();
+    assert!(roles.contains(&"user"), "{roles:?}");
+    assert!(roles.contains(&"assistant"), "{roles:?}");
+    assert_eq!(
+        body["message_count"],
+        body["messages"].as_array().unwrap().len()
+    );
+    assert_eq!(body["runs"].as_array().unwrap().len(), 1);
+
+    let (status, headers, bytes) = send(
+        &app,
+        Request::builder()
+            .uri(format!("/api/threads/{id}/export?format=markdown"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(headers
+        .get("content-type")
+        .unwrap()
+        .to_str()
+        .unwrap()
+        .starts_with("text/markdown"));
+    let md = String::from_utf8(bytes).unwrap();
+    assert!(md.contains("# Exportable"));
+    assert!(md.contains("## User\n\nhello export"));
+    assert!(md.contains("[mock] hello export"));
+
+    let (status, _, _) = send(
+        &app,
+        Request::builder()
+            .uri(format!("/api/threads/{id}/export?format=pdf"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}

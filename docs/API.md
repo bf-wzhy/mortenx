@@ -29,6 +29,7 @@
 | DELETE | `/api/threads/{id}` | — | `{deleted:true, thread_id}`，同时清理线程目录 |
 | GET | `/api/threads/{id}/state` | — | `{values:{messages,title?,...}, next:[], config:{configurable:{thread_id}}}` |
 | POST | `/api/threads/{id}/history` | `{limit?, before?}` | `{checkpoints:[{thread_id,checkpoint_id,step,created_at,values}], history:[...]}` |
+| GET | `/api/threads/{id}/export?format=json\|markdown` | 导出会话：`json` 返回线程/消息/运行记录，`markdown` 返回 Markdown 转录文本（`text/markdown` 附件） |
 | GET | `/api/threads/{id}/goal` | — | `{thread_id, goal}` |
 | GET | `/api/threads/{id}/activity` | — | `{thread_id, run_count, status, last_run}` |
 

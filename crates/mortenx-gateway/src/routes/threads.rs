@@ -194,6 +194,47 @@ pub async fn get_thread_history(
     ))
 }
 
+/// `GET /api/threads/{id}/export?format=json|markdown`
+pub async fn export_thread(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Response, ApiError> {
+    let format = query
+        .get("format")
+        .map(|s| s.trim().to_ascii_lowercase())
+        .unwrap_or_else(|| "json".to_string());
+    let exported_at = mortenx_core::now_rfc3339();
+    match format.as_str() {
+        "json" => {
+            let export = mortenx_runtime::build_thread_export(state.store(), &id, &exported_at)?;
+            Ok(Json(export).into_response())
+        }
+        "markdown" | "md" => {
+            let markdown =
+                mortenx_runtime::export_thread_markdown(state.store(), &id, &exported_at)?;
+            Ok((
+                StatusCode::OK,
+                [
+                    (
+                        axum::http::header::CONTENT_TYPE,
+                        "text/markdown; charset=utf-8",
+                    ),
+                    (
+                        axum::http::header::CONTENT_DISPOSITION,
+                        "attachment; filename=\"thread-export.md\"",
+                    ),
+                ],
+                markdown,
+            )
+                .into_response())
+        }
+        other => Err(ApiError(MortenxError::InvalidInput(format!(
+            "unsupported export format `{other}`; expected `json` or `markdown`"
+        )))),
+    }
+}
+
 /// `GET /api/threads/{id}/goal`
 pub async fn get_thread_goal(
     State(state): State<AppState>,

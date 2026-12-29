@@ -1,9 +1,11 @@
 //! mortenx-runtime: persistence, run management, checkpoints and event streaming.
 
+pub mod export;
 pub mod manager;
 pub mod paths;
 pub mod store;
 
+pub use export::{build_thread_export, export_thread_markdown, render_markdown, visible_messages};
 pub use manager::{
     extract_messages, ProviderFactory, RunCreateRequest, RunManager, RunRequestConfig,
     StreamFrameEnvelope,
