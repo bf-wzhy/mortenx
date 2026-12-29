@@ -27,7 +27,7 @@ mise exec -- cargo run -p mortenx-desktop         # 启动桌面端 Agent 应用
 
 桌面应用基于 **gpui-kit**（GPUI Fast + gpui-component）与 mortenx harness/runtime：
 左侧线程/导航栏、Markdown 聊天与流式运行、Activity/Files 右侧面板、模型切换、
-Skills/Memory/Projects/Settings 管理视图、默认亮色与银灰色暗色主题；后台 worker 线程 + Tokio 运行时
+Skills/Memory/Projects/Settings 管理视图、默认亮色与卡片式银灰暗色主题；后台 worker 线程 + Tokio 运行时
 承载 harness，GPUI 主线程事件驱动渲染。规划见 [docs/DESKTOP.md](docs/DESKTOP.md)。
 
 网关示例：
@@ -75,7 +75,7 @@ curl -N -X POST http://127.0.0.1:8001/api/threads/<thread_id>/runs/stream \
 | [docs/CONFIG.md](docs/CONFIG.md) | `config.yaml` 配置参考 |
 | [docs/API.md](docs/API.md) | Gateway HTTP / SSE API 参考 |
 | [docs/DESKTOP.md](docs/DESKTOP.md) | 桌面端 Agent 应用规划、架构与使用方式 |
-| [docs/features/](docs/features/) | 20 个功能点的实现说明与测试清单（含桌面端 16–20） |
+| [docs/roadmap/](docs/roadmap/) | 23 个功能点的实现说明与测试清单（含桌面端 16–23） |
 
 ## 安全默认
 

@@ -638,9 +638,12 @@ impl MortenxApp {
             .w(px(272.))
             .h_full()
             .flex_shrink_0()
+            .rounded(px(16.))
+            .border_1()
+            .border_color(theme.border)
             .bg(theme.sidebar)
-            .border_r_1()
-            .border_color(theme.sidebar_border)
+            .shadow_sm()
+            .overflow_hidden()
             .text_color(theme.sidebar_foreground);
 
         // Brand header
@@ -852,6 +855,7 @@ impl MortenxApp {
                             .bg(theme.colors.list)
                             .border_1()
                             .border_color(theme.border)
+                            .shadow_xs()
                             .child(Icon::new(IconName::SquareTerminal).small().text_color(theme.muted_foreground))
                             .child(
                                 v_flex().gap_0().min_w_0().child(
@@ -970,6 +974,7 @@ impl MortenxApp {
                     .bg(theme.colors.list)
                     .border_1()
                     .border_color(theme.border)
+                    .shadow_xs()
                     .cursor_pointer()
                     .hover(|this| this.bg(theme.list_hover))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
@@ -1315,6 +1320,7 @@ impl MortenxApp {
                         .bg(theme.colors.list)
                         .border_1()
                         .border_color(theme.border)
+                        .shadow_xs()
                         .child(
                             h_flex().items_center().justify_between().child(
                                 div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("CURRENT RUN"),
@@ -1350,6 +1356,7 @@ impl MortenxApp {
                         .bg(theme.colors.list)
                         .border_1()
                         .border_color(theme.border)
+                        .shadow_xs()
                         .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("PLAN"));
                     for todo in &self.todos {
                         let mark = match todo.status.as_str() {
@@ -1474,6 +1481,7 @@ impl MortenxApp {
                             .bg(theme.colors.list)
                             .border_1()
                             .border_color(theme.border)
+                            .shadow_xs()
                             .child(
                                 h_flex().items_center().justify_between().child(
                                     div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).text_ellipsis().child(path),
@@ -1508,9 +1516,12 @@ impl MortenxApp {
             .w(px(336.))
             .h_full()
             .flex_shrink_0()
-            .bg(theme.sidebar)
-            .border_l_1()
+            .rounded(px(16.))
+            .border_1()
             .border_color(theme.border)
+            .bg(theme.sidebar)
+            .shadow_sm()
+            .overflow_hidden()
             .child(header)
             .child(body)
             .into_any_element()
@@ -1608,6 +1619,7 @@ impl MortenxApp {
                 .bg(theme.colors.list)
                 .border_1()
                 .border_color(theme.border)
+                .shadow_xs()
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child("Create skill"))
                 .child(Input::new(&self.skill_name).small())
                 .child(Input::new(&self.skill_desc).small())
@@ -1735,6 +1747,7 @@ impl MortenxApp {
                     .bg(theme.colors.list)
                     .border_1()
                     .border_color(theme.border)
+                    .shadow_xs()
                     .child(
                         h_flex().items_center().justify_between().child(
                             div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(format!("Skill · {}", skill.name)),
@@ -1817,6 +1830,7 @@ impl MortenxApp {
             .bg(theme.colors.list)
             .border_1()
             .border_color(theme.border)
+            .shadow_xs()
             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child("Add memory"))
             .child(
                 h_flex()
@@ -1864,6 +1878,7 @@ impl MortenxApp {
                         .bg(theme.colors.list)
                         .border_1()
                         .border_color(theme.border)
+                        .shadow_xs()
                         .child(Icon::new(IconName::MemoryStick).small().text_color(theme.primary))
                         .child(
                             v_flex()
@@ -1953,6 +1968,7 @@ impl MortenxApp {
                 .bg(theme.colors.list)
                 .border_1()
                 .border_color(theme.border)
+                .shadow_xs()
                 .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child("New project"))
                 .child(
                     h_flex()
@@ -2004,6 +2020,7 @@ impl MortenxApp {
                     .bg(theme.colors.list)
                     .border_1()
                     .border_color(theme.border)
+                    .shadow_xs()
                     .child(
                         div()
                             .size(px(34.))
@@ -2141,6 +2158,7 @@ impl MortenxApp {
             .bg(theme.colors.list)
             .border_1()
             .border_color(theme.border)
+            .shadow_xs()
             .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).pb_1().child(title.to_string()))
             .children(children)
             .into_any_element()
@@ -2276,16 +2294,30 @@ impl MortenxApp {
             SidebarView::Chats => self.render_chat(cx),
             _ => self.render_management_view(cx),
         };
+        // Main area floats as a rounded card above the slightly darker app background.
+        let main_card = v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .rounded(px(16.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.sidebar)
+            .shadow_sm()
+            .overflow_hidden()
+            .child(main)
+            .into_any_element();
         let content = if self.sidebar_view == SidebarView::Chats && self.right_panel_open {
             h_flex()
                 .flex_1()
                 .min_w_0()
                 .h_full()
-                .child(main)
+                .gap_3()
+                .child(main_card)
                 .child(self.render_right_panel(cx))
                 .into_any_element()
         } else {
-            h_flex().flex_1().min_w_0().h_full().child(main).into_any_element()
+            h_flex().flex_1().min_w_0().h_full().child(main_card).into_any_element()
         };
         h_flex()
             .size_full()
@@ -2293,6 +2325,8 @@ impl MortenxApp {
             .text_color(theme.foreground)
             .font_family(theme.font_family.clone())
             .text_size(px(14.))
+            .p_3()
+            .gap_3()
             .child(sidebar)
             .child(content)
             .into_any_element()
@@ -2315,14 +2349,18 @@ pub fn apply_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
     Theme::change(mode, window, cx);
     let dark = matches!(mode, ThemeMode::Dark);
     Theme::update(cx, |theme| {
+        // Generous rounded rectangles for cards and controls.
+        theme.radius = px(10.);
+        theme.radius_lg = px(16.);
         let c = &mut theme.colors;
         if dark {
-            // Lighter silver-gray dark mode (not black).
-            let background = rgb(0x343A44).into();
-            let sidebar = rgb(0x3F4652).into();
-            let surface = rgb(0x414854).into();
-            let surface_hover = rgb(0x4C5563).into();
-            let border = rgb(0x5B6575).into();
+            // Lighter silver-gray dark mode (not black): slightly darker app
+            // background with lighter card surfaces floating on top.
+            let background = rgb(0x2B3038).into();
+            let sidebar = rgb(0x3C4350).into();
+            let surface = rgb(0x444C5A).into();
+            let surface_hover = rgb(0x505A6A).into();
+            let border = rgb(0x576274).into();
             let fg = rgb(0xF2F5F9).into();
             let fg_muted = rgb(0xC6CED9).into();
             c.background = background;
@@ -2400,9 +2438,10 @@ pub fn apply_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
             c.switch = rgb(0x748093).into();
             c.switch_thumb = rgb(0xF6F8FB).into();
         } else {
-            // Bright silver-white light mode (default).
-            let background = rgb(0xF6F7F9).into();
-            let sidebar = rgb(0xECEFF3).into();
+            // Bright silver-white light mode (default): slightly darker app
+            // background with bright card surfaces floating on top.
+            let background = rgb(0xE6EAF0).into();
+            let sidebar = rgb(0xF7F9FB).into();
             let surface = rgb(0xFFFFFF).into();
             let surface_soft = rgb(0xF0F3F7).into();
             let surface_hover = rgb(0xE7ECF3).into();
@@ -2765,22 +2804,23 @@ mod tests {
             apply_theme(ThemeMode::Light, None, cx);
             let light = KitTheme::global(cx);
             assert!(!light.is_dark());
-            assert_eq!(light.colors.background, gpui_kit::rgb(0xF6F7F9).into());
-            assert_eq!(light.colors.sidebar, gpui_kit::rgb(0xECEFF3).into());
+            assert_eq!(light.colors.background, gpui_kit::rgb(0xE6EAF0).into());
+            assert_eq!(light.colors.sidebar, gpui_kit::rgb(0xF7F9FB).into());
 
             apply_theme(ThemeMode::Dark, None, cx);
             let dark = KitTheme::global(cx);
             assert!(dark.is_dark());
-            // Lighter silver-gray dark background (not near-black).
-            assert_eq!(dark.colors.background, gpui_kit::rgb(0x343A44).into());
-            assert_eq!(dark.colors.sidebar, gpui_kit::rgb(0x3F4652).into());
+            // Dark app background is slightly darker than floating card surfaces,
+            // but still a lighter silver-gray rather than near-black.
+            assert_eq!(dark.colors.background, gpui_kit::rgb(0x2B3038).into());
+            assert_eq!(dark.colors.sidebar, gpui_kit::rgb(0x3C4350).into());
 
             // Switching modes again re-applies our custom palettes instead of
             // falling back to gpui-component's built-in near-black dark theme.
             apply_theme(ThemeMode::Light, None, cx);
-            assert_eq!(KitTheme::global(cx).colors.background, gpui_kit::rgb(0xF6F7F9).into());
+            assert_eq!(KitTheme::global(cx).colors.background, gpui_kit::rgb(0xE6EAF0).into());
             apply_theme(ThemeMode::Dark, None, cx);
-            assert_eq!(KitTheme::global(cx).colors.background, gpui_kit::rgb(0x343A44).into());
+            assert_eq!(KitTheme::global(cx).colors.background, gpui_kit::rgb(0x2B3038).into());
         });
     }
 

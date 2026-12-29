@@ -52,5 +52,5 @@ mise exec -- cargo clippy --workspace --all-targets -- -D warnings
 ```
 
 全部测试通过，clippy 零告警。文档同步更新：`docs/CONFIG.md`、
-`config.example.yaml`、`docs/API.md`、`docs/features/02-llm.md`、`docs/PLAN.md`、
-`docs/features/14-release.md`。
+`config.example.yaml`、`docs/API.md`、`docs/roadmap/02-llm.md`、`docs/PLAN.md`、
+`docs/roadmap/14-release.md`。

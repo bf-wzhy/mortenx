@@ -99,6 +99,9 @@
 ## 5. 界面视觉规范
 
 - 间距 4/8/12/16/24px；圆角使用主题 `radius` / `radius_lg`
+- **卡片式布局**：根背景较暗（亮色 `#E6EAF0` / 暗色 `#2B3038`），侧边栏、主区域、
+  右侧面板为 16px 圆角卡片，带细边框与轻阴影，区域间 12px 间距；内层卡片使用更亮表面与 `shadow_xs`
+- 圆角规范：控件 10px（`theme.radius`），卡片 16px（`theme.radius_lg`）
 - 颜色全部来自主题 token（`cx.theme()`）以支持深浅主题：
   `background/sidebar/card/border/muted/muted_foreground/primary/primary_foreground/success/warning/danger`
 - 用户消息右对齐、primary 背景圆角气泡；助手消息左对齐、卡片/透明背景 +
@@ -124,7 +127,7 @@
 - `mise exec -- cargo check -p mortenx-desktop` 通过
 - 使用 mock 模型可完成：新建线程 → 发送消息 → 流式更新 → 标题/用量/产物显示 →
   取消运行；技能/记忆/项目可增删改查
-- 文档：`docs/DESKTOP.md`、`docs/features/16..20-*.md`、README 更新
+- 文档：`docs/DESKTOP.md`、`docs/roadmap/16..20-*.md`、README 更新
 
 ## 8. 实现状态与使用方式（已完成）
 
@@ -138,4 +141,4 @@
 - 右侧面板：Activity（状态/用量/Todo/时间线）、Files（产物列表/预览）
 - 测试：`crates/mortenx-desktop` 11 项（10 项类型与真实 worker 桥接集成 + 1 项
   gpui-kit headless UI 集成测试），全 workspace 测试与 clippy 零告警
-- 详细实现见 `docs/features/16-desktop-scaffold.md` ~ `20-desktop-tests-release.md`
+- 详细实现见 `docs/roadmap/16-desktop-scaffold.md` ~ `20-desktop-tests-release.md`

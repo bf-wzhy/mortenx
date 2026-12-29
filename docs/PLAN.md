@@ -77,7 +77,7 @@ mortenx/
 
 ## 5. 里程碑与提交计划
 
-每个条目 = 一个功能点 = 一次 Git 提交（源码 + 对应 `docs/features/*.md`）。
+每个条目 = 一个功能点 = 一次 Git 提交（源码 + 对应 `docs/roadmap/*.md`）。
 
 | # | 提交主题 | 主要交付 |
 | --- | --- | --- |
@@ -104,7 +104,7 @@ mortenx/
 - 使用 Mock 模型可以无网络完成一次完整 chat（工具调用 + 最终回答）。
 - Gateway 提供：`/health`、`/api/models`、线程 CRUD、run 创建/stream/wait/cancel、
   事件与历史查询、上传/产物、skills/memory/projects/scheduled-tasks 基础 API。
-- 每个功能提交均包含：实现源码、对应单元测试、`docs/features/*.md` 说明，并更新
+- 每个功能提交均包含：实现源码、对应单元测试、`docs/roadmap/*.md` 说明，并更新
   `FEATURE_MAP.md` 状态。
 
 ## 7. 验证方法
@@ -126,7 +126,7 @@ mortenx/
 ## 9. 执行结果（最终状态）
 
 全部 15 个提交（规划 + 14 个功能/发布提交）已完成，每个功能提交均包含源码、
-测试与对应 `docs/features/01..14-*.md` 文档：
+测试与对应 `docs/roadmap/01..14-*.md` 文档：
 
 - `cargo test --workspace`：全部通过（约 100+ 用例）
 - `cargo clippy --workspace --all-targets -- -D warnings`：零告警
@@ -137,11 +137,11 @@ mortenx/
 
 - 修复模型配置名称语义：`models[].name` 仅作为本系统内模型配置/展示名，
   传给上游 API 的请求体 `model` 字段使用 `models[].model`（见
-  `docs/features/15-fix-model-name.md`）。
+  `docs/roadmap/15-fix-model-name.md`）。
 
 ## 11. 桌面端扩展（后续里程碑）
 
 在 SDK/平台应用之上新增基于 **gpui-kit** 的原生桌面应用 `mortenx-desktop`，
 参考 deer-flow Web 应用实现聊天、流式运行、Activity/Files 面板及
 Skills/Memory/Projects/Settings 管理视图。规划见 `docs/DESKTOP.md`，
-实现与验证见 `docs/features/16..20-*.md`。
+实现与验证见 `docs/roadmap/16..20-*.md`。
