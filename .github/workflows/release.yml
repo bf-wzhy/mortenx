@@ -48,7 +48,7 @@ jobs:
           cp config.example.yaml "dist/${{ matrix.artifact }}/config.example.yaml"
           cp README.md "dist/${{ matrix.artifact }}/README.md"
           tar -czf "dist/${{ matrix.artifact }}.tar.gz" -C dist "${{ matrix.artifact }}"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: ${{ matrix.artifact }}
           path: dist/${{ matrix.artifact }}.tar.gz
@@ -75,7 +75,7 @@ jobs:
           cp target/release/mortenx-desktop "dist/mortenx-desktop-macos-arm64/mortenx-desktop"
           cp README.md "dist/mortenx-desktop-macos-arm64/README.md"
           tar -czf "dist/mortenx-desktop-macos-arm64.tar.gz" -C dist "mortenx-desktop-macos-arm64"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: mortenx-desktop-macos-arm64
           path: dist/mortenx-desktop-macos-arm64.tar.gz
