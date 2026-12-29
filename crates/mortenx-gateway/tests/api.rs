@@ -691,3 +691,63 @@ async fn thread_export_json_and_markdown() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[tokio::test]
+async fn thread_messages_list_pagination() {
+    let (_d, app, _state) = setup();
+    let id = create_thread(&app, "Messages").await;
+    let (status, _, _) = send(
+        &app,
+        json_req(
+            Method::POST,
+            &format!("/api/threads/{id}/runs/wait"),
+            json!({"input": "first question"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, bytes) = send(
+        &app,
+        Request::builder()
+            .uri(format!("/api/threads/{id}/messages"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body = parse_body(&bytes).await;
+    assert_eq!(body["thread_id"], id.as_str());
+    assert!(body["total"].as_u64().unwrap() >= 2);
+    let msgs = body["messages"].as_array().unwrap();
+    assert_eq!(msgs.len() as u64, body["total"].as_u64().unwrap());
+    assert!(msgs
+        .iter()
+        .any(|m| m["role"] == "user" && m["content"] == "first question"));
+    assert!(msgs.iter().any(|m| m["role"] == "assistant"));
+
+    let (status, _, bytes) = send(
+        &app,
+        Request::builder()
+            .uri(format!("/api/threads/{id}/messages?limit=1&offset=1"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let page = parse_body(&bytes).await;
+    assert_eq!(page["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(page["limit"], 1);
+    assert_eq!(page["offset"], 1);
+    assert_eq!(page["total"], body["total"]);
+
+    let (status, _, _) = send(
+        &app,
+        Request::builder()
+            .uri("/api/threads/thread_missing/messages")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}

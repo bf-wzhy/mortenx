@@ -7,3 +7,4 @@
 | 28 | 给已有会话改名 | CLI `threads rename` | ✅ | [28-cli-thread-rename.md](roadmap/28-cli-thread-rename.md) |
 | 29 | 想把会话导出保存或分享 | 线程导出 API（JSON / Markdown） | ✅ | [29-thread-export-api.md](roadmap/29-thread-export-api.md) |
 | 30 | 想在终端里直接导出会话文件 | CLI `threads export`（Markdown/JSON、`--output`） | ✅ | [30-cli-thread-export.md](roadmap/30-cli-thread-export.md) |
+| 31 | 想快速查看某个会话的历史消息 | 线程消息分页 API + CLI `threads messages` | ✅ | [31-thread-messages.md](roadmap/31-thread-messages.md) |

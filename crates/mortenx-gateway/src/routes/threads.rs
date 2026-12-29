@@ -194,6 +194,33 @@ pub async fn get_thread_history(
     ))
 }
 
+/// `GET /api/threads/{id}/messages?limit=&offset=`
+pub async fn list_thread_messages(
+    State(state): State<AppState>,
+    Path(id): Path<String>,
+    Query(query): Query<HashMap<String, String>>,
+) -> Result<Json<Value>, ApiError> {
+    let all = mortenx_runtime::visible_messages(state.store(), &id)?;
+    let total = all.len();
+    let limit = query
+        .get("limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(50)
+        .clamp(1, 200);
+    let offset = query
+        .get("offset")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    let messages: Vec<_> = all.into_iter().skip(offset).take(limit).collect();
+    Ok(Json(json!({
+        "thread_id": id,
+        "messages": messages,
+        "total": total,
+        "limit": limit,
+        "offset": offset,
+    })))
+}
+
 /// `GET /api/threads/{id}/export?format=json|markdown`
 pub async fn export_thread(
     State(state): State<AppState>,

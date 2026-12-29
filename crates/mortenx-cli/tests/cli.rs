@@ -239,3 +239,33 @@ fn threads_export_markdown_json_and_file() {
     assert!(!bad.status.success());
     assert!(stderr(&bad).contains("unsupported export format"));
 }
+
+#[test]
+fn threads_messages_shows_history_and_pagination() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(run_cli(dir.path(), &["init"]).status.success());
+    let run = run_cli(dir.path(), &["run", "remember this", "--json"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    let run_json: Value = serde_json::from_str(&stdout(&run)).unwrap();
+    let id = run_json["thread_id"].as_str().unwrap().to_string();
+
+    let out = run_cli(dir.path(), &["threads", "messages", &id]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    let text = stdout(&out);
+    assert!(text.contains("remember this"), "{text}");
+    assert!(text.contains("[user]"), "{text}");
+    assert!(text.contains("[assistant]"), "{text}");
+
+    let json_out = run_cli(
+        dir.path(),
+        &[
+            "threads", "messages", &id, "--limit", "1", "--offset", "1", "--json",
+        ],
+    );
+    assert!(json_out.status.success(), "{}", stderr(&json_out));
+    let page: Value = serde_json::from_str(&stdout(&json_out)).unwrap();
+    assert_eq!(page["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(page["limit"], 1);
+    assert_eq!(page["offset"], 1);
+    assert!(page["total"].as_u64().unwrap() >= 2);
+}

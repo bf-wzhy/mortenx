@@ -206,6 +206,16 @@ enum ThreadsCommand {
     Get { id: String },
     /// Rename a thread
     Rename { id: String, title: String },
+    /// Show non-hidden messages from the latest checkpoint
+    Messages {
+        id: String,
+        #[arg(long, default_value_t = 50)]
+        limit: usize,
+        #[arg(long, default_value_t = 0)]
+        offset: usize,
+        #[arg(long)]
+        json: bool,
+    },
     /// Export a thread as Markdown or JSON
     Export {
         id: String,
@@ -729,6 +739,46 @@ async fn cmd_threads(env: &Env, command: ThreadsCommand) -> Result<ExitCode> {
                 t.id,
                 t.title.unwrap_or_else(|| "(untitled)".into())
             );
+        }
+        ThreadsCommand::Messages {
+            id,
+            limit,
+            offset,
+            json: json_out,
+        } => {
+            let all = mortenx_runtime::visible_messages(manager.store(), &id)?;
+            let total = all.len();
+            let limit = limit.clamp(1, 200);
+            let messages: Vec<_> = all.into_iter().skip(offset).take(limit).collect();
+            if json_out {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "thread_id": id,
+                        "messages": messages,
+                        "total": total,
+                        "limit": limit,
+                        "offset": offset,
+                    }))?
+                );
+            } else if messages.is_empty() {
+                println!("no messages");
+            } else {
+                for m in messages {
+                    let text = m.text();
+                    let name = m
+                        .name
+                        .as_deref()
+                        .map(|n| format!(" ({n})"))
+                        .unwrap_or_default();
+                    let tool_note = if m.tool_calls.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" [{} tool call(s)]", m.tool_calls.len())
+                    };
+                    println!("[{}] {}{}: {}", m.role.as_str(), name, tool_note, text);
+                }
+            }
         }
         ThreadsCommand::Export { id, format, output } => {
             let exported_at = mortenx_core::now_rfc3339();
