@@ -895,6 +895,32 @@ dependencies = [
 ]
 
 [[package]]
+name = "mortenx-gateway"
+version = "0.1.0"
+dependencies = [
+ "async-stream",
+ "axum",
+ "bytes",
+ "chrono",
+ "futures",
+ "hex",
+ "mortenx-core",
+ "mortenx-harness",
+ "mortenx-runtime",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tower",
+ "tower-http",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
 name = "mortenx-harness"
 version = "0.1.0"
 dependencies = [
@@ -951,7 +977,6 @@ dependencies = [
  "tempfile",
  "thiserror",
  "tokio",
- "tokio-stream",
  "tokio-util",
  "tracing",
  "uuid",
@@ -1667,6 +1692,7 @@ dependencies = [
  "tower",
  "tower-layer",
  "tower-service",
+ "tracing",
  "url",
 ]
 
