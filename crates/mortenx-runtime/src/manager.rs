@@ -121,6 +121,11 @@ pub fn agent_event_to_run_event(event: &AgentEvent) -> (String, EventCategory, V
             EventCategory::Message,
             json!({"message": message, "metadata": metadata}),
         ),
+        AgentEvent::MessageDelta { delta, metadata } => (
+            "message.delta".into(),
+            EventCategory::Message,
+            json!({"delta": delta, "metadata": metadata}),
+        ),
         AgentEvent::Values { values } => (
             "state.values".into(),
             EventCategory::Outputs,
@@ -171,6 +176,18 @@ pub fn run_event_to_frame(event: &RunEvent) -> Option<StreamFrame> {
             Some(StreamFrame::new(
                 "messages-tuple",
                 json!([message, metadata]),
+            ))
+        }
+        "message.delta" => {
+            let delta = event.content.get("delta").cloned().unwrap_or(Value::Null);
+            let metadata = event
+                .content
+                .get("metadata")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            Some(StreamFrame::new(
+                "messages-tuple",
+                json!([{"role": "assistant", "content": delta}, metadata]),
             ))
         }
         "state.values" => {
@@ -992,6 +1009,7 @@ default_model: "local-alias"
             .unwrap();
         let types: Vec<&str> = events.iter().map(|e| e.event_type.as_str()).collect();
         assert!(types.contains(&"run.start"));
+        assert!(types.contains(&"message.delta"));
         assert!(types.contains(&"message.assistant"));
         assert!(types.contains(&"state.values"));
         assert!(types.contains(&"custom.title"));
@@ -1009,6 +1027,15 @@ default_model: "local-alias"
             .await;
         assert_eq!(frames.first().unwrap().event, "metadata");
         assert!(frames.iter().any(|f| f.event == "messages-tuple"));
+        // Token-level deltas are streamed as `messages-tuple` chunks flagged in metadata.
+        assert!(frames.iter().any(|f| {
+            f.event == "messages-tuple"
+                && f.data
+                    .get(1)
+                    .and_then(|m| m.get("delta"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+        }));
         assert!(frames.iter().any(|f| f.event == "values"));
         assert_eq!(frames.last().unwrap().event, "end");
         // After last seq, returns end frame from terminal status.

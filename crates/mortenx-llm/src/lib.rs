@@ -86,12 +86,35 @@ impl ModelResponse {
     }
 }
 
+/// Callback invoked for each incremental text chunk while streaming a response.
+pub type DeltaSink = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// Provider abstraction. Implementations must be cheaply cloneable/shareable.
 #[async_trait]
 pub trait ModelProvider: Send + Sync {
     fn provider_name(&self) -> &str;
     fn model_name(&self) -> &str;
     async fn chat(&self, request: ChatRequest) -> Result<ModelResponse>;
+
+    /// Streaming variant of [`Self::chat`].
+    ///
+    /// Calls `on_delta` for each incremental text chunk and returns the complete
+    /// normalized response once the stream finishes. The default implementation
+    /// falls back to the non-streaming [`Self::chat`] and emits the full text once.
+    async fn chat_stream(
+        &self,
+        request: ChatRequest,
+        on_delta: Option<DeltaSink>,
+    ) -> Result<ModelResponse> {
+        let response = self.chat(request).await?;
+        if let Some(sink) = on_delta {
+            let text = response.message.text();
+            if !text.is_empty() {
+                sink(&text);
+            }
+        }
+        Ok(response)
+    }
 }
 
 /// Retry/backoff configuration for transient model failures.
@@ -225,6 +248,35 @@ impl ModelProvider for MockProvider {
             .unwrap_or_default();
         Ok(ModelResponse::text(format!("[mock] {last}")))
     }
+
+    async fn chat_stream(
+        &self,
+        request: ChatRequest,
+        on_delta: Option<DeltaSink>,
+    ) -> Result<ModelResponse> {
+        let response = self.chat(request).await?;
+        if let Some(sink) = on_delta {
+            // Simulate token-level streaming by splitting text into small chunks.
+            let text = response.message.text();
+            for chunk in mock_delta_chunks(&text) {
+                sink(&chunk);
+                if self.delay_ms > 0 {
+                    tokio::time::sleep(Duration::from_millis(self.delay_ms.min(20))).await;
+                }
+            }
+        }
+        Ok(response)
+    }
+}
+
+/// Split text into small character chunks for mock streaming.
+fn mock_delta_chunks(text: &str) -> Vec<String> {
+    const CHUNK: usize = 4;
+    let chars: Vec<char> = text.chars().collect();
+    chars
+        .chunks(CHUNK)
+        .map(|c| c.iter().collect::<String>())
+        .collect()
 }
 
 /// Create a provider from model configuration.

@@ -117,7 +117,7 @@ data: <json>
 | --- | --- |
 | `metadata` | `{"run_id":"...","thread_id":"..."}` |
 | `values` | `{"messages":[...]}`（每轮模型/工具后的可见消息快照） |
-| `messages-tuple` | `[assistant_message, {"langgraph_node":"model","model":"..."}]`（完整消息，非增量 token） |
+| `messages-tuple` | `[assistant_message, {"langgraph_node":"model","model":"...","turn":1,"delta":true}]`（增量 token 片段；完整消息的 metadata 不含 `delta:true`） |
 | `updates` | `{"node":"model"\|"tools","update":{"messages":[...]}}` |
 | `custom` | `{"name":"title"\|"token_usage"\|"todo"\|"context_compacted"\|"tool_error"\|"approval_request"\|"mcp_tools"\|"tool_result","data":{...}}` |
 | `error` | `{"name":"RunError","message":"..."}` |
@@ -126,6 +126,10 @@ data: <json>
 流实现：先订阅广播再回放已持久化事件（按 `seq` 去重），随后推送实时帧；
 消费循环先排空已入队帧再检查终态，避免快速结束时丢帧。`?after_seq=N` 可从指定序号续传。
 创建流客户端提前断开且 `on_disconnect=cancel` 时运行会被取消。
+
+模型侧使用 SSE（`stream: true`）逐 token 消费上游响应，并经 `messages-tuple`
+增量帧实时推送给客户端；完整消息轮次结束后再发送完整 `messages-tuple` 与 `values` 快照。
+
 
 ### LangGraph 兼容别名
 

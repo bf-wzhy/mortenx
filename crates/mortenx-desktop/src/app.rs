@@ -341,6 +341,23 @@ impl MortenxApp {
                     self.message_scroll.scroll_to_bottom();
                 }
             }
+            WorkerEvent::TranscriptDelta { thread_id, delta } => {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    match self.messages.last_mut() {
+                        Some(last)
+                            if last.role == "assistant" && last.id == "streaming-assistant" =>
+                        {
+                            last.content.push_str(&delta);
+                        }
+                        _ => {
+                            let mut msg = UiMessage::streaming_assistant();
+                            msg.content = delta;
+                            self.messages.push(msg);
+                        }
+                    }
+                    self.message_scroll.scroll_to_bottom();
+                }
+            }
             WorkerEvent::RunStarted {
                 thread_id,
                 run_id,

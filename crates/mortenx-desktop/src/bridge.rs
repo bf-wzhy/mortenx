@@ -103,6 +103,11 @@ pub enum WorkerEvent {
         thread_id: String,
         messages: Vec<UiMessage>,
     },
+    /// Incremental assistant text delta for live token streaming.
+    TranscriptDelta {
+        thread_id: String,
+        delta: String,
+    },
     RunStarted {
         thread_id: String,
         run_id: String,
@@ -644,6 +649,28 @@ fn handle_stream_frame(
     last_usage: &mut Option<UsageInfo>,
 ) -> bool {
     match frame.event.as_str() {
+        "messages-tuple" => {
+            let metadata = frame.data.get(1).cloned().unwrap_or(Value::Null);
+            let is_delta = metadata
+                .get("delta")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            if is_delta {
+                let delta = frame
+                    .data
+                    .get(0)
+                    .and_then(|m| m.get("content"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("");
+                if !delta.is_empty() {
+                    worker.emit(WorkerEvent::TranscriptDelta {
+                        thread_id: thread_id.to_string(),
+                        delta: delta.to_string(),
+                    });
+                }
+            }
+            false
+        }
         "values" => {
             let messages = frame
                 .data

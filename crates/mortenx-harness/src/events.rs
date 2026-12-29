@@ -11,6 +11,8 @@ use serde_json::Value;
 pub enum AgentEvent {
     /// Full assistant message chunk (streamed as `messages-tuple`).
     Message { message: Message, metadata: Value },
+    /// Incremental assistant text delta emitted while the model streams tokens.
+    MessageDelta { delta: String, metadata: Value },
     /// Graph state snapshot (`values` stream mode).
     Values { values: Value },
     /// Node update (`updates` stream mode).

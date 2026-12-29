@@ -313,9 +313,24 @@ impl Agent {
 
             let cancel = ctx.cancel.clone();
             let provider = self.provider.clone();
+            let sink = ctx.sink.clone();
+            let delta_metadata = json!({
+                "langgraph_node": "model",
+                "model": ctx.model_name,
+                "turn": ctx.turn,
+                "delta": true,
+            });
+            let on_delta: mortenx_llm::DeltaSink = Arc::new(move |delta: &str| {
+                if !delta.is_empty() {
+                    sink.emit(AgentEvent::MessageDelta {
+                        delta: delta.to_string(),
+                        metadata: delta_metadata.clone(),
+                    });
+                }
+            });
             let result: Result<ModelResponse> = tokio::select! {
                 _ = cancel.cancelled() => Err(MortenxError::Cancelled("run cancelled".into())),
-                r = provider.chat(request) => r,
+                r = provider.chat_stream(request, Some(on_delta)) => r,
             };
 
             let mut response = match result {
@@ -346,7 +361,11 @@ impl Agent {
 
             ctx.emit(AgentEvent::Message {
                 message: assistant.clone(),
-                metadata: json!({"langgraph_node": "model", "model": ctx.model_name}),
+                metadata: json!({
+                    "langgraph_node": "model",
+                    "model": ctx.model_name,
+                    "turn": ctx.turn,
+                }),
             });
             ctx.emit(AgentEvent::Update {
                 node: "model".into(),

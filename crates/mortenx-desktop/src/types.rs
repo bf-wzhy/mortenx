@@ -68,6 +68,20 @@ impl UiMessage {
             is_error: false,
         }
     }
+
+    /// Placeholder assistant message that receives incremental stream deltas
+    /// until the next full transcript snapshot replaces it.
+    pub fn streaming_assistant() -> Self {
+        Self {
+            id: "streaming-assistant".into(),
+            role: "assistant".into(),
+            content: String::new(),
+            tool_calls: Vec::new(),
+            tool_name: None,
+            tool_call_id: None,
+            is_error: false,
+        }
+    }
 }
 
 pub fn ui_messages_from_core(messages: &[Message]) -> Vec<UiMessage> {
