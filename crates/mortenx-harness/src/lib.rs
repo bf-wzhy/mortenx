@@ -4,6 +4,8 @@
 pub mod agent;
 pub mod events;
 pub mod fs;
+pub mod memory;
+pub mod skills;
 pub mod middleware;
 pub mod prompt;
 pub mod sandbox;
@@ -12,6 +14,8 @@ pub mod tools;
 pub use fs::{DirEntryInfo, GrepMatch};
 pub use agent::{Agent, AgentOutcome, AgentSettings};
 pub use events::{AgentEvent, CollectingSink, EventSink};
+pub use memory::{MemoryEntry, MemoryStore};
+pub use skills::{parse_skill, render_skill, Skill, SkillStore};
 pub use middleware::{Middleware, MiddlewareChain, RunContext};
 pub use prompt::build_system_prompt;
 pub use sandbox::Workspace;

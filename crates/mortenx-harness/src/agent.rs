@@ -77,6 +77,8 @@ pub struct Agent {
     pub base_tool_context: ToolContext,
     pub settings: AgentSettings,
     pub tools_enabled: bool,
+    pub memory: Option<Arc<crate::memory::MemoryStore>>,
+    pub skills: Option<Arc<crate::skills::SkillStore>>,
 }
 
 impl Agent {
@@ -93,6 +95,32 @@ impl Agent {
             base_tool_context,
             settings,
             tools_enabled: true,
+            memory: None,
+            skills: None,
+        }
+    }
+
+    /// Enrich a run context with skill catalog/active skill and relevant memories.
+    pub fn enrich_context(&self, ctx: &mut RunContext, query: &str) {
+        if let Some(skills) = &self.skills {
+            let catalog = skills.catalog_section();
+            if !catalog.is_empty() {
+                ctx.dynamic_sections.push(catalog);
+            }
+            if let Some(active) = skills.active_from_query(query) {
+                ctx.dynamic_sections.push(format!(
+                    "## Active Skill: {}\n{}",
+                    active.name,
+                    active.body.trim()
+                ));
+            }
+        }
+        if let Some(memory) = &self.memory {
+            let hits = memory.search(query, 8);
+            let section = memory.render_section(&hits);
+            if !section.is_empty() {
+                ctx.dynamic_sections.push(section);
+            }
         }
     }
 
@@ -106,6 +134,7 @@ impl Agent {
         config: &AppConfig,
         provider: Arc<dyn ModelProvider>,
         workspace: Arc<Workspace>,
+        project_root: &Path,
         thread_id: impl Into<String>,
         run_id: impl Into<String>,
         model_name: Option<&str>,
@@ -115,8 +144,23 @@ impl Agent {
         let mut tool_ctx = ToolContext::new(workspace, thread_id, run_id).with_tool_config(&config.tools);
         let settings = AgentSettings::from_config(config, model_name, plan_mode_override);
         tool_ctx.default_timeout_secs = config.tools.shell_timeout_secs.max(30);
-        Self::new(provider, registry, tool_ctx, settings)
-            .with_middlewares(MiddlewareChain::for_config(config))
+        let mut agent = Self::new(provider, registry, tool_ctx, settings)
+            .with_middlewares(MiddlewareChain::for_config(config));
+        if config.memory.enabled {
+            let path = project_root.join(&config.memory.path);
+            let store = Arc::new(crate::memory::MemoryStore::new(
+                path,
+                config.memory.max_entries,
+                config.memory.max_entry_chars,
+            ));
+            agent.base_tool_context.memory = Some(store.clone());
+            agent.memory = Some(store);
+        }
+        if config.skills.enabled {
+            let store = crate::skills::SkillStore::from_config(&config.skills, project_root);
+            agent.skills = Some(Arc::new(store));
+        }
+        agent
     }
 
     /// Run the agent on `initial_messages` (full conversation, may or may not include system).
@@ -333,6 +377,7 @@ impl Agent {
             metadata: ctx.metadata.clone(),
         }
     }
+
 }
 
 /// Return messages visible to UI projections (excludes hidden messages).
@@ -533,4 +578,37 @@ mod tests {
         assert_eq!(outcome.status, RunStatus::Error);
         assert!(outcome.error.unwrap().contains("boom"));
     }
+
+    #[tokio::test]
+    async fn enrich_context_injects_skill_and_memory() {
+        let provider = Arc::new(MockProvider::new("mock-1"));
+        provider.push_text("ok");
+        let (_d, mut agent, sink) = setup(provider.clone());
+        agent.memory = Some(Arc::new(crate::memory::MemoryStore::in_memory(10)));
+        agent.memory.as_ref().unwrap().add("Project uses axum", Some("project".into())).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let store = crate::skills::SkillStore::new(vec![dir.path().join("skills")]);
+        store
+            .create(&crate::skills::Skill {
+                name: "research".into(),
+                description: "Research deeply".into(),
+                body: "Use multiple sources.".into(),
+                allowed_tools: vec![],
+                metadata: json!({}),
+                path: None,
+            })
+            .unwrap();
+        agent.skills = Some(Arc::new(store));
+        let mut ctx = run_context("t1", "r1", sink, tokio_util::sync::CancellationToken::new());
+        agent.enrich_context(&mut ctx, "/research how does axum work");
+        let outcome = agent.run(vec![Message::user("/research how does axum work")], ctx).await;
+        assert_eq!(outcome.status, RunStatus::Success);
+        let req = &provider.recorded_requests()[0];
+        let sys = req.messages[0].text();
+        assert!(sys.contains("Project uses axum"));
+        assert!(sys.contains("Active Skill: research"));
+        assert!(sys.contains("Use multiple sources."));
+        assert!(sys.contains("`research`: Research deeply"));
+    }
+
 }

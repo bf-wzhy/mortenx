@@ -169,10 +169,6 @@ impl Middleware for LoopDetectionMiddleware {
         Ok(ToolDecision::Allow)
     }
 
-    async fn after_tool(&self, ctx: &mut RunContext, result: &mut ToolResult) {
-        let sig = format!("{}:{}", result.name, canonical_json(&result.metadata));
-        let _ = sig;
-    }
 }
 
 /// Record tool call signatures after execution (separate from before_tool deny).

@@ -11,9 +11,11 @@ use serde_json::Value;
 use crate::sandbox::Workspace;
 
 pub mod fs;
+pub mod memory;
 pub mod shell;
 
 pub use fs::{EditFileTool, GlobTool, GrepTool, ListDirTool, ReadFileTool, WriteFileTool};
+pub use memory::{RecallTool, RememberTool};
 pub use shell::ShellTool;
 
 /// Execution context passed to tools.
@@ -30,6 +32,7 @@ pub struct ToolContext {
     pub cancel: tokio_util::sync::CancellationToken,
     /// Optional per-run approval hook. Returns Ok(()) when approved.
     pub approver: Option<Arc<dyn ApprovalCallback>>,
+    pub memory: Option<Arc<crate::memory::MemoryStore>>,
 }
 
 impl ToolContext {
@@ -45,6 +48,7 @@ impl ToolContext {
             default_timeout_secs: 60,
             cancel: tokio_util::sync::CancellationToken::new(),
             approver: None,
+            memory: None,
         }
     }
 
@@ -101,6 +105,8 @@ impl ToolRegistry {
         r.register(Arc::new(GlobTool));
         r.register(Arc::new(GrepTool));
         r.register(Arc::new(ShellTool));
+        r.register(Arc::new(RememberTool));
+        r.register(Arc::new(RecallTool));
         r
     }
 
