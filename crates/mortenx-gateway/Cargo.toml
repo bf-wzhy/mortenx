@@ -28,3 +28,4 @@ bytes.workspace = true
 [dev-dependencies]
 tokio.workspace = true
 tempfile = "3"
+mortenx-llm = { path = "../mortenx-llm" }

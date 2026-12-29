@@ -420,6 +420,28 @@ impl RunManager {
         Ok(run)
     }
 
+    /// Persist an event and broadcast its SSE frame to live subscribers.
+    pub fn publish_event(
+        &self,
+        thread_id: &str,
+        run_id: &str,
+        event_type: &str,
+        category: EventCategory,
+        content: Value,
+        metadata: Value,
+    ) -> Result<RunEvent> {
+        let stored = self.store.append_event(thread_id, run_id, event_type, category, content, metadata)?;
+        if let Some(frame) = run_event_to_frame(&stored) {
+            let _ = self.tx.send(StreamFrameEnvelope {
+                thread_id: thread_id.to_string(),
+                run_id: run_id.to_string(),
+                seq: stored.seq,
+                frame,
+            });
+        }
+        Ok(stored)
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn execute_run(
         self: Arc<Self>,
@@ -449,7 +471,7 @@ impl RunManager {
         let _ = &token;
         if let Err(e) = result {
             tracing::warn!(run_id = %run_id, error = %e, "run failed to execute");
-            let _ = self.store.append_event(
+            let _ = self.publish_event(
                 &thread_id,
                 &run_id,
                 "run.error",
@@ -458,7 +480,7 @@ impl RunManager {
                 json!({}),
             );
             let _ = self.store.finish_run(&run_id, RunStatus::Error, None, Some(&e.to_string()), None);
-            let _ = self.store.append_event(
+            let _ = self.publish_event(
                 &thread_id,
                 &run_id,
                 "run.end",
@@ -482,7 +504,7 @@ impl RunManager {
         token: CancellationToken,
     ) -> Result<()> {
         self.store.mark_run_running(run_id)?;
-        self.store.append_event(
+        self.publish_event(
             thread_id,
             run_id,
             "run.start",
@@ -512,7 +534,7 @@ impl RunManager {
         );
         let mcp_tools = agent.register_mcp_servers(&self.config.mcp).await;
         if !mcp_tools.is_empty() {
-            self.store.append_event(
+            self.publish_event(
                 thread_id,
                 run_id,
                 "custom.mcp",
@@ -590,7 +612,7 @@ impl RunManager {
             outcome.error.as_deref(),
             outcome.stop_reason.as_deref(),
         )?;
-        self.store.append_event(
+        self.publish_event(
             thread_id,
             run_id,
             "run.end",
@@ -684,6 +706,38 @@ impl RunManager {
                 return;
             }
             loop {
+                // 1. Drain any already-queued live frames first (avoids dropping
+                // buffered events when a run reaches terminal status quickly).
+                loop {
+                    match rx.try_recv() {
+                        Ok(env) => {
+                            if env.thread_id == thread_id && env.run_id == run_id && env.seq > last_seq {
+                                last_seq = env.seq;
+                                let is_end = env.frame.event == "end";
+                                yield Ok(env.frame);
+                                if is_end {
+                                    return;
+                                }
+                            }
+                        }
+                        Err(broadcast::error::TryRecvError::Lagged(_)) => {
+                            if let Ok(events) = manager.store.list_events(&thread_id, Some(&run_id), last_seq, 10_000) {
+                                for ev in events {
+                                    last_seq = last_seq.max(ev.seq);
+                                    if let Some(frame) = run_event_to_frame(&ev) {
+                                        let is_end = frame.event == "end";
+                                        yield Ok(frame);
+                                        if is_end {
+                                            return;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Err(_) => break,
+                    }
+                }
+                // 2. Check terminal status; replay any remaining persisted events first.
                 let status = match manager.store.get_run(&run_id) {
                     Ok(r) => r.status,
                     Err(e) => {
@@ -692,9 +746,19 @@ impl RunManager {
                     }
                 };
                 if status.is_terminal() {
-                    if !saw_end {
-                        yield Ok(StreamFrame::new("end", json!({"status": status.as_str()})));
+                    if let Ok(events) = manager.store.list_events(&thread_id, Some(&run_id), last_seq, 10_000) {
+                        for ev in events {
+                            last_seq = last_seq.max(ev.seq);
+                            if let Some(frame) = run_event_to_frame(&ev) {
+                                let is_end = frame.event == "end";
+                                yield Ok(frame);
+                                if is_end {
+                                    return;
+                                }
+                            }
+                        }
                     }
+                    yield Ok(StreamFrame::new("end", json!({"status": status.as_str()})));
                     return;
                 }
                 match tokio::time::timeout(Duration::from_secs(30), rx.recv()).await {

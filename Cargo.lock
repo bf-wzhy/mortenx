@@ -906,6 +906,7 @@ dependencies = [
  "hex",
  "mortenx-core",
  "mortenx-harness",
+ "mortenx-llm",
  "mortenx-runtime",
  "parking_lot",
  "serde",

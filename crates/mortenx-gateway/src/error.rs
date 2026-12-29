@@ -36,3 +36,21 @@ pub fn json_body<T: serde::de::DeserializeOwned>(
     serde_json::from_value(body.clone())
         .map_err(|e| ApiError(MortenxError::InvalidInput(format!("invalid {what}: {e}"))))
 }
+
+/// Parse a JSON request body; empty body is treated as `{}`.
+pub fn parse_json(bytes: &axum::body::Bytes) -> Result<serde_json::Value, ApiError> {
+    if bytes.is_empty() {
+        return Ok(serde_json::json!({}));
+    }
+    let value: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|e| ApiError(MortenxError::InvalidInput(format!("invalid JSON body: {e}"))))?;
+    if value.is_null() {
+        return Ok(serde_json::json!({}));
+    }
+    if !value.is_object() {
+        return Err(ApiError(MortenxError::InvalidInput(
+            "request body must be a JSON object".into(),
+        )));
+    }
+    Ok(value)
+}
