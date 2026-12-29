@@ -1,40 +1,44 @@
 # 功能对照矩阵（deer-flow → mortenx）
 
-状态图例：`✅ 已实现` / `🟡 部分实现` / `⬜ 未实现（非目标）`。每个里程碑完成后更新本表。
+状态图例：`✅ 已实现` / `🟡 部分实现` / `⬜ 未实现（非目标）`。
+所有 ✅/🟡 项均有对应源码、单元/集成测试与 `docs/features/*.md` 说明。
 
 | deer-flow 能力 | mortenx 对应 | 状态 | 说明 |
 | --- | --- | --- | --- |
-| AppConfig / config.yaml / 环境变量 | `mortenx-core::config` | ⬜ | 第 1 步 |
-| Message / ToolCall / ToolMessage | `mortenx-core::types` | ⬜ | 第 1 步 |
-| Run 事件信封与目录 | `mortenx-core::event` | ⬜ | 第 1 步 |
-| 模型工厂 / OpenAI-compatible 提供者 | `mortenx-llm` | ⬜ | 第 2 步 |
-| Mock 提供者（测试用） | `mortenx-llm::mock` | ⬜ | 第 2 步 |
-| 本地沙箱 / 路径约束 | `mortenx-harness::sandbox` | ⬜ | 第 3 步 |
-| 文件工具（read/write/edit/list/glob/grep） | `mortenx-harness::tools::fs` | ⬜ | 第 3 步 |
-| 受控 shell 工具 | `mortenx-harness::tools::shell` | ⬜ | 第 4 步 |
-| 工具注册表与 schema 校验 | `mortenx-harness::tools` | ⬜ | 第 4 步 |
-| Lead agent 循环 / 系统提示 | `mortenx-harness::agent` | ⬜ | 第 5 步 |
-| 中间件链（循环检测/错误处理/token 用量） | `mortenx-harness::middleware` | ⬜ | 第 5 步 |
-| Skills（SKILL.md 解析与激活） | `mortenx-harness::skills` | ⬜ | 第 6 步 |
-| Memory（持久记忆注入/更新） | `mortenx-harness::memory` | ⬜ | 第 6 步 |
-| 上下文压缩 / 自动标题 | `mortenx-harness::middleware` | ⬜ | 第 7 步 |
-| HITL 工具审批 | `mortenx-harness::approvals` | ⬜ | 第 7 步 |
-| 待办清单（plan mode） | `mortenx-harness::tools::todo` | ⬜ | 第 7 步 |
-| Subagents（task 工具） | `mortenx-harness::subagents` | ⬜ | 第 8 步 |
-| MCP stdio 客户端 | `mortenx-harness::mcp` | ⬜ | 第 8 步 |
-| SQLite 持久化 / checkpointer | `mortenx-runtime::store` | ⬜ | 第 9 步 |
-| RunManager / 取消 / 事件广播 | `mortenx-runtime::manager` | ⬜ | 第 9 步 |
-| Gateway `/api/threads` `/api/runs` | `mortenx-gateway` | ⬜ | 第 11 步 |
-| LangGraph 兼容别名 `/api/langgraph/*` | `mortenx-gateway` | ⬜ | 第 11 步 |
-| SSE 流式（values/messages/updates/custom/error/end） | `mortenx-gateway` | ⬜ | 第 11 步 |
-| 上传 / 产物 API | `mortenx-gateway` | ⬜ | 第 12 步 |
-| Skills / Memory API | `mortenx-gateway` | ⬜ | 第 12 步 |
-| Projects / Trash API | `mortenx-gateway` | ⬜ | 第 12 步 |
-| Scheduled tasks（基础 CRUD） | `mortenx-gateway` | ⬜ | 第 12 步 |
-| 鉴权（Bearer API Key） | `mortenx-gateway` | ⬜ | 第 10 步 |
-| CLI（init/doctor/serve/chat/...） | `mortenx-cli` | ⬜ | 第 13 步 |
+| AppConfig / config.yaml / 环境变量 | `mortenx-core::config` | ✅ | YAML + `$VAR`/`${VAR}` 展开 + 校验；见 01 |
+| Message / ToolCall / ToolMessage | `mortenx-core::types` | ✅ | 文本/多模态内容、tool_calls、Usage、token 估算；见 01 |
+| Run 事件信封与目录 | `mortenx-core::event` | ✅ | 信封字段对齐，核心事件类型；见 01/09 |
+| 模型工厂 / OpenAI-compatible 提供者 | `mortenx-llm::openai` | ✅ | chat/completions、工具调用、重试；见 02 |
+| Mock 提供者（测试用） | `mortenx-llm::MockProvider` | ✅ | 脚本响应、延迟、请求记录；见 02 |
+| 本地沙箱 / 路径约束 | `mortenx-harness::sandbox` | ✅ | canonicalize、拒绝 `..`/绝对/符号链接；见 03 |
+| 文件工具（read/write/edit/list/glob/grep） | `mortenx-harness::tools::fs` | ✅ | 参数 schema、结果截断；见 03/04 |
+| 受控 shell 工具 | `mortenx-harness::tools::shell` | ✅ | 默认禁用、allowlist、超时、取消；见 04 |
+| 工具注册表与 schema 校验 | `mortenx-harness::tools` | ✅ | 必填参数校验、并发执行、超时；见 04 |
+| Lead agent 循环 / 系统提示 | `mortenx-harness::agent` | ✅ | max_turns、取消、事件发射；见 05 |
+| 中间件链（循环检测/错误处理/token 用量/预算） | `mortenx-harness::middleware` | ✅ | before/after model & tool 钩子；见 05 |
+| Skills（SKILL.md 解析与激活） | `mortenx-harness::skills` | ✅ | frontmatter、目录发现、CRUD、斜杠激活、提示注入；见 06 |
+| Memory（持久记忆注入/更新） | `mortenx-harness::memory` | ✅ | JSON 持久化、关键词检索、remember/recall 工具；见 06 |
+| 上下文压缩 | `mortenx-harness::compaction` | ✅ | 确定性提取式摘要 + tool 配对边界；见 07 |
+| 自动标题 | `TitleMiddleware` | ✅ | 首轮启发式标题 + custom 事件；见 07 |
+| HITL 工具审批 | `ApprovalMiddleware` | ✅ | auto/always/never、规则 glob、回调；见 05/07 |
+| 待办清单（plan mode） | `mortenx-harness::tools::todo` | ✅ | todo 工具 + custom 事件；见 07 |
+| Subagents（task 工具） | `mortenx-harness::subagents` | 🟡 | 单层子智能体、并发信号量、工作区共享；无多类型/独立快照；见 08 |
+| MCP stdio 客户端 | `mortenx-harness::mcp` | 🟡 | initialize/list/call、工具适配、失败跳过；仅 stdio；见 08 |
+| SQLite 持久化 / checkpointer | `mortenx-runtime::store` | ✅ | 线程/运行/事件/检查点/项目/文档/上传/任务；见 09 |
+| RunManager / 取消 / 事件广播 | `mortenx-runtime::manager` | ✅ | 幂等、多任务策略、SSE 回放+实时、取消；见 09 |
+| Gateway 健康检查 / 模型 API | `mortenx-gateway` | ✅ | Bearer 鉴权、CORS、Trace-Id；见 10 |
+| Gateway `/api/threads` `/api/runs` | `mortenx-gateway` | ✅ | 线程 CRUD/搜索/状态/历史/目标/活动；见 11 |
+| LangGraph 兼容别名 `/api/langgraph/*` | `mortenx-gateway` | 🟡 | 核心线程/运行/流端点别名；非字节级完整兼容；见 11 |
+| SSE 流式（values/messages/updates/custom/error/end） | `mortenx-gateway` | 🟡 | 完整消息非增量 token 流；`stream_mode` 未过滤；见 11 |
+| 上传 / 产物 API | `mortenx-gateway` | 🟡 | multipart/JSON 上传、工作区产物读取/下载；无归档/交付校验；见 12 |
+| Skills / Memory API | `mortenx-gateway` | ✅ | CRUD、导出、检索、禁用 503；见 12 |
+| Projects / Trash API | `mortenx-gateway` | 🟡 | 项目/文档/归档/回收站/清除；无内容寻址与按天清理；见 12 |
+| Scheduled tasks | `mortenx-gateway` | 🟡 | CRUD + 手动触发；无 cron 后台调度；见 12 |
+| CLI（init/doctor/serve/run/chat/threads/skills） | `mortenx-cli` | ✅ | 见 13 |
+| 集成/端到端测试 | 各 crate `tests/` | ✅ | runtime/gateway/cli 全覆盖 100+ 用例；见 14 |
 | Next.js 前端 | — | ⬜ | 非目标 |
 | IM 渠道（Slack/飞书/Telegram...） | — | ⬜ | 非目标 |
-| 远程云沙箱 | — | ⬜ | 非目标 |
-| 知识库 / 检索索引 | — | ⬜ | 非目标 |
-| 企业鉴权 / OAuth / 复杂 RBAC | — | ⬜ | 非目标 |
+| 远程云沙箱（boxd/veFaaS/E2B...） | — | ⬜ | 非目标 |
+| 知识库 / 向量检索 | — | ⬜ | 非目标 |
+| 企业鉴权 / OAuth / 复杂 RBAC | — | ⬜ | 非目标（仅静态 API Key） |
+| PostgreSQL/Redis 多进程运行时 | — | ⬜ | 非目标（单机 SQLite + 进程内运行） |

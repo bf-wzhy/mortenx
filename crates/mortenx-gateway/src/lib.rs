@@ -26,7 +26,7 @@ pub fn build_router(state: AppState) -> Router {
     let trace_state = state.clone();
 
     let api = routes::api_router();
-    let app = Router::new()
+    Router::new()
         .route("/", get(root_handler))
         .route("/health", get(health_handler))
         .route("/api/health", get(health_handler))
@@ -36,8 +36,7 @@ pub fn build_router(state: AppState) -> Router {
         .layer(middleware::from_fn_with_state(trace_state, trace_middleware))
         .layer(middleware::from_fn_with_state(auth_state, auth_middleware))
         .layer(cors)
-        .layer(TraceLayer::new_for_http());
-    app
+        .layer(TraceLayer::new_for_http())
 }
 
 fn build_cors(state: &AppState) -> CorsLayer {

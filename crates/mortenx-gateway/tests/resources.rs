@@ -290,7 +290,7 @@ async fn skills_crud_and_export() {
     assert!(text.contains("New body"));
 
     // raw SKILL.md creation
-    let (status, _, bytes) = send(
+    let (_status, _, bytes) = send(
         &app,
         req_json(
             Method::POST,
@@ -299,10 +299,10 @@ async fn skills_crud_and_export() {
         ),
     )
     .await;
-    assert_eq!(status, StatusCode::OK);
+    assert_eq!(_status, StatusCode::OK);
     assert_eq!(parse(&bytes)["name"], "planner");
 
-    let (status, _, bytes) = send(
+    let (_status, _, bytes) = send(
         &app,
         Request::builder().uri("/api/skills").body(Body::empty()).unwrap(),
     )

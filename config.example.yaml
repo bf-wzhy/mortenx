@@ -1,0 +1,112 @@
+# mortenx example configuration — copy to config.yaml and customize.
+# String values support $VAR / ${VAR} environment variable expansion.
+config_version: 1
+
+server:
+  host: "127.0.0.1"
+  port: 8001
+  api_key: null                  # or "$MORTENX_API_KEY"; enables Bearer auth on /api/*
+  cors_origins: ["http://localhost:3000", "http://127.0.0.1:3000"]
+  max_body_bytes: 33554432
+
+log_level: info
+
+models:
+  - name: "mock"
+    display_name: "Mock Model (offline echo)"
+    provider: "mock"
+    model: "mock-1"
+    max_tokens: 4096
+    temperature: 0.7
+    supports_tools: true
+  - name: "deepseek"
+    display_name: "DeepSeek Chat"
+    provider: "openai"
+    model: "deepseek-chat"
+    base_url: "https://api.deepseek.com/v1"
+    api_key: "$DEEPSEEK_API_KEY"
+    max_tokens: 8192
+    temperature: 0.7
+    supports_tools: true
+
+default_model: "mock"
+
+agent:
+  name: "lead_agent"
+  max_turns: 50
+  max_output_tokens: 8192
+  tool_output_max_bytes: 16384
+  plan_mode: false
+  max_tool_calls_per_turn: 16
+
+tools:
+  shell_enabled: false           # enable bash tool explicitly
+  shell_timeout_secs: 30
+  shell_allowlist: []            # empty = any command (when shell enabled)
+  approval_mode: "auto"          # auto | always | never
+  approval_rules: []             # [{tool: "bash", argument_key: "command", patterns: ["rm -rf*"]}]
+  max_result_bytes: 16384
+  max_concurrent: 4
+
+sandbox:
+  root: ".mortenx/workspace"
+  allow_symlinks: false
+
+memory:
+  enabled: true
+  path: ".mortenx/memory.json"
+  max_entries: 200
+  inject_top_k: 8
+  max_entry_chars: 1000
+
+skills:
+  enabled: true
+  dirs: ["skills"]
+
+subagents:
+  enabled: true
+  max_concurrent: 3
+  max_turns: 20
+  max_depth: 2
+
+summarization:
+  enabled: true
+  max_context_tokens: 64000
+  keep_last_messages: 6
+  max_summary_chars: 4000
+
+loop_detection:
+  enabled: true
+  max_repeated_calls: 3
+  window: 12
+
+token_budget:
+  enabled: false
+  max_tokens: 200000
+  warn_threshold: 0.8
+  hard_stop_threshold: 1.0
+
+storage:
+  backend: "sqlite"
+  path: ".mortenx/mortenx.db"
+
+mcp:
+  servers: []
+  # - name: "filesystem"
+  #   command: "npx"
+  #   args: ["-y", "@modelcontextprotocol/server-filesystem", "."]
+  #   env: {}
+  #   enabled: true
+
+scheduler:
+  enabled: true
+  poll_interval_secs: 15
+
+projects:
+  trash_retention_days: 30
+  shelf_index_max_entries: 20
+  shelf_index_max_bytes: 4096
+
+auth:
+  enabled: false
+  api_keys: []

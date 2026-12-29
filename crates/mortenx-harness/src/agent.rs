@@ -130,6 +130,7 @@ impl Agent {
     }
 
     /// Construct an agent wired with default middleware and builtin tools from config.
+    #[allow(clippy::too_many_arguments)]
     pub fn from_config(
         config: &AppConfig,
         provider: Arc<dyn ModelProvider>,
@@ -225,7 +226,7 @@ impl Agent {
         }
 
         let mut generated: Vec<Message> = Vec::new();
-        let mut status: RunStatus = RunStatus::Success;
+        let status: RunStatus;
         let mut error: Option<String> = None;
         let mut turns = 0u32;
 
@@ -447,6 +448,7 @@ mod tests {
     use super::*;
     use crate::events::CollectingSink;
     use mortenx_core::config::LoopDetectionConfig;
+    use mortenx_core::ToolCall;
     use mortenx_llm::{MockProvider, ModelResponse};
     use serde_json::json;
     use std::sync::Arc;

@@ -198,7 +198,6 @@ pub fn registry_with_subagents(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::events::CollectingSink;
     use mortenx_core::config::{LoopDetectionConfig, SubagentsConfig, ToolsConfig};
     use mortenx_llm::MockProvider;
     use serde_json::json;

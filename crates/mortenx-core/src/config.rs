@@ -179,21 +179,16 @@ impl Default for ToolsConfig {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ApprovalMode {
     /// Allow safe tools; dangerous tools requested by model require configured policy.
+    #[default]
     Auto,
     /// Every tool call requires an external approval decision.
     Always,
     /// Dangerous tools are always denied.
     Never,
-}
-
-impl Default for ApprovalMode {
-    fn default() -> Self {
-        ApprovalMode::Auto
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -394,17 +389,11 @@ impl Default for ProjectsConfig {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AuthConfig {
     pub enabled: bool,
     pub api_keys: Vec<ApiKeyConfig>,
-}
-
-impl Default for AuthConfig {
-    fn default() -> Self {
-        Self { enabled: false, api_keys: Vec::new() }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
