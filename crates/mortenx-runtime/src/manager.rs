@@ -567,7 +567,9 @@ impl RunManager {
             }),
             token.clone(),
         );
-        ctx.model_name = model_name.to_string();
+        // `ctx.model_name` is the upstream wire model id resolved by AgentSettings;
+        // the local `models[].name` stays in the run record as `model_name`.
+        ctx.model_name = agent.settings.model_name.clone();
         ctx.thinking = thinking;
         ctx.plan_mode = plan_mode;
         if let Some(limit) = recursion_limit {
@@ -869,6 +871,45 @@ storage:
         assert!(extract_messages(&json!({"messages":[]})).is_err());
         assert!(extract_messages(&json!({})).is_err());
         assert!(extract_messages(&json!({"messages":[{"role":"bogus","content":"x"}]})).is_err());
+    }
+
+    #[tokio::test]
+    async fn config_name_is_local_and_model_field_is_sent_upstream() {
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = mortenx_core::config::parse_config_str(
+            r#"
+models:
+  - name: "local-alias"
+    provider: "mock"
+    model: "upstream-model-42"
+default_model: "local-alias"
+"#,
+        )
+        .unwrap();
+        let provider = Arc::new(MockProvider::new("upstream-model-42"));
+        provider.push_text("ok");
+        let seen_cfg = Arc::new(parking_lot::Mutex::new(Vec::<String>::new()));
+        let seen_cfg2 = seen_cfg.clone();
+        let p2 = provider.clone();
+        let factory: ProviderFactory = Arc::new(move |model_cfg: &ModelConfig| {
+            seen_cfg2
+                .lock()
+                .push(format!("{}|{}", model_cfg.name, model_cfg.model));
+            Ok(p2.clone())
+        });
+        let manager = Arc::new(RunManager::new(cfg, dir.path()).unwrap().with_provider_factory(factory));
+        let thread = manager.create_thread(NewThread::default()).unwrap();
+        let run = manager.create_run(&thread.id, req("hello"), None).unwrap();
+        let done = manager.wait_run(&run.id, Some(Duration::from_secs(5))).await.unwrap();
+        assert_eq!(done.status, RunStatus::Success);
+        // Run record keeps the local configured name for display/selection.
+        assert_eq!(done.model_name.as_deref(), Some("local-alias"));
+        // Provider factory received the full config entry.
+        assert_eq!(seen_cfg.lock().as_slice(), ["local-alias|upstream-model-42"]);
+        // The model request carries the upstream `model` field, never the local name.
+        let reqs = provider.recorded_requests();
+        assert_eq!(reqs.len(), 1);
+        assert_eq!(reqs[0].model, "upstream-model-42");
     }
 
     #[tokio::test]

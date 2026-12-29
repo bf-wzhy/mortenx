@@ -89,6 +89,7 @@ impl SubagentRunner {
 
         let tool_ctx = ToolContext::new(self.workspace.clone(), "subagent", "subagent");
         let settings = AgentSettings {
+            model_config_name: self.model_name.clone(),
             model_name: self.model_name.clone(),
             max_turns: self.max_turns,
             max_tool_calls_per_turn: 8,

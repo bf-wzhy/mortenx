@@ -17,6 +17,9 @@ use crate::tools::{ToolContext, ToolRegistry};
 /// Settings for a single agent instance.
 #[derive(Debug, Clone)]
 pub struct AgentSettings {
+    /// Local model configuration name (`models[].name`) used for selection/display.
+    pub model_config_name: String,
+    /// Upstream model identifier (`models[].model`) sent to the cloud provider.
     pub model_name: String,
     pub max_turns: u32,
     pub max_tool_calls_per_turn: u32,
@@ -30,9 +33,14 @@ pub struct AgentSettings {
 
 impl AgentSettings {
     pub fn from_config(config: &AppConfig, model_name: Option<&str>, plan_mode_override: Option<bool>) -> Self {
-        let model = config
-            .model(model_name)
+        // `models[].name` is the local configuration/display name, while
+        // `models[].model` is the identifier sent to the upstream API.
+        let selected = config.model(model_name);
+        let model_config_name = selected
             .map(|m| m.name.clone())
+            .unwrap_or_else(|| model_name.unwrap_or("mock").to_string());
+        let wire_model = selected
+            .map(|m| m.model.clone())
             .unwrap_or_else(|| model_name.unwrap_or("mock").to_string());
         let mut agent_cfg = config.agent.clone();
         if let Some(pm) = plan_mode_override {
@@ -40,7 +48,8 @@ impl AgentSettings {
         }
         let system_prompt = build_system_prompt(&agent_cfg, &[]);
         Self {
-            model_name: model,
+            model_config_name,
+            model_name: wire_model,
             max_turns: agent_cfg.max_turns,
             max_tool_calls_per_turn: agent_cfg.max_tool_calls_per_turn.max(1),
             max_output_tokens: agent_cfg.max_output_tokens,
@@ -458,6 +467,7 @@ mod tests {
         let ws = Arc::new(Workspace::new(dir.path()).unwrap());
         let tool_ctx = ToolContext::new(ws, "t1", "r1");
         let settings = AgentSettings {
+            model_config_name: "mock".into(),
             model_name: "mock-1".into(),
             max_turns: 5,
             max_tool_calls_per_turn: 8,
@@ -481,6 +491,35 @@ mod tests {
     async fn run_agent(agent: &Agent, sink: Arc<CollectingSink>, user: &str) -> AgentOutcome {
         let ctx = run_context("t1", "r1", sink, tokio_util::sync::CancellationToken::new());
         agent.run(vec![Message::user(user)], ctx).await
+    }
+
+    #[tokio::test]
+    async fn from_config_uses_wire_model_not_local_name() {
+        use mortenx_core::config::parse_config_str;
+        let yaml = r#"
+models:
+  - name: "local-display-name"
+    provider: "mock"
+    model: "cloud-wire-model-v1"
+default_model: "local-display-name"
+"#;
+        let cfg = parse_config_str(yaml).unwrap();
+        let settings = AgentSettings::from_config(&cfg, Some("local-display-name"), None);
+        assert_eq!(settings.model_config_name, "local-display-name");
+        assert_eq!(settings.model_name, "cloud-wire-model-v1");
+
+        let provider = Arc::new(MockProvider::new("cloud-wire-model-v1"));
+        provider.push_text("ok");
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Arc::new(Workspace::new(dir.path()).unwrap());
+        let tool_ctx = ToolContext::new(ws, "t", "r");
+        let agent = Agent::new(provider.clone(), Arc::new(ToolRegistry::with_builtins()), tool_ctx, settings);
+        let sink = Arc::new(CollectingSink::new());
+        let ctx = run_context("t", "r", sink, tokio_util::sync::CancellationToken::new());
+        let outcome = agent.run(vec![Message::user("hi")], ctx).await;
+        assert_eq!(outcome.status, RunStatus::Success);
+        let reqs = provider.recorded_requests();
+        assert_eq!(reqs[0].model, "cloud-wire-model-v1");
     }
 
     #[tokio::test]

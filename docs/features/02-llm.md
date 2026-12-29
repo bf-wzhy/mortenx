@@ -40,3 +40,11 @@ Chat Completions 适配、重试与离线 Mock。
   circuit breaker、请求限流（RPM/TPM）。
 - 暂未实现流式 SSE 增量（`stream: true`）；当前由网关在模型返回后发出 `messages-tuple`
   帧，后续可扩展 provider 流式接口。
+
+## 修复补充：模型配置名与上游模型字段
+
+- `ModelConfig.name` 仅作为本系统内的模型配置/展示名（选择模型、运行记录、API 列表）。
+- `OpenAiProvider::build_body` 固定使用 `ModelConfig.model` 作为请求体 `"model"` 字段，
+  即使调用方 `ChatRequest.model` 传入的是本地配置名，也不会把本地名称发给云端模型。
+- 对应回归测试见 `mortenx-llm::openai::build_body_uses_configured_model_field_not_local_name`、
+  `mortenx-harness` 与 `mortenx-runtime`（详见功能 15）。

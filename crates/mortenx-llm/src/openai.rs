@@ -45,8 +45,11 @@ impl OpenAiProvider {
     /// Build the request JSON body for a chat completion call.
     pub fn build_body(&self, request: &ChatRequest) -> Value {
         let messages: Vec<Value> = request.messages.iter().map(message_to_openai).collect();
+        // The configured `models[].model` is the upstream model identifier;
+        // `request.model` may carry a local configuration/display name, so the
+        // provider always sends its own configured wire model.
         let mut body = json!({
-            "model": request.model,
+            "model": self.model,
             "messages": messages,
             "stream": false,
         });
@@ -281,6 +284,17 @@ mod tests {
         assert_eq!(body["tools"][0]["function"]["name"], "read_file");
         assert_eq!(body["max_tokens"], 100);
         assert_eq!(body["stream"], false);
+    }
+
+    #[test]
+    fn build_body_uses_configured_model_field_not_local_name() {
+        let mut c = cfg();
+        c.name = "local-display-name".into();
+        c.model = "cloud-wire-model".into();
+        let provider = OpenAiProvider::from_config(&c).unwrap();
+        let req = ChatRequest::new("local-display-name", vec![Message::user("hi")]);
+        let body = provider.build_body(&req);
+        assert_eq!(body["model"], "cloud-wire-model");
     }
 
     #[test]

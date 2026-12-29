@@ -132,3 +132,9 @@ mortenx/
 - `cargo clippy --workspace --all-targets -- -D warnings`：零告警
 - CLI 与网关均可离线使用 Mock 模型端到端运行
 - 与 deer-flow 的差异与未实现项见 `docs/FEATURE_MAP.md` 与各功能文档“与 deer-flow 的差异”章节
+
+## 10. 修复记录
+
+- 修复模型配置名称语义：`models[].name` 仅作为本系统内模型配置/展示名，
+  传给上游 API 的请求体 `model` 字段使用 `models[].model`（见
+  `docs/features/15-fix-model-name.md`）。

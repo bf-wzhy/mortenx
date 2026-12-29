@@ -60,7 +60,10 @@
 - `multitask_strategy`：`reject`（默认，线程有活跃运行时 409）、`interrupt`、`rollback`。
 - `Idempotency-Key` 请求头（≤255 字符）：同线程同键同输入复用已有运行；输入不同 409。
 - 模型解析顺序：`config.configurable.model_name` → `config.context.model_name` →
-  请求 `context.model_name` → `default_model`。
+  请求 `context.model_name` → `default_model`。这些值匹配的是配置中的本地
+  `models[].name`（或 `display_name`）；真正发送给上游 API 的 `model` 字段始终取
+  所选配置的 `models[].model`。运行记录的 `model_name` 保留本地配置名，`/api/models`
+  同时返回本地 `name` 与上游 `model`。
 - 运行状态：`pending | running | success | error | cancelled | interrupted`。
 
 | 方法 | 路径 | 说明 |

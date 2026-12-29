@@ -35,9 +35,9 @@ cargo run -p mortenx-cli -- run "hello"
 | 层 | 测试位置 | 数量 |
 | --- | --- | --- |
 | core 单元测试 | `crates/mortenx-core` | 5 |
-| llm 单元测试（含本地 axum 假 OpenAI 服务） | `crates/mortenx-llm` | 11 |
-| harness 单元测试（沙箱/工具/agent/中间件/compaction/skills/memory/subagent/MCP） | `crates/mortenx-harness` | 53 |
-| runtime 单元测试（store + manager 全链路） | `crates/mortenx-runtime` | 14 |
+| llm 单元测试（含本地 axum 假 OpenAI 服务） | `crates/mortenx-llm` | 12 |
+| harness 单元测试（沙箱/工具/agent/中间件/compaction/skills/memory/subagent/MCP） | `crates/mortenx-harness` | 54 |
+| runtime 单元测试（store + manager 全链路） | `crates/mortenx-runtime` | 15 |
 | gateway 单元测试（health/auth/CORS） | `crates/mortenx-gateway` | 3 |
 | gateway API 集成测试（线程/运行/SSE/错误） | `crates/mortenx-gateway/tests/api.rs` | 6 |
 | gateway 资源集成测试（上传/产物/技能/记忆/项目/任务） | `crates/mortenx-gateway/tests/resources.rs` | 6 |

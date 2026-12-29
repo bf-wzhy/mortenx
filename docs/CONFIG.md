@@ -102,12 +102,42 @@ projects:
   shelf_index_max_bytes: 4096
 ```
 
+
+## 模型名称与上游模型字段（重要）
+
+- `models[].name`：**本系统范围内的模型配置名/展示名**。用于 `default_model`、
+  请求 `config.configurable.model_name`、`/api/models` 列表与运行记录
+  `model_name`，也用于模型选择与日志展示。
+- `models[].model`：**传给云端/上游模型 API 的真实模型标识**（如
+  `deepseek-chat`、`gpt-4o-mini`），最终作为 OpenAI-compatible 请求体中的
+  `"model"` 字段发送。
+
+示例：
+
+```yaml
+models:
+  - name: "deepseek-chat"        # 本地/展示名（可在 UI 与 API 中引用）
+    provider: "openai"
+    model: "deepseek-chat"       # 实际发给 DeepSeek API 的 model 字段
+```
+
+两者可以不同，例如：
+
+```yaml
+models:
+  - name: "fast"                 # 本系统内引用名
+    provider: "openai"
+    model: "gpt-4o-mini"         # 实际发送给上游的模型标识
+```
+
 ## 字段说明
 
 | 字段 | 默认值 | 说明 |
 | --- | --- | --- |
 | `server.host` / `server.port` | `127.0.0.1` / `8001` | 网关监听地址 |
 | `server.api_key` | `null` | 设置后启用 Bearer 鉴权 |
+| `models[].name` | — | 本系统范围内的模型配置/展示名（用于选择和展示） |
+| `models[].model` | — | 传给上游/云端 API 的真实模型标识（请求体 `model` 字段） |
 | `default_model` | 第一个模型 | 默认模型名 |
 | `agent.max_turns` | `50` | 单次 run 最大模型调用轮数 |
 | `agent.plan_mode` | `false` | 启用 todo 工具 |

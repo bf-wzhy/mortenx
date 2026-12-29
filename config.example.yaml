@@ -12,6 +12,8 @@ server:
 log_level: info
 
 models:
+  # `name` is the local configuration/display name used by mortenx;
+  # `model` is the upstream model identifier sent to the provider API.
   - name: "mock"
     display_name: "Mock Model (offline echo)"
     provider: "mock"
