@@ -386,6 +386,166 @@ pub fn path_display(path: &Path) -> String {
     path.display().to_string()
 }
 
+/// Global search hit shown in the Search view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchResultItem {
+    pub thread_id: String,
+    pub title: String,
+    pub snippet: String,
+    pub matched_in: Vec<String>,
+    pub updated_at: String,
+}
+
+impl SearchResultItem {
+    pub fn from_value(v: &Value) -> Option<Self> {
+        let thread_id = v.get("thread_id")?.as_str()?.to_string();
+        let title = v
+            .get("title")
+            .and_then(|t| t.as_str())
+            .unwrap_or("")
+            .to_string();
+        let snippet = v
+            .get("snippet")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
+        let matched_in = v
+            .get("matched_in")
+            .and_then(|m| m.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|x| x.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let updated_at = v
+            .get("updated_at")
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string();
+        Some(Self {
+            thread_id,
+            title,
+            snippet,
+            matched_in,
+            updated_at,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ModelUsage {
+    pub model_name: String,
+    pub runs: i64,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+}
+
+/// Workspace statistics view-model parsed from `SqliteStore::stats()`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct StatsView {
+    pub threads: i64,
+    pub runs_total: i64,
+    pub runs_active: i64,
+    pub runs_by_status: Vec<(String, i64)>,
+    pub input_tokens: u64,
+    pub output_tokens: u64,
+    pub total_tokens: u64,
+    pub events: i64,
+    pub checkpoints: i64,
+    pub projects_active: i64,
+    pub projects_archived: i64,
+    pub projects_trashed: i64,
+    pub tasks_total: i64,
+    pub tasks_enabled: i64,
+    pub models: Vec<ModelUsage>,
+}
+
+impl StatsView {
+    pub fn from_value(v: &Value) -> Self {
+        let i = |val: Option<&Value>| val.and_then(|x| x.as_i64()).unwrap_or(0);
+        let u = |val: Option<&Value>| val.and_then(|x| x.as_u64()).unwrap_or(0);
+        let by_status = v["runs"]["by_status"]
+            .as_object()
+            .map(|map| {
+                map.iter()
+                    .map(|(k, val)| (k.clone(), val.as_i64().unwrap_or(0)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let models = v["models"]
+            .as_array()
+            .map(|arr| {
+                arr.iter()
+                    .map(|m| ModelUsage {
+                        model_name: m
+                            .get("model_name")
+                            .and_then(|x| x.as_str())
+                            .unwrap_or("(unknown)")
+                            .to_string(),
+                        runs: m.get("runs").and_then(|x| x.as_i64()).unwrap_or(0),
+                        input_tokens: m.get("input_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
+                        output_tokens: m.get("output_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
+                        total_tokens: m.get("total_tokens").and_then(|x| x.as_u64()).unwrap_or(0),
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        Self {
+            threads: i(v.get("threads")),
+            runs_total: i(v.get("runs").and_then(|r| r.get("total"))),
+            runs_active: i(v.get("runs").and_then(|r| r.get("active"))),
+            runs_by_status: by_status,
+            input_tokens: u(v.get("tokens").and_then(|t| t.get("input"))),
+            output_tokens: u(v.get("tokens").and_then(|t| t.get("output"))),
+            total_tokens: u(v.get("tokens").and_then(|t| t.get("total"))),
+            events: i(v.get("events")),
+            checkpoints: i(v.get("checkpoints")),
+            projects_active: i(v.get("projects").and_then(|p| p.get("active"))),
+            projects_archived: i(v.get("projects").and_then(|p| p.get("archived"))),
+            projects_trashed: i(v.get("projects").and_then(|p| p.get("trashed"))),
+            tasks_total: i(v.get("scheduled_tasks").and_then(|t| t.get("total"))),
+            tasks_enabled: i(v.get("scheduled_tasks").and_then(|t| t.get("enabled"))),
+            models,
+        }
+    }
+}
+
+/// Scheduled task row shown in the Tasks view.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TaskItem {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub schedule: String,
+    pub enabled: bool,
+    pub prompt: String,
+    pub thread_id: Option<String>,
+    pub model_name: Option<String>,
+    pub next_run_at: Option<String>,
+    pub last_run_at: Option<String>,
+    pub last_status: Option<String>,
+}
+
+impl From<&mortenx_runtime::ScheduledTask> for TaskItem {
+    fn from(t: &mortenx_runtime::ScheduledTask) -> Self {
+        Self {
+            id: t.id.clone(),
+            name: t.name.clone(),
+            description: t.description.clone(),
+            schedule: t.schedule.clone(),
+            enabled: t.enabled,
+            prompt: t.prompt.clone(),
+            thread_id: t.thread_id.clone(),
+            model_name: t.model_name.clone(),
+            next_run_at: t.next_run_at.clone(),
+            last_run_at: t.last_run_at.clone(),
+            last_status: t.last_status.clone(),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

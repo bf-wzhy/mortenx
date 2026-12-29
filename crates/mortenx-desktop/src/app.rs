@@ -39,10 +39,20 @@ struct Args {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SidebarView {
     Chats,
+    Search,
+    Tasks,
+    Stats,
     Skills,
     Memory,
     Projects,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ThreadDialog {
+    Rename,
+    Fork,
+    Export,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +121,31 @@ pub struct MortenxApp {
     project_upload_content: Entity<TextareaState>,
     thread_project_menu: Option<String>,
 
+    // Global search view
+    global_search: Entity<InputState>,
+    global_search_query: String,
+    search_results: Vec<SearchResultItem>,
+
+    // Workspace stats view
+    stats: Option<StatsView>,
+
+    // Scheduled tasks view
+    tasks: Vec<TaskItem>,
+    task_name: Entity<InputState>,
+    task_schedule: Entity<InputState>,
+    task_model: Entity<InputState>,
+    task_prompt: Entity<TextareaState>,
+    show_task_form: bool,
+
+    // Thread actions (rename / fork / export) inline dialog
+    thread_dialog: Option<ThreadDialog>,
+    rename_input: Entity<InputState>,
+    fork_title_input: Entity<InputState>,
+    fork_max_input: Entity<InputState>,
+    export_path_input: Entity<InputState>,
+    export_format: String,
+
+    notice_banner: Option<String>,
     error_banner: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -171,6 +206,27 @@ impl MortenxApp {
                 .placeholder(tr.project_upload_content_placeholder)
                 .auto_grow(2, 6)
         });
+        let global_search =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.search_global_placeholder));
+        let task_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.task_name_placeholder));
+        let task_schedule =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.task_schedule_placeholder));
+        let task_model =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.task_model_placeholder));
+        let task_prompt = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(tr.task_prompt_placeholder)
+                .auto_grow(2, 6)
+        });
+        let rename_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.thread_title_placeholder));
+        let fork_title_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.fork_title_placeholder));
+        let fork_max_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.fork_max_placeholder));
+        let export_path_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.export_path_placeholder));
 
         let search_sub = cx.subscribe_in(
             &thread_search,
@@ -203,6 +259,24 @@ impl MortenxApp {
                     this.commands
                         .unbounded_send(WorkerCommand::SearchMemory { query })
                         .ok();
+                    cx.notify();
+                }
+            },
+        );
+        let global_search_sub = cx.subscribe_in(
+            &global_search,
+            window,
+            |this: &mut Self, _, event: &InputEvent, _, cx| {
+                if matches!(event, InputEvent::Change) {
+                    let query = this.global_search.read(cx).value().trim().to_string();
+                    this.global_search_query = query.clone();
+                    if query.is_empty() {
+                        this.search_results.clear();
+                    } else {
+                        this.commands
+                            .unbounded_send(WorkerCommand::SearchThreads { query, limit: 50 })
+                            .ok();
+                    }
                     cx.notify();
                 }
             },
@@ -271,8 +345,30 @@ impl MortenxApp {
             project_upload_name,
             project_upload_content,
             thread_project_menu: None,
+            global_search,
+            global_search_query: String::new(),
+            search_results: Vec::new(),
+            stats: None,
+            tasks: Vec::new(),
+            task_name,
+            task_schedule,
+            task_model,
+            task_prompt,
+            show_task_form: false,
+            thread_dialog: None,
+            rename_input,
+            fork_title_input,
+            fork_max_input,
+            export_path_input,
+            export_format: "markdown".into(),
+            notice_banner: None,
             error_banner: None,
-            _subscriptions: vec![search_sub, composer_sub, memory_search_sub],
+            _subscriptions: vec![
+                search_sub,
+                composer_sub,
+                memory_search_sub,
+                global_search_sub,
+            ],
         }
     }
 
@@ -349,6 +445,69 @@ impl MortenxApp {
                 if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
                     self.reset_conversation();
                 }
+            }
+            WorkerEvent::ThreadRenamed { thread } => {
+                if let Some(existing) = self.threads.iter_mut().find(|t| t.id == thread.id) {
+                    *existing = thread.clone();
+                } else {
+                    self.threads.insert(0, thread.clone());
+                }
+                if self.active_thread_id.as_deref() == Some(thread.id.as_str()) {
+                    self.active_thread_title = thread.title.clone();
+                }
+                self.notice_banner = Some(tf(
+                    messages(self.lang).renamed_to,
+                    &[&display_thread_title(&thread.title, messages(self.lang))],
+                ));
+            }
+            WorkerEvent::ThreadForked {
+                source_thread_id: _,
+                thread,
+                message_count,
+            } => {
+                if let Some(existing) = self.threads.iter_mut().find(|t| t.id == thread.id) {
+                    *existing = thread.clone();
+                } else {
+                    self.threads.insert(0, thread.clone());
+                }
+                let tr = messages(self.lang);
+                self.notice_banner = Some(tf(
+                    tr.forked_to,
+                    &[
+                        &display_thread_title(&thread.title, tr),
+                        &message_count.to_string(),
+                    ],
+                ));
+                self.select_thread(thread.id.clone(), cx);
+            }
+            WorkerEvent::ThreadExported {
+                thread_id: _,
+                format: _,
+                path,
+            } => {
+                self.notice_banner = Some(tf(messages(self.lang).exported_to, &[&path]));
+            }
+            WorkerEvent::SearchResults { query, results } => {
+                if query.trim() == self.global_search_query.trim() {
+                    self.search_results = results;
+                }
+            }
+            WorkerEvent::Stats { stats } => {
+                self.stats = Some(stats);
+            }
+            WorkerEvent::Tasks { tasks } => {
+                self.tasks = tasks;
+            }
+            WorkerEvent::TaskTriggered {
+                task_id: _,
+                thread_id,
+                run_id,
+                status: _,
+            } => {
+                self.notice_banner = Some(tf(
+                    messages(self.lang).task_triggered,
+                    &[&run_id, &thread_id],
+                ));
             }
             WorkerEvent::Transcript {
                 thread_id,
@@ -532,6 +691,7 @@ impl MortenxApp {
             }
             WorkerEvent::Error { message } => {
                 self.error_banner = Some(message);
+                self.notice_banner = None;
                 self.is_running = false;
             }
         }
@@ -561,15 +721,207 @@ impl MortenxApp {
         self.reset_conversation();
         self.sidebar_view = SidebarView::Chats;
         self.error_banner = None;
+        self.notice_banner = None;
+        self.thread_dialog = None;
         cx.notify();
     }
 
     fn select_thread(&mut self, thread_id: String, cx: &mut Context<Self>) {
         self.error_banner = None;
+        self.thread_dialog = None;
         self.sidebar_view = SidebarView::Chats;
         self.commands
             .unbounded_send(WorkerCommand::SelectThread { thread_id })
             .ok();
+        cx.notify();
+    }
+
+    fn open_thread_dialog(
+        &mut self,
+        dialog: ThreadDialog,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tr = messages(self.lang);
+        let Some(thread_id) = self.active_thread_id.clone() else {
+            self.error_banner = Some(tr.thread_required.into());
+            self.notice_banner = None;
+            cx.notify();
+            return;
+        };
+        self.error_banner = None;
+        self.notice_banner = None;
+        match dialog {
+            ThreadDialog::Rename => {
+                let title = self.active_thread_title.clone();
+                self.rename_input
+                    .update(cx, |state, cx| state.set_value(title, window, cx));
+            }
+            ThreadDialog::Fork => {
+                self.fork_title_input
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.fork_max_input
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+            }
+            ThreadDialog::Export => {
+                self.export_format = "markdown".into();
+                let path = format!("exports/{thread_id}.md");
+                self.export_path_input
+                    .update(cx, |state, cx| state.set_value(path, window, cx));
+            }
+        }
+        self.thread_dialog = Some(dialog);
+        cx.notify();
+    }
+
+    fn cancel_thread_dialog(&mut self, cx: &mut Context<Self>) {
+        self.thread_dialog = None;
+        self.error_banner = None;
+        cx.notify();
+    }
+
+    fn submit_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.active_thread_id.clone() else {
+            self.error_banner = Some(messages(self.lang).thread_required.into());
+            cx.notify();
+            return;
+        };
+        let title = self.rename_input.read(cx).value().trim().to_string();
+        if title.is_empty() {
+            self.error_banner = Some(messages(self.lang).thread_title_required.into());
+            cx.notify();
+            return;
+        }
+        self.commands
+            .unbounded_send(WorkerCommand::RenameThread { thread_id, title })
+            .ok();
+        self.rename_input
+            .update(cx, |state, cx| state.clean(window, cx));
+        self.thread_dialog = None;
+        self.error_banner = None;
+        cx.notify();
+    }
+
+    fn submit_fork(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.active_thread_id.clone() else {
+            self.error_banner = Some(messages(self.lang).thread_required.into());
+            cx.notify();
+            return;
+        };
+        let title = self.fork_title_input.read(cx).value().trim().to_string();
+        let max_raw = self.fork_max_input.read(cx).value().trim().to_string();
+        let max_messages = if max_raw.is_empty() {
+            None
+        } else {
+            match max_raw.parse::<usize>() {
+                Ok(n) if n > 0 => Some(n),
+                _ => {
+                    self.error_banner = Some(messages(self.lang).fork_max_invalid.into());
+                    cx.notify();
+                    return;
+                }
+            }
+        };
+        self.commands
+            .unbounded_send(WorkerCommand::ForkThread {
+                thread_id,
+                title: if title.is_empty() { None } else { Some(title) },
+                max_messages,
+            })
+            .ok();
+        self.fork_title_input
+            .update(cx, |state, cx| state.clean(window, cx));
+        self.fork_max_input
+            .update(cx, |state, cx| state.clean(window, cx));
+        self.thread_dialog = None;
+        self.error_banner = None;
+        cx.notify();
+    }
+
+    fn submit_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.active_thread_id.clone() else {
+            self.error_banner = Some(messages(self.lang).thread_required.into());
+            cx.notify();
+            return;
+        };
+        let output = self.export_path_input.read(cx).value().trim().to_string();
+        if output.is_empty() {
+            self.error_banner = Some(messages(self.lang).export_path_required.into());
+            cx.notify();
+            return;
+        }
+        self.commands
+            .unbounded_send(WorkerCommand::ExportThread {
+                thread_id,
+                format: self.export_format.clone(),
+                output,
+            })
+            .ok();
+        self.export_path_input
+            .update(cx, |state, cx| state.clean(window, cx));
+        self.thread_dialog = None;
+        self.error_banner = None;
+        cx.notify();
+    }
+
+    fn toggle_export_format(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let next = if self.export_format == "json" {
+            "markdown"
+        } else {
+            "json"
+        };
+        self.export_format = next.into();
+        let current = self.export_path_input.read(cx).value().to_string();
+        let updated = if next == "json" {
+            if let Some(stem) = current.strip_suffix(".md") {
+                format!("{stem}.json")
+            } else if current.ends_with(".json") {
+                current.clone()
+            } else {
+                format!("{current}.json")
+            }
+        } else if let Some(stem) = current.strip_suffix(".json") {
+            format!("{stem}.md")
+        } else if current.ends_with(".md") {
+            current.clone()
+        } else {
+            format!("{current}.md")
+        };
+        self.export_path_input
+            .update(cx, |state, cx| state.set_value(updated, window, cx));
+        cx.notify();
+    }
+
+    fn submit_task(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.task_name.read(cx).value().trim().to_string();
+        let schedule = self.task_schedule.read(cx).value().trim().to_string();
+        if name.is_empty() || schedule.is_empty() {
+            self.error_banner = Some(messages(self.lang).task_required.into());
+            self.notice_banner = None;
+            cx.notify();
+            return;
+        }
+        let prompt = self.task_prompt.read(cx).value().trim().to_string();
+        let model = self.task_model.read(cx).value().trim().to_string();
+        self.commands
+            .unbounded_send(WorkerCommand::CreateTask {
+                name,
+                schedule,
+                prompt,
+                description: String::new(),
+                model: if model.is_empty() { None } else { Some(model) },
+            })
+            .ok();
+        self.task_name
+            .update(cx, |state, cx| state.clean(window, cx));
+        self.task_schedule
+            .update(cx, |state, cx| state.clean(window, cx));
+        self.task_model
+            .update(cx, |state, cx| state.clean(window, cx));
+        self.task_prompt
+            .update(cx, |state, cx| state.clean(window, cx));
+        self.show_task_form = false;
+        self.error_banner = None;
         cx.notify();
     }
 
@@ -767,6 +1119,33 @@ impl MortenxApp {
         self.project_upload_content.update(cx, |s, cx| {
             s.set_placeholder(tr.project_upload_content_placeholder, window, cx)
         });
+        self.global_search.update(cx, |s, cx| {
+            s.set_placeholder(tr.search_global_placeholder, window, cx)
+        });
+        self.task_name.update(cx, |s, cx| {
+            s.set_placeholder(tr.task_name_placeholder, window, cx)
+        });
+        self.task_schedule.update(cx, |s, cx| {
+            s.set_placeholder(tr.task_schedule_placeholder, window, cx)
+        });
+        self.task_model.update(cx, |s, cx| {
+            s.set_placeholder(tr.task_model_placeholder, window, cx)
+        });
+        self.task_prompt.update(cx, |s, cx| {
+            s.set_placeholder(tr.task_prompt_placeholder, window, cx)
+        });
+        self.rename_input.update(cx, |s, cx| {
+            s.set_placeholder(tr.thread_title_placeholder, window, cx)
+        });
+        self.fork_title_input.update(cx, |s, cx| {
+            s.set_placeholder(tr.fork_title_placeholder, window, cx)
+        });
+        self.fork_max_input.update(cx, |s, cx| {
+            s.set_placeholder(tr.fork_max_placeholder, window, cx)
+        });
+        self.export_path_input.update(cx, |s, cx| {
+            s.set_placeholder(tr.export_path_placeholder, window, cx)
+        });
         cx.notify();
     }
 
@@ -821,8 +1200,26 @@ impl MortenxApp {
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let tr = messages(self.lang);
-        let nav_items: [(SidebarView, &str, &str, IconName); 5] = [
+        let nav_items: [(SidebarView, &str, &str, IconName); 8] = [
             (SidebarView::Chats, "Chats", tr.nav_chats, IconName::Inbox),
+            (
+                SidebarView::Search,
+                "Search",
+                tr.nav_search,
+                IconName::Search,
+            ),
+            (
+                SidebarView::Tasks,
+                "Tasks",
+                tr.nav_tasks,
+                IconName::Calendar,
+            ),
+            (
+                SidebarView::Stats,
+                "Stats",
+                tr.nav_stats,
+                IconName::ChartPie,
+            ),
             (
                 SidebarView::Skills,
                 "Skills",
@@ -894,6 +1291,19 @@ impl MortenxApp {
                         this.error_banner = None;
                         if view == SidebarView::Chats {
                             let _ = this.commands.unbounded_send(WorkerCommand::RefreshThreads);
+                        } else if view == SidebarView::Search {
+                            let query = this.global_search_query.trim().to_string();
+                            if !query.is_empty() {
+                                let _ =
+                                    this.commands.unbounded_send(WorkerCommand::SearchThreads {
+                                        query,
+                                        limit: 50,
+                                    });
+                            }
+                        } else if view == SidebarView::Tasks {
+                            let _ = this.commands.unbounded_send(WorkerCommand::RefreshTasks);
+                        } else if view == SidebarView::Stats {
+                            let _ = this.commands.unbounded_send(WorkerCommand::RefreshStats);
                         } else if view == SidebarView::Skills {
                             let _ = this.commands.unbounded_send(WorkerCommand::RefreshSkills);
                         } else if view == SidebarView::Memory {
@@ -1256,6 +1666,9 @@ impl MortenxApp {
                     .text_color(theme.muted_foreground)
                     .child(match self.sidebar_view {
                         SidebarView::Chats => "",
+                        SidebarView::Search => tr.sidebar_desc_search,
+                        SidebarView::Tasks => tr.sidebar_desc_tasks,
+                        SidebarView::Stats => tr.sidebar_desc_stats,
                         SidebarView::Skills => tr.sidebar_desc_skills,
                         SidebarView::Memory => tr.sidebar_desc_memory,
                         SidebarView::Projects => tr.sidebar_desc_projects,
@@ -1662,6 +2075,36 @@ impl MortenxApp {
                     .items_center()
                     .gap_2()
                     .child(
+                        Button::new("rename-thread")
+                            .ghost()
+                            .small()
+                            .label(tr.rename_chat)
+                            .tooltip(tr.rename_chat)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_thread_dialog(ThreadDialog::Rename, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("fork-thread")
+                            .ghost()
+                            .small()
+                            .label(tr.fork_chat)
+                            .tooltip(tr.fork_chat)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_thread_dialog(ThreadDialog::Fork, window, cx)
+                            })),
+                    )
+                    .child(
+                        Button::new("export-thread")
+                            .ghost()
+                            .small()
+                            .label(tr.export_chat)
+                            .tooltip(tr.export_chat)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_thread_dialog(ThreadDialog::Export, window, cx)
+                            })),
+                    )
+                    .child(
                         Button::new("model-switcher")
                             .ghost()
                             .small()
@@ -1788,6 +2231,18 @@ impl MortenxApp {
                     .child(div().text_xs().child(err.clone())),
             );
         }
+        if let Some(notice) = &self.notice_banner {
+            composer_box = composer_box.child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .px_2()
+                    .pb_2()
+                    .text_color(theme.success)
+                    .child(Icon::new(IconName::CircleCheck).small())
+                    .child(div().text_xs().child(notice.clone())),
+            );
+        }
         composer_box = composer_box
             .child(
                 Textarea::new(&self.composer)
@@ -1854,11 +2309,18 @@ impl MortenxApp {
             .border_color(theme.border)
             .child(div().w_full().max_w(px(940.)).child(composer_box));
 
+        let dialog_panel = if self.thread_dialog.is_some() {
+            Some(self.render_thread_dialog(cx))
+        } else {
+            None
+        };
+
         v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
             .child(header)
+            .when_some(dialog_panel, |this, panel| this.child(panel))
             .child(messages_area)
             .child(composer_area)
             .into_any_element()
@@ -3556,8 +4018,940 @@ impl MortenxApp {
             .into_any_element()
     }
 
+    fn render_banner(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let theme = cx.theme().clone();
+        if let Some(err) = &self.error_banner {
+            return Some(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .px_3()
+                    .py_2()
+                    .rounded(theme.radius)
+                    .bg(theme.danger.opacity(0.08))
+                    .text_color(theme.danger)
+                    .child(Icon::new(IconName::CircleAlert).small())
+                    .child(div().text_xs().child(err.clone()))
+                    .into_any_element(),
+            );
+        }
+        if let Some(notice) = &self.notice_banner {
+            return Some(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .px_3()
+                    .py_2()
+                    .rounded(theme.radius)
+                    .bg(theme.success.opacity(0.08))
+                    .text_color(theme.success)
+                    .child(Icon::new(IconName::CircleCheck).small())
+                    .child(div().text_xs().child(notice.clone()))
+                    .into_any_element(),
+            );
+        }
+        None
+    }
+
+    fn render_thread_dialog(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let Some(dialog) = self.thread_dialog else {
+            return div().into_any_element();
+        };
+        let title = match dialog {
+            ThreadDialog::Rename => tr.rename_title,
+            ThreadDialog::Fork => tr.fork_title,
+            ThreadDialog::Export => tr.export_title,
+        };
+        let mut panel = v_flex()
+            .flex_shrink_0()
+            .gap_2()
+            .px_5()
+            .py_3()
+            .border_b_1()
+            .border_color(theme.border)
+            .bg(theme.colors.list)
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child(title.to_string()),
+            );
+        if let Some(banner) = self.render_banner(cx) {
+            panel = panel.child(banner);
+        }
+        match dialog {
+            ThreadDialog::Rename => {
+                panel = panel.child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().flex_1().child(Input::new(&self.rename_input).small()))
+                        .child(
+                            Button::new("cancel-rename")
+                                .ghost()
+                                .small()
+                                .label(tr.cancel)
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.cancel_thread_dialog(cx)),
+                                ),
+                        )
+                        .child(
+                            Button::new("save-rename")
+                                .primary()
+                                .small()
+                                .label(tr.save)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.submit_rename(window, cx)
+                                })),
+                        ),
+                );
+            }
+            ThreadDialog::Fork => {
+                panel = panel.child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(Input::new(&self.fork_title_input).small()),
+                        )
+                        .child(
+                            div().w(px(180.)).child(
+                                Input::new(&self.fork_max_input).small().prefix(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(tr.fork_max_messages),
+                                ),
+                            ),
+                        )
+                        .child(
+                            Button::new("cancel-fork")
+                                .ghost()
+                                .small()
+                                .label(tr.cancel)
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.cancel_thread_dialog(cx)),
+                                ),
+                        )
+                        .child(
+                            Button::new("confirm-fork")
+                                .primary()
+                                .small()
+                                .label(tr.create)
+                                .on_click(
+                                    cx.listener(|this, _, window, cx| this.submit_fork(window, cx)),
+                                ),
+                        ),
+                );
+            }
+            ThreadDialog::Export => {
+                let is_json = self.export_format == "json";
+                panel = panel.child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(tr.export_format.to_string()),
+                        )
+                        .child(
+                            Button::new("export-format-markdown")
+                                .small()
+                                .when(!is_json, |b| b.primary())
+                                .when(is_json, |b| b.outline())
+                                .label(tr.export_markdown)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if this.export_format != "markdown" {
+                                        this.toggle_export_format(window, cx);
+                                    }
+                                })),
+                        )
+                        .child(
+                            Button::new("export-format-json")
+                                .small()
+                                .when(is_json, |b| b.primary())
+                                .when(!is_json, |b| b.outline())
+                                .label(tr.export_json)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    if this.export_format != "json" {
+                                        this.toggle_export_format(window, cx);
+                                    }
+                                })),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(tr.export_path.to_string()),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .child(Input::new(&self.export_path_input).small()),
+                        )
+                        .child(
+                            Button::new("cancel-export")
+                                .ghost()
+                                .small()
+                                .label(tr.cancel)
+                                .on_click(
+                                    cx.listener(|this, _, _, cx| this.cancel_thread_dialog(cx)),
+                                ),
+                        )
+                        .child(
+                            Button::new("confirm-export")
+                                .primary()
+                                .small()
+                                .label(tr.export_chat)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.submit_export(window, cx)
+                                })),
+                        ),
+                );
+            }
+        }
+        panel.into_any_element()
+    }
+
+    fn render_search_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let header = self.page_header(
+            tr.search_title,
+            tr.search_subtitle,
+            IconName::Search,
+            div().into_any_element(),
+            cx,
+        );
+        let mut body = v_flex().w_full().max_w(px(1040.)).gap_3().p_6();
+        if let Some(banner) = self.render_banner(cx) {
+            body = body.child(banner);
+        }
+        body = body.child(
+            v_flex()
+                .gap_2()
+                .p_4()
+                .rounded(theme.radius_lg)
+                .bg(theme.colors.list)
+                .border_1()
+                .border_color(theme.border)
+                .child(
+                    Input::new(&self.global_search)
+                        .id("global-search-input")
+                        .accessibility_id("global-search-input")
+                        .cleanable(true)
+                        .prefix(
+                            Icon::new(IconName::Search)
+                                .small()
+                                .text_color(theme.muted_foreground),
+                        ),
+                ),
+        );
+        let query = self.global_search_query.trim().to_string();
+        if query.is_empty() {
+            body = body.child(self.empty_state(
+                IconName::Search,
+                tr.search_empty,
+                tr.search_empty_detail,
+                cx,
+            ));
+        } else {
+            let count = self.search_results.len();
+            body = body.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(tf(tr.search_result_count, &[&count.to_string(), &query])),
+            );
+            if self.search_results.is_empty() {
+                body = body.child(self.empty_state(
+                    IconName::Search,
+                    tr.no_matching_conversations,
+                    tr.search_empty_detail,
+                    cx,
+                ));
+            }
+            for result in self.search_results.clone() {
+                let tid = result.thread_id.clone();
+                let mut chips = h_flex().items_center().gap_1();
+                for hit in &result.matched_in {
+                    let label = match hit.as_str() {
+                        "title" => tr.search_matched_title,
+                        "message" => tr.search_matched_message,
+                        other => other,
+                    };
+                    chips = chips.child(
+                        div()
+                            .text_xs()
+                            .px_2()
+                            .py_0p5()
+                            .rounded_full()
+                            .bg(theme.muted)
+                            .text_color(theme.muted_foreground)
+                            .child(label.to_string()),
+                    );
+                }
+                body = body.child(
+                    v_flex()
+                        .id(SharedString::from(format!(
+                            "search-result-{}",
+                            result.thread_id
+                        )))
+                        .w_full()
+                        .gap_1()
+                        .p_3()
+                        .rounded(theme.radius_lg)
+                        .bg(theme.colors.list)
+                        .border_1()
+                        .border_color(theme.border)
+                        .cursor_pointer()
+                        .hover(|this| this.bg(theme.list_hover))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.select_thread(tid.clone(), cx);
+                        }))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.foreground)
+                                        .child(display_thread_title(&result.title, tr)),
+                                )
+                                .child(
+                                    h_flex().items_center().gap_2().child(chips).child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(short_time(&result.updated_at)),
+                                    ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(result.snippet.clone()),
+                        ),
+                );
+            }
+        }
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(header)
+            .child(
+                div()
+                    .id("search-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(h_flex().w_full().justify_center().child(body)),
+            )
+            .into_any_element()
+    }
+
+    fn render_stats_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let header = self.page_header(
+            tr.stats_title,
+            tr.stats_subtitle,
+            IconName::ChartPie,
+            h_flex()
+                .gap_2()
+                .child(
+                    Button::new("refresh-stats")
+                        .ghost()
+                        .small()
+                        .icon(IconName::RefreshCw)
+                        .tooltip(tr.refresh_stats)
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.commands
+                                .unbounded_send(WorkerCommand::RefreshStats)
+                                .ok();
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+            cx,
+        );
+        let mut body = v_flex().w_full().max_w(px(1040.)).gap_3().p_6();
+        if let Some(banner) = self.render_banner(cx) {
+            body = body.child(banner);
+        }
+        if let Some(stats) = self.stats.clone() {
+            let cards: Vec<(String, String, String)> = vec![
+                (
+                    tr.stat_threads.to_string(),
+                    stats.threads.to_string(),
+                    String::new(),
+                ),
+                (
+                    tr.stat_runs.to_string(),
+                    stats.runs_total.to_string(),
+                    format!("{}: {}", tr.stat_active_runs, stats.runs_active),
+                ),
+                (
+                    tr.stat_tokens.to_string(),
+                    stats.total_tokens.to_string(),
+                    tf(
+                        tr.tokens_usage,
+                        &[
+                            &stats.input_tokens.to_string(),
+                            &stats.output_tokens.to_string(),
+                        ],
+                    ),
+                ),
+                (
+                    tr.stat_events.to_string(),
+                    stats.events.to_string(),
+                    String::new(),
+                ),
+                (
+                    tr.stat_checkpoints.to_string(),
+                    stats.checkpoints.to_string(),
+                    String::new(),
+                ),
+                (
+                    tr.stat_projects.to_string(),
+                    stats.projects_active.to_string(),
+                    format!(
+                        "{}: {} · {}: {}",
+                        tr.project_archived,
+                        stats.projects_archived,
+                        tr.project_trashed,
+                        stats.projects_trashed
+                    ),
+                ),
+                (
+                    tr.stat_tasks.to_string(),
+                    stats.tasks_total.to_string(),
+                    format!("{}: {}", tr.task_enabled, stats.tasks_enabled),
+                ),
+            ];
+            let mut grid = h_flex().w_full().flex_wrap().gap_3();
+            for (label, value, detail) in cards {
+                let mut card = v_flex()
+                    .flex_1()
+                    .min_w(px(190.))
+                    .gap_1()
+                    .p_4()
+                    .rounded(theme.radius_lg)
+                    .bg(theme.colors.list)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_xs()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(24.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(value),
+                    );
+                if !detail.is_empty() {
+                    card = card.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(detail),
+                    );
+                }
+                grid = grid.child(card);
+            }
+            body = body.child(grid);
+
+            let mut status_rows: Vec<AnyElement> = Vec::new();
+            for (status, count) in &stats.runs_by_status {
+                status_rows.push(
+                    h_flex()
+                        .w_full()
+                        .justify_between()
+                        .py_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(status_text(tr, status).to_string()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_weight(FontWeight::MEDIUM)
+                                .text_color(theme.foreground)
+                                .child(count.to_string()),
+                        )
+                        .into_any_element(),
+                );
+            }
+            let mut status_card = v_flex()
+                .w_full()
+                .gap_1()
+                .p_4()
+                .rounded(theme.radius_lg)
+                .bg(theme.colors.list)
+                .border_1()
+                .border_color(theme.border)
+                .shadow_xs()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .child(tr.stat_by_status.to_string()),
+                );
+            if status_rows.is_empty() {
+                status_card = status_card.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("-"),
+                );
+            } else {
+                status_card = status_card.children(status_rows);
+            }
+            body = body.child(status_card);
+
+            let mut models_card = v_flex()
+                .w_full()
+                .gap_1()
+                .p_4()
+                .rounded(theme.radius_lg)
+                .bg(theme.colors.list)
+                .border_1()
+                .border_color(theme.border)
+                .shadow_xs()
+                .child(
+                    div()
+                        .text_sm()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.foreground)
+                        .pb_1()
+                        .child(tr.stat_models.to_string()),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .pb_1()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(tr.stat_model.to_string()),
+                        )
+                        .child(
+                            div()
+                                .w(px(70.))
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(tr.stat_runs_col.to_string()),
+                        )
+                        .child(
+                            div()
+                                .w(px(100.))
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(tr.stat_input_col.to_string()),
+                        )
+                        .child(
+                            div()
+                                .w(px(100.))
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(tr.stat_output_col.to_string()),
+                        )
+                        .child(
+                            div()
+                                .w(px(110.))
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(tr.stat_total_col.to_string()),
+                        ),
+                );
+            if stats.models.is_empty() {
+                models_card = models_card.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(tr.stat_no_models.to_string()),
+                );
+            }
+            for model in &stats.models {
+                models_card = models_card.child(
+                    h_flex()
+                        .w_full()
+                        .gap_2()
+                        .py_1()
+                        .child(
+                            div()
+                                .flex_1()
+                                .text_xs()
+                                .text_color(theme.foreground)
+                                .child(model.model_name.clone()),
+                        )
+                        .child(
+                            div()
+                                .w(px(70.))
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(model.runs.to_string()),
+                        )
+                        .child(
+                            div()
+                                .w(px(100.))
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(model.input_tokens.to_string()),
+                        )
+                        .child(
+                            div()
+                                .w(px(100.))
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(model.output_tokens.to_string()),
+                        )
+                        .child(
+                            div()
+                                .w(px(110.))
+                                .text_xs()
+                                .text_color(theme.foreground)
+                                .child(model.total_tokens.to_string()),
+                        ),
+                );
+            }
+            body = body.child(models_card);
+        } else {
+            body = body.child(
+                div()
+                    .py_8()
+                    .text_sm()
+                    .text_color(theme.muted_foreground)
+                    .child("…"),
+            );
+        }
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(header)
+            .child(
+                div()
+                    .id("stats-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(h_flex().w_full().justify_center().child(body)),
+            )
+            .into_any_element()
+    }
+
+    fn render_tasks_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let header = self.page_header(
+            tr.tasks_title,
+            tr.tasks_subtitle,
+            IconName::Calendar,
+            h_flex()
+                .gap_2()
+                .child(
+                    Button::new("refresh-tasks")
+                        .ghost()
+                        .small()
+                        .icon(IconName::RefreshCw)
+                        .tooltip(tr.refresh_tasks)
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.commands
+                                .unbounded_send(WorkerCommand::RefreshTasks)
+                                .ok();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("new-task")
+                        .primary()
+                        .small()
+                        .icon(IconName::Plus)
+                        .label(tr.new_task)
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.show_task_form = !this.show_task_form;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+            cx,
+        );
+        let mut body = v_flex().w_full().max_w(px(1040.)).gap_3().p_6();
+        if let Some(banner) = self.render_banner(cx) {
+            body = body.child(banner);
+        }
+        if self.show_task_form {
+            body = body.child(
+                v_flex()
+                    .gap_3()
+                    .p_4()
+                    .rounded(theme.radius_lg)
+                    .bg(theme.colors.list)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_xs()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(tr.create_task.to_string()),
+                    )
+                    .child(Input::new(&self.task_name).small())
+                    .child(Input::new(&self.task_schedule).small())
+                    .child(Input::new(&self.task_model).small())
+                    .child(
+                        Textarea::new(&self.task_prompt)
+                            .appearance(true)
+                            .bordered(true)
+                            .w_full(),
+                    )
+                    .child(
+                        h_flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("cancel-task")
+                                    .ghost()
+                                    .small()
+                                    .label(tr.cancel)
+                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                        this.show_task_form = false;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("create-task")
+                                    .primary()
+                                    .small()
+                                    .label(tr.create_task)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.submit_task(window, cx)
+                                    })),
+                            ),
+                    ),
+            );
+        }
+        if self.tasks.is_empty() {
+            body = body.child(self.empty_state(
+                IconName::Calendar,
+                tr.no_tasks,
+                tr.no_tasks_detail,
+                cx,
+            ));
+        }
+        for task in self.tasks.clone() {
+            let trigger_id = task.id.clone();
+            let toggle_id = task.id.clone();
+            let delete_id = task.id.clone();
+            let toggle_enabled = !task.enabled;
+            let status_badge = if task.enabled {
+                tr.task_enabled
+            } else {
+                tr.task_paused
+            };
+            let badge_color = if task.enabled {
+                theme.success
+            } else {
+                theme.muted_foreground
+            };
+            let next_run = task
+                .next_run_at
+                .clone()
+                .unwrap_or_else(|| tr.task_never.into());
+            let last_run = match (&task.last_run_at, &task.last_status) {
+                (Some(at), Some(status)) => tf(tr.task_last_run, &[at, status_text(tr, status)]),
+                (Some(at), None) => tf(tr.task_last_run, &[at, "-"]),
+                _ => tf(tr.task_last_run, &[tr.task_never, "-"]),
+            };
+            let mut card = v_flex()
+                .w_full()
+                .gap_2()
+                .p_4()
+                .rounded(theme.radius_lg)
+                .bg(theme.colors.list)
+                .border_1()
+                .border_color(theme.border)
+                .shadow_xs()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.foreground)
+                                        .child(task.name.clone()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded_full()
+                                        .bg(theme.muted)
+                                        .text_color(badge_color)
+                                        .child(status_badge.to_string()),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded_full()
+                                        .bg(theme.muted)
+                                        .text_color(theme.muted_foreground)
+                                        .child(task.schedule.clone()),
+                                ),
+                        )
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_1()
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "trigger-task-{}",
+                                        task.id
+                                    )))
+                                    .outline()
+                                    .small()
+                                    .icon(IconName::Play)
+                                    .label(tr.task_trigger)
+                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                        this.commands
+                                            .unbounded_send(WorkerCommand::TriggerTask {
+                                                id: trigger_id.clone(),
+                                            })
+                                            .ok();
+                                        this.error_banner = None;
+                                        this.notice_banner = None;
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "toggle-task-{}",
+                                        task.id
+                                    )))
+                                    .ghost()
+                                    .small()
+                                    .label(if toggle_enabled {
+                                        tr.task_enable
+                                    } else {
+                                        tr.task_disable
+                                    })
+                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                        this.commands
+                                            .unbounded_send(WorkerCommand::ToggleTask {
+                                                id: toggle_id.clone(),
+                                                enabled: toggle_enabled,
+                                            })
+                                            .ok();
+                                        this.error_banner = None;
+                                        cx.notify();
+                                    })),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!(
+                                        "delete-task-{}",
+                                        task.id
+                                    )))
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Delete)
+                                    .tooltip(tr.task_delete)
+                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                        this.commands
+                                            .unbounded_send(WorkerCommand::DeleteTask {
+                                                id: delete_id.clone(),
+                                            })
+                                            .ok();
+                                        this.error_banner = None;
+                                        cx.notify();
+                                    })),
+                                ),
+                        ),
+                );
+            if !task.prompt.trim().is_empty() {
+                card = card.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(task.prompt.clone()),
+                );
+            }
+            let mut meta = format!("{} · {}", tf(tr.task_next_run, &[&next_run]), last_run);
+            if let Some(model) = &task.model_name {
+                meta.push_str(&format!(" · {}: {}", tr.model, model));
+            }
+            if let Some(tid) = &task.thread_id {
+                meta.push_str(&format!(" · thread: {tid}"));
+            }
+            card = card.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(meta),
+            );
+            body = body.child(card);
+        }
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(header)
+            .child(
+                div()
+                    .id("tasks-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(h_flex().w_full().justify_center().child(body)),
+            )
+            .into_any_element()
+    }
+
     fn render_management_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         match self.sidebar_view {
+            SidebarView::Search => self.render_search_view(cx),
+            SidebarView::Tasks => self.render_tasks_view(cx),
+            SidebarView::Stats => self.render_stats_view(cx),
             SidebarView::Skills => self.render_skills_view(cx),
             SidebarView::Memory => self.render_memory_view(cx),
             SidebarView::Projects => self.render_projects_view(cx),
@@ -4119,6 +5513,19 @@ mod tests {
             assert!(window.try_find("settings-theme").is_some());
             assert!(window.try_find("settings-language").is_some());
 
+            window.click("nav-Search", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("global-search-input").is_some());
+
+            window.click("nav-Tasks", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("refresh-tasks").is_some());
+            assert!(window.try_find("new-task").is_some());
+
+            window.click("nav-Stats", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("refresh-stats").is_some());
+
             window.click("nav-Chats", cx);
             window.render_frame(cx);
             assert!(window.try_find("new-chat").is_some());
@@ -4236,6 +5643,26 @@ mod tests {
             assert!(window.try_find("send-message").is_some());
             assert!(window.try_find("tab-files").is_some());
             assert!(window.try_find("toggle-right-panel").is_some());
+
+            // Thread action dialogs: rename / fork / export
+            window.click("rename-thread", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("save-rename").is_some());
+            window.click("cancel-rename", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("save-rename").is_none());
+
+            window.click("fork-thread", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("confirm-fork").is_some());
+            window.click("cancel-fork", cx);
+            window.render_frame(cx);
+
+            window.click("export-thread", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("confirm-export").is_some());
+            window.click("cancel-export", cx);
+            window.render_frame(cx);
         })
         .unwrap();
 

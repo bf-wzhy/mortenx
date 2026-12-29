@@ -28,6 +28,43 @@ pub enum WorkerCommand {
     DeleteThread {
         thread_id: String,
     },
+    RenameThread {
+        thread_id: String,
+        title: String,
+    },
+    ForkThread {
+        thread_id: String,
+        title: Option<String>,
+        max_messages: Option<usize>,
+    },
+    ExportThread {
+        thread_id: String,
+        format: String,
+        output: String,
+    },
+    SearchThreads {
+        query: String,
+        limit: usize,
+    },
+    RefreshStats,
+    RefreshTasks,
+    CreateTask {
+        name: String,
+        schedule: String,
+        prompt: String,
+        description: String,
+        model: Option<String>,
+    },
+    DeleteTask {
+        id: String,
+    },
+    ToggleTask {
+        id: String,
+        enabled: bool,
+    },
+    TriggerTask {
+        id: String,
+    },
     SendMessage {
         thread_id: Option<String>,
         text: String,
@@ -114,6 +151,35 @@ pub enum WorkerEvent {
     },
     ThreadDeleted {
         thread_id: String,
+    },
+    ThreadRenamed {
+        thread: ThreadSummary,
+    },
+    ThreadForked {
+        source_thread_id: String,
+        thread: ThreadSummary,
+        message_count: usize,
+    },
+    ThreadExported {
+        thread_id: String,
+        format: String,
+        path: String,
+    },
+    SearchResults {
+        query: String,
+        results: Vec<SearchResultItem>,
+    },
+    Stats {
+        stats: StatsView,
+    },
+    Tasks {
+        tasks: Vec<TaskItem>,
+    },
+    TaskTriggered {
+        task_id: String,
+        thread_id: String,
+        run_id: String,
+        status: String,
     },
     Transcript {
         thread_id: String,
@@ -242,6 +308,7 @@ impl Bridge {
 struct Worker {
     manager: Arc<RunManager>,
     config: Arc<AppConfig>,
+    root: PathBuf,
     skill_store: Arc<SkillStore>,
     memory_store: Option<Arc<MemoryStore>>,
     events: mpsc::UnboundedSender<WorkerEvent>,
@@ -437,6 +504,114 @@ impl Worker {
         }
     }
 
+    fn load_stats(&self) {
+        match self.manager.store().stats() {
+            Ok(value) => self.emit(WorkerEvent::Stats {
+                stats: StatsView::from_value(&value),
+            }),
+            Err(e) => self.emit(WorkerEvent::Error {
+                message: e.to_string(),
+            }),
+        }
+    }
+
+    fn load_tasks(&self) {
+        match self.manager.store().list_scheduled_tasks() {
+            Ok(tasks) => self.emit(WorkerEvent::Tasks {
+                tasks: tasks.iter().map(TaskItem::from).collect(),
+            }),
+            Err(e) => self.emit(WorkerEvent::Error {
+                message: e.to_string(),
+            }),
+        }
+    }
+
+    fn search_threads(&self, query: String, limit: usize) {
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
+            self.emit(WorkerEvent::SearchResults {
+                query,
+                results: Vec::new(),
+            });
+            return;
+        }
+        match mortenx_runtime::search_threads(self.manager.store(), trimmed, limit) {
+            Ok(values) => {
+                let results = values
+                    .iter()
+                    .filter_map(SearchResultItem::from_value)
+                    .collect();
+                self.emit(WorkerEvent::SearchResults { query, results });
+            }
+            Err(e) => self.emit(WorkerEvent::Error {
+                message: e.to_string(),
+            }),
+        }
+    }
+
+    fn export_thread(&self, thread_id: String, format: String, output: String) {
+        let output = output.trim();
+        if output.is_empty() {
+            self.emit(WorkerEvent::Error {
+                message: "export path must not be empty".into(),
+            });
+            return;
+        }
+        let fmt = format.trim().to_ascii_lowercase();
+        let exported_at = mortenx_core::now_rfc3339();
+        let content = match fmt.as_str() {
+            "markdown" | "md" => mortenx_runtime::export_thread_markdown(
+                self.manager.store(),
+                &thread_id,
+                &exported_at,
+            ),
+            "json" => {
+                mortenx_runtime::build_thread_export(self.manager.store(), &thread_id, &exported_at)
+                    .and_then(|value| {
+                        serde_json::to_string_pretty(&value)
+                            .map_err(|e| mortenx_core::MortenxError::Internal(e.to_string()))
+                    })
+            }
+            other => Err(mortenx_core::MortenxError::InvalidInput(format!(
+                "unsupported export format `{other}`; expected `json` or `markdown`"
+            ))),
+        };
+        let content = match content {
+            Ok(c) => c,
+            Err(e) => {
+                self.emit(WorkerEvent::Error {
+                    message: e.to_string(),
+                });
+                return;
+            }
+        };
+        let raw = PathBuf::from(output);
+        let path = if raw.is_absolute() {
+            raw
+        } else {
+            self.root.join(raw)
+        };
+        if let Some(parent) = path.parent() {
+            if let Err(e) = std::fs::create_dir_all(parent) {
+                self.emit(WorkerEvent::Error {
+                    message: e.to_string(),
+                });
+                return;
+            }
+        }
+        if let Err(e) = std::fs::write(&path, content) {
+            self.emit(WorkerEvent::Error {
+                message: e.to_string(),
+            });
+            return;
+        }
+        self.emit(WorkerEvent::ThreadExported {
+            thread_id,
+            format: fmt,
+            path: path.display().to_string(),
+        });
+    }
+
     fn handle_command(self: &Arc<Self>, command: WorkerCommand) {
         match command {
             WorkerCommand::RefreshThreads => self.load_threads(),
@@ -522,6 +697,121 @@ impl Worker {
                     }),
                 }
             }
+            WorkerCommand::RenameThread { thread_id, title } => {
+                let title = title.trim();
+                if title.is_empty() {
+                    self.emit(WorkerEvent::Error {
+                        message: "thread title must not be empty".into(),
+                    });
+                    return;
+                }
+                match self
+                    .manager
+                    .store()
+                    .update_thread(&thread_id, Some(title), None, None)
+                {
+                    Ok(thread) => self.emit(WorkerEvent::ThreadRenamed {
+                        thread: self.thread_summary(&thread),
+                    }),
+                    Err(e) => self.emit(WorkerEvent::Error {
+                        message: e.to_string(),
+                    }),
+                }
+            }
+            WorkerCommand::ForkThread {
+                thread_id,
+                title,
+                max_messages,
+            } => match mortenx_runtime::fork_thread(
+                self.manager.store(),
+                &thread_id,
+                title.as_deref(),
+                max_messages,
+            ) {
+                Ok((thread, message_count)) => {
+                    let summary = self.thread_summary(&thread);
+                    self.emit(WorkerEvent::ThreadForked {
+                        source_thread_id: thread_id,
+                        thread: summary,
+                        message_count,
+                    });
+                    self.load_threads();
+                }
+                Err(e) => self.emit(WorkerEvent::Error {
+                    message: e.to_string(),
+                }),
+            },
+            WorkerCommand::ExportThread {
+                thread_id,
+                format,
+                output,
+            } => self.export_thread(thread_id, format, output),
+            WorkerCommand::SearchThreads { query, limit } => {
+                self.search_threads(query, limit.max(1));
+            }
+            WorkerCommand::RefreshStats => self.load_stats(),
+            WorkerCommand::RefreshTasks => self.load_tasks(),
+            WorkerCommand::CreateTask {
+                name,
+                schedule,
+                prompt,
+                description,
+                model,
+            } => {
+                let input = mortenx_runtime::NewScheduledTask {
+                    name,
+                    description,
+                    schedule,
+                    enabled: true,
+                    prompt,
+                    model_name: model,
+                    ..Default::default()
+                };
+                match self.manager.store().create_scheduled_task(input) {
+                    Ok(_) => self.load_tasks(),
+                    Err(e) => self.emit(WorkerEvent::Error {
+                        message: e.to_string(),
+                    }),
+                }
+            }
+            WorkerCommand::DeleteTask { id } => {
+                match self.manager.store().delete_scheduled_task(&id) {
+                    Ok(()) => self.load_tasks(),
+                    Err(e) => self.emit(WorkerEvent::Error {
+                        message: e.to_string(),
+                    }),
+                }
+            }
+            WorkerCommand::ToggleTask { id, enabled } => {
+                match self.manager.store().update_scheduled_task(
+                    &id,
+                    None,
+                    None,
+                    None,
+                    Some(enabled),
+                    None,
+                ) {
+                    Ok(_) => self.load_tasks(),
+                    Err(e) => self.emit(WorkerEvent::Error {
+                        message: e.to_string(),
+                    }),
+                }
+            }
+            WorkerCommand::TriggerTask { id } => match self.manager.trigger_scheduled_task(&id) {
+                Ok((thread_id, run)) => {
+                    self.emit(WorkerEvent::TaskTriggered {
+                        task_id: id,
+                        thread_id,
+                        run_id: run.id,
+                        status: run.status.as_str().to_string(),
+                    });
+                    self.load_tasks();
+                    self.load_threads();
+                }
+                Err(e) => self.emit(WorkerEvent::Error {
+                    message: e.to_string(),
+                }),
+            },
             WorkerCommand::SendMessage {
                 thread_id,
                 text,
@@ -1067,6 +1357,7 @@ async fn worker_main(
     let worker = Arc::new(Worker {
         manager,
         config: config.clone(),
+        root: root.clone(),
         skill_store,
         memory_store,
         events,
@@ -1086,6 +1377,11 @@ async fn worker_main(
     worker.load_skills();
     worker.load_memory(None);
     worker.load_projects();
+    let _scheduler = if config.scheduler.enabled {
+        Some(mortenx_runtime::spawn_scheduler(worker.manager.clone()))
+    } else {
+        None
+    };
 
     while let Some(cmd) = commands.next().await {
         worker.handle_command(cmd);
@@ -1508,6 +1804,179 @@ default_model: "mock"
         if let WorkerEvent::Error { message } = ev {
             assert!(!message.is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn bridge_thread_actions_search_stats_and_tasks() {
+        let dir = tempfile::tempdir().unwrap();
+        let Bridge {
+            commands,
+            mut events,
+        } = Bridge::spawn(mock_config(), dir.path().to_path_buf());
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Ready { .. })).await;
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Threads { .. })).await;
+
+        // Create a thread and run one mock exchange.
+        let _ = commands.unbounded_send(WorkerCommand::CreateThread {
+            title: Some("Alpha".into()),
+        });
+        let thread_id = match wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::ThreadCreated { .. })
+        })
+        .await
+        {
+            WorkerEvent::ThreadCreated { thread } => thread.id,
+            _ => unreachable!(),
+        };
+        let _ = commands.unbounded_send(WorkerCommand::SendMessage {
+            thread_id: Some(thread_id.clone()),
+            text: "hello needle".into(),
+            model: None,
+        });
+        let _ = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::RunFinished { .. })
+        })
+        .await;
+
+        // Rename
+        let _ = commands.unbounded_send(WorkerCommand::RenameThread {
+            thread_id: thread_id.clone(),
+            title: "Renamed Alpha".into(),
+        });
+        let renamed = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::ThreadRenamed { .. })
+        })
+        .await;
+        match renamed {
+            WorkerEvent::ThreadRenamed { thread } => {
+                assert_eq!(thread.title, "Renamed Alpha");
+            }
+            _ => unreachable!(),
+        }
+
+        // Global search across message content
+        let _ = commands.unbounded_send(WorkerCommand::SearchThreads {
+            query: "needle".into(),
+            limit: 10,
+        });
+        let search = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::SearchResults { .. })
+        })
+        .await;
+        match search {
+            WorkerEvent::SearchResults { query, results } => {
+                assert_eq!(query, "needle");
+                assert_eq!(results.len(), 1);
+                assert_eq!(results[0].thread_id, thread_id);
+                assert!(results[0].matched_in.iter().any(|m| m == "message"));
+            }
+            _ => unreachable!(),
+        }
+
+        // Fork with truncation
+        let _ = commands.unbounded_send(WorkerCommand::ForkThread {
+            thread_id: thread_id.clone(),
+            title: Some("Branch".into()),
+            max_messages: Some(1),
+        });
+        let forked = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::ThreadForked { .. })
+        })
+        .await;
+        let forked_id = match forked {
+            WorkerEvent::ThreadForked {
+                source_thread_id,
+                thread,
+                message_count,
+            } => {
+                assert_eq!(source_thread_id, thread_id);
+                assert_eq!(thread.title, "Branch");
+                assert_eq!(message_count, 1);
+                thread.id
+            }
+            _ => unreachable!(),
+        };
+        assert_ne!(forked_id, thread_id);
+
+        // Export Markdown to a project-relative file
+        let _ = commands.unbounded_send(WorkerCommand::ExportThread {
+            thread_id: thread_id.clone(),
+            format: "markdown".into(),
+            output: "exports/thread.md".into(),
+        });
+        let exported = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::ThreadExported { .. })
+        })
+        .await;
+        if let WorkerEvent::ThreadExported { path, format, .. } = exported {
+            assert_eq!(format, "markdown");
+            assert!(path.ends_with("exports\\thread.md") || path.ends_with("exports/thread.md"));
+            let body = std::fs::read_to_string(&path).unwrap();
+            assert!(body.contains("hello needle"));
+        } else {
+            unreachable!();
+        }
+
+        // Stats
+        let _ = commands.unbounded_send(WorkerCommand::RefreshStats);
+        let stats = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Stats { .. })).await;
+        if let WorkerEvent::Stats { stats } = stats {
+            assert!(stats.threads >= 2);
+            assert!(stats.runs_total >= 1);
+            assert!(!stats.models.is_empty());
+        } else {
+            unreachable!();
+        }
+
+        // Scheduled tasks create -> toggle -> trigger -> delete
+        let _ = commands.unbounded_send(WorkerCommand::CreateTask {
+            name: "Daily check".into(),
+            schedule: "every 60s".into(),
+            prompt: "summarize status".into(),
+            description: String::new(),
+            model: None,
+        });
+        let task = wait_for(
+            &mut events,
+            |ev| matches!(ev, WorkerEvent::Tasks { tasks } if !tasks.is_empty()),
+        )
+        .await;
+        let task_id = match task {
+            WorkerEvent::Tasks { tasks } => {
+                assert_eq!(tasks[0].name, "Daily check");
+                assert!(tasks[0].enabled);
+                tasks[0].id.clone()
+            }
+            _ => unreachable!(),
+        };
+        let _ = commands.unbounded_send(WorkerCommand::ToggleTask {
+            id: task_id.clone(),
+            enabled: false,
+        });
+        let _ = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::Tasks { tasks } if tasks.iter().any(|t| t.id == task_id && !t.enabled))
+        })
+        .await;
+        let _ = commands.unbounded_send(WorkerCommand::TriggerTask {
+            id: task_id.clone(),
+        });
+        let triggered = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::TaskTriggered { .. })
+        })
+        .await;
+        if let WorkerEvent::TaskTriggered { task_id: id, .. } = triggered {
+            assert_eq!(id, task_id);
+        } else {
+            unreachable!();
+        }
+        let _ = commands.unbounded_send(WorkerCommand::DeleteTask {
+            id: task_id.clone(),
+        });
+        let _ = wait_for(
+            &mut events,
+            |ev| matches!(ev, WorkerEvent::Tasks { tasks } if tasks.is_empty()),
+        )
+        .await;
     }
 
     #[tokio::test]
