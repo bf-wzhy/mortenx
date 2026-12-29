@@ -1,19 +1,1557 @@
-//! GPUI application shell (placeholder; replaced in the UI commit).
-use gpui_kit::*;
+//! GPUI desktop application: modern agent chat client built on gpui-kit.
 
-struct Placeholder;
-impl Render for Placeholder {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        div().size_full().child("mortenx desktop")
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use clap::Parser;
+use futures::StreamExt;
+use gpui_kit::component::{
+    button::{Button, ButtonVariants},
+    h_flex, input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    scroll::ScrollableElement,
+    text::TextView,
+    v_flex, ActiveTheme, Icon, Sizable, Theme, ThemeMode,
+};
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::StatefulInteractiveElement as _;
+use gpui_kit::assets::IconName;
+use gpui_kit::*;
+use mortenx_core::AppConfig;
+use serde_json::Value;
+
+use crate::bridge::{status_label, Bridge, WorkerCommand, WorkerEvent};
+use crate::types::*;
+
+#[derive(Parser, Debug)]
+#[command(name = "mortenx-desktop", version, about = "mortenx desktop agent")]
+struct Args {
+    /// Project root directory (defaults to current directory)
+    #[arg(long)]
+    root: Option<PathBuf>,
+    /// Path to config.yaml
+    #[arg(long, env = "MORTENX_CONFIG")]
+    config: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SidebarView {
+    Chats,
+    Skills,
+    Memory,
+    Projects,
+    Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RightTab {
+    Activity,
+    Files,
+}
+
+/// Root GPUI view.
+pub struct MortenxApp {
+    config: Arc<AppConfig>,
+    root: PathBuf,
+    root_display: String,
+    db_path: String,
+    commands: futures::channel::mpsc::UnboundedSender<WorkerCommand>,
+
+    models: Vec<ModelInfo>,
+    selected_model_idx: usize,
+    dark: bool,
+
+    sidebar_view: SidebarView,
+    threads: Vec<ThreadSummary>,
+    thread_search: Entity<InputState>,
+    thread_search_query: String,
+    active_thread_id: Option<String>,
+    active_thread_title: String,
+
+    messages: Vec<UiMessage>,
+    message_scroll: ScrollHandle,
+    composer: Entity<TextareaState>,
+
+    is_running: bool,
+    active_run_id: Option<String>,
+    run_status: String,
+    run_error: Option<String>,
+    usage: Option<UsageInfo>,
+    activity: Vec<ActivityEntry>,
+    todos: Vec<TodoView>,
+    run_started_at: Option<Instant>,
+
+    right_panel_open: bool,
+    right_tab: RightTab,
+    artifacts: Vec<ArtifactInfo>,
+    artifact_preview: Option<(String, String)>,
+
+    error_banner: Option<String>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl MortenxApp {
+    pub fn new(
+        config: AppConfig,
+        root: PathBuf,
+        bridge: Bridge,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let Bridge { commands, mut events } = bridge;
+        let models = models_from_config(&config);
+        let selected_model_idx = models.iter().position(|m| m.is_default).unwrap_or(0);
+        let root_display = root.display().to_string();
+        let db_path = config.resolve_path(&root, &config.storage.path).display().to_string();
+
+        let thread_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats…"));
+        let composer = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Message mortenx…  (Enter to send, Shift+Enter for newline)")
+                .auto_grow(1, 6)
+                .submit_on_enter(true)
+        });
+
+        let search_sub = cx.subscribe_in(&thread_search, window, |this: &mut Self, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                this.thread_search_query = this.thread_search.read(cx).value().to_string();
+                cx.notify();
+            }
+        });
+        let composer_sub = cx.subscribe_in(&composer, window, |this: &mut Self, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { shift, secondary } = event {
+                if !*shift || *secondary {
+                    this.send_message(window, cx);
+                }
+            }
+        });
+
+        // Event pump: background worker -> GPUI foreground updates.
+        cx.spawn(async move |this, cx| {
+            while let Some(event) = events.next().await {
+                if this
+                    .update(cx, |app, cx| app.handle_event(event, cx))
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        Self {
+            config: Arc::new(config),
+            root,
+            root_display,
+            db_path,
+            commands,
+            models,
+            selected_model_idx,
+            dark: true,
+            sidebar_view: SidebarView::Chats,
+            threads: Vec::new(),
+            thread_search,
+            thread_search_query: String::new(),
+            active_thread_id: None,
+            active_thread_title: "New Conversation".to_string(),
+            messages: Vec::new(),
+            message_scroll: ScrollHandle::default(),
+            composer,
+            is_running: false,
+            active_run_id: None,
+            run_status: "idle".to_string(),
+            run_error: None,
+            usage: None,
+            activity: Vec::new(),
+            todos: Vec::new(),
+            run_started_at: None,
+            right_panel_open: true,
+            right_tab: RightTab::Activity,
+            artifacts: Vec::new(),
+            artifact_preview: None,
+            error_banner: None,
+            _subscriptions: vec![search_sub, composer_sub],
+        }
+    }
+
+    // ------------------------- Worker events -------------------------
+
+    fn handle_event(&mut self, event: WorkerEvent, cx: &mut Context<Self>) {
+        match event {
+            WorkerEvent::Ready { models, default_model, root, db_path } => {
+                if !models.is_empty() {
+                    self.models = models;
+                }
+                if let Some(name) = default_model {
+                    if let Some(idx) = self.models.iter().position(|m| m.name == name) {
+                        self.selected_model_idx = idx;
+                    }
+                }
+                if !root.is_empty() {
+                    self.root_display = root;
+                }
+                if !db_path.is_empty() {
+                    self.db_path = db_path;
+                }
+            }
+            WorkerEvent::Threads { threads } => {
+                self.threads = threads;
+            }
+            WorkerEvent::ThreadCreated { thread } => {
+                if let Some(existing) = self.threads.iter_mut().find(|t| t.id == thread.id) {
+                    *existing = thread;
+                } else {
+                    self.threads.insert(0, thread);
+                }
+            }
+            WorkerEvent::ThreadSelected { thread, messages, artifacts } => {
+                let switching = self.active_thread_id.as_deref() != Some(thread.id.as_str());
+                if switching {
+                    if self.active_thread_id.is_some() || !self.is_running {
+                        self.is_running = false;
+                        self.active_run_id = None;
+                        self.run_status = "idle".into();
+                        self.run_error = None;
+                        self.activity.clear();
+                        self.todos.clear();
+                        self.usage = None;
+                        self.run_started_at = None;
+                        self.artifact_preview = None;
+                    }
+                    self.active_thread_id = Some(thread.id.clone());
+                    self.messages = messages;
+                } else if !self.is_running {
+                    self.messages = messages;
+                }
+                self.active_thread_title = thread.title.clone();
+                self.artifacts = artifacts;
+                if let Some(existing) = self.threads.iter_mut().find(|t| t.id == thread.id) {
+                    *existing = thread;
+                } else {
+                    self.threads.insert(0, thread);
+                }
+                self.sidebar_view = SidebarView::Chats;
+                self.message_scroll.scroll_to_bottom();
+            }
+            WorkerEvent::ThreadDeleted { thread_id } => {
+                self.threads.retain(|t| t.id != thread_id);
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    self.reset_conversation();
+                }
+            }
+            WorkerEvent::Transcript { thread_id, messages } => {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    self.messages = messages;
+                    self.message_scroll.scroll_to_bottom();
+                }
+            }
+            WorkerEvent::RunStarted { thread_id, run_id, model } => {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) || self.active_thread_id.is_none() {
+                    self.active_thread_id = Some(thread_id.clone());
+                    self.is_running = true;
+                    self.active_run_id = Some(run_id);
+                    self.run_status = "running".into();
+                    self.run_error = None;
+                    self.run_started_at = Some(Instant::now());
+                    self.activity.clear();
+                    self.todos.clear();
+                    self.activity.push(ActivityEntry::new(
+                        "run",
+                        "Run started",
+                        format!("model: {model}"),
+                    ));
+                }
+            }
+            WorkerEvent::Activity { thread_id, entry } => {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    self.activity.push(entry);
+                    if self.activity.len() > 300 {
+                        let overflow = self.activity.len() - 300;
+                        self.activity.drain(0..overflow);
+                    }
+                }
+            }
+            WorkerEvent::Usage { thread_id, usage, .. } => {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    self.usage = Some(usage);
+                }
+            }
+            WorkerEvent::Title { thread_id, title } => {
+                if let Some(t) = self.threads.iter_mut().find(|t| t.id == thread_id) {
+                    t.title = title.clone();
+                }
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    self.active_thread_title = title;
+                }
+            }
+            WorkerEvent::Todo { thread_id, todos } => {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    self.todos = todos;
+                }
+            }
+            WorkerEvent::RunError { thread_id, name, message, .. } => {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    self.run_error = Some(format!("{name}: {message}"));
+                    self.activity.push(
+                        ActivityEntry::new("error", name, message).error(),
+                    );
+                }
+            }
+            WorkerEvent::RunFinished {
+                thread_id,
+                status,
+                error,
+                stop_reason,
+                title,
+                usage,
+                ..
+            } => {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) || self.active_thread_id.is_none() {
+                    self.is_running = false;
+                    self.active_run_id = None;
+                    self.run_status = status.clone();
+                    self.run_error = if status == "error" {
+                        Some(error.unwrap_or_else(|| "Run failed.".into()))
+                    } else {
+                        error
+                    };
+                    if let Some(u) = usage {
+                        self.usage = Some(u);
+                    }
+                    if let Some(t) = title {
+                        self.active_thread_title = t.clone();
+                        if let Some(thread) = self.threads.iter_mut().find(|t| t.id == thread_id) {
+                            thread.title = t;
+                        }
+                    }
+                    let detail = match (stop_reason.as_deref(), self.run_error.as_deref()) {
+                        (Some(reason), _) => format!("stop_reason: {reason}"),
+                        (_, Some(err)) => err.to_string(),
+                        _ => format!("status: {status}"),
+                    };
+                    let mut entry = ActivityEntry::new("finished", "Run finished", detail);
+                    if status == "error" {
+                        entry = entry.error();
+                    }
+                    self.activity.push(entry);
+                }
+            }
+            WorkerEvent::Skills { .. } => {}
+            WorkerEvent::Memory { .. } => {}
+            WorkerEvent::Projects { .. } => {}
+            WorkerEvent::Artifacts { thread_id, artifacts } => {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    self.artifacts = artifacts;
+                }
+            }
+            WorkerEvent::ArtifactContent { thread_id, path, content } => {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    self.artifact_preview = Some((path, content));
+                }
+            }
+            WorkerEvent::Error { message } => {
+                self.error_banner = Some(message);
+                self.is_running = false;
+            }
+        }
+        cx.notify();
+    }
+
+    // ------------------------- Actions -------------------------
+
+    fn reset_conversation(&mut self) {
+        self.active_thread_id = None;
+        self.active_thread_title = "New Conversation".into();
+        self.messages.clear();
+        self.is_running = false;
+        self.active_run_id = None;
+        self.run_status = "idle".into();
+        self.run_error = None;
+        self.usage = None;
+        self.activity.clear();
+        self.todos.clear();
+        self.artifacts.clear();
+        self.artifact_preview = None;
+        self.run_started_at = None;
+    }
+
+    fn new_chat(&mut self, cx: &mut Context<Self>) {
+        self.reset_conversation();
+        self.sidebar_view = SidebarView::Chats;
+        self.error_banner = None;
+        cx.notify();
+    }
+
+    fn select_thread(&mut self, thread_id: String, cx: &mut Context<Self>) {
+        self.error_banner = None;
+        self.sidebar_view = SidebarView::Chats;
+        self.commands
+            .unbounded_send(WorkerCommand::SelectThread { thread_id })
+            .ok();
+        cx.notify();
+    }
+
+    fn delete_thread(&mut self, thread_id: String, cx: &mut Context<Self>) {
+        self.commands
+            .unbounded_send(WorkerCommand::DeleteThread { thread_id })
+            .ok();
+        cx.notify();
+    }
+
+    fn send_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.is_running {
+            return;
+        }
+        let text = self.composer.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.composer.update(cx, |state, cx| state.clean(window, cx));
+        self.error_banner = None;
+        self.run_error = None;
+        self.usage = None;
+        self.activity.clear();
+        self.todos.clear();
+        self.artifact_preview = None;
+        self.is_running = true;
+        self.run_status = "starting".into();
+        self.run_started_at = Some(Instant::now());
+        let model = self.selected_model().map(|m| m.name.clone());
+        self.commands
+            .unbounded_send(WorkerCommand::SendMessage {
+                thread_id: self.active_thread_id.clone(),
+                text,
+                model,
+            })
+            .ok();
+        self.message_scroll.scroll_to_bottom();
+        cx.notify();
+    }
+
+    fn cancel_run(&mut self, cx: &mut Context<Self>) {
+        if let Some(run_id) = self.active_run_id.clone() {
+            self.run_status = "cancelling".into();
+            self.commands
+                .unbounded_send(WorkerCommand::CancelRun { run_id })
+                .ok();
+            cx.notify();
+        }
+    }
+
+    fn selected_model(&self) -> Option<&ModelInfo> {
+        self.models.get(self.selected_model_idx).or_else(|| self.models.first())
+    }
+
+    fn cycle_model(&mut self, cx: &mut Context<Self>) {
+        if self.models.len() > 1 {
+            self.selected_model_idx = (self.selected_model_idx + 1) % self.models.len();
+            cx.notify();
+        }
+    }
+
+    fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dark = !self.dark;
+        let mode = if self.dark { ThemeMode::Dark } else { ThemeMode::Light };
+        Theme::change(mode, Some(window), cx);
+        cx.notify();
+    }
+
+    fn refresh_current_thread(&mut self, cx: &mut Context<Self>) {
+        if let Some(thread_id) = self.active_thread_id.clone() {
+            self.commands
+                .unbounded_send(WorkerCommand::RefreshArtifacts { thread_id })
+                .ok();
+        }
+        cx.notify();
+    }
+
+    fn open_artifact(&mut self, path: String, cx: &mut Context<Self>) {
+        let Some(thread_id) = self.active_thread_id.clone() else { return };
+        self.artifact_preview = Some((path.clone(), "Loading preview…".into()));
+        self.right_panel_open = true;
+        self.right_tab = RightTab::Files;
+        self.commands
+            .unbounded_send(WorkerCommand::ReadArtifact { thread_id, path })
+            .ok();
+        cx.notify();
+    }
+
+    // ------------------------- Rendering -------------------------
+
+    fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let nav_items: [(SidebarView, &str, IconName); 5] = [
+            (SidebarView::Chats, "Chats", IconName::MessageSquare),
+            (SidebarView::Skills, "Skills", IconName::BookOpen),
+            (SidebarView::Memory, "Memory", IconName::Brain),
+            (SidebarView::Projects, "Projects", IconName::Folder),
+            (SidebarView::Settings, "Settings", IconName::Settings),
+        ];
+
+        let mut nav = v_flex().gap_1().px_2();
+        for (view, label, icon) in nav_items {
+            let selected = self.sidebar_view == view;
+            let bg = if selected { theme.sidebar_accent } else { theme.transparent };
+            let fg = if selected { theme.sidebar_accent_foreground } else { theme.sidebar_foreground };
+            nav = nav.child(
+                h_flex()
+                    .id(SharedString::from(format!("nav-{label}")))
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .px_3()
+                    .py_2()
+                    .rounded(theme.radius)
+                    .cursor_pointer()
+                    .bg(bg)
+                    .text_color(fg)
+                    .hover(|this| this.bg(theme.list_hover))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.sidebar_view = view;
+                        this.error_banner = None;
+                        if view == SidebarView::Chats {
+                            this.commands.unbounded_send(WorkerCommand::RefreshThreads).ok();
+                        } else if view == SidebarView::Skills {
+                            this.commands.unbounded_send(WorkerCommand::RefreshSkills).ok();
+                        } else if view == SidebarView::Memory {
+                            this.commands.unbounded_send(WorkerCommand::RefreshMemory).ok();
+                        } else if view == SidebarView::Projects {
+                            this.commands.unbounded_send(WorkerCommand::RefreshProjects).ok();
+                        }
+                        cx.notify();
+                    }))
+                    .child(Icon::new(icon).small())
+                    .child(div().text_sm().font_weight(FontWeight::MEDIUM).child(label)),
+            );
+        }
+
+        let mut sidebar = v_flex()
+            .w(px(272.))
+            .h_full()
+            .flex_shrink_0()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.sidebar_border)
+            .text_color(theme.sidebar_foreground);
+
+        // Brand header
+        sidebar = sidebar.child(
+            h_flex()
+                .items_center()
+                .gap_2()
+                .px_4()
+                .pt_4()
+                .pb_3()
+                .child(
+                    div()
+                        .size(px(30.))
+                        .rounded(theme.radius_lg)
+                        .bg(theme.primary)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(Icon::new(IconName::Bot).small().text_color(theme.primary_foreground)),
+                )
+                .child(
+                    v_flex()
+                        .gap_0()
+                        .child(div().text_base().font_weight(FontWeight::BOLD).child("mortenx"))
+                        .child(div().text_xs().text_color(theme.muted_foreground).child("agent desktop")),
+                ),
+        );
+
+        sidebar = sidebar.child(nav).child(div().my_2());
+
+        if self.sidebar_view == SidebarView::Chats {
+            sidebar = sidebar.child(
+                div().px_3().pb_2().child(
+                    Button::new("new-chat")
+                        .primary()
+                        .w_full()
+                        .icon(IconName::Plus)
+                        .label("New Chat")
+                        .on_click(cx.listener(|this, _, _window, cx| this.new_chat(cx))),
+                ),
+            );
+            sidebar = sidebar.child(
+                div().px_3().pb_2().child(
+                    Input::new(&self.thread_search)
+                        .small()
+                        .cleanable(true)
+                        .prefix(Icon::new(IconName::Search).small().text_color(theme.muted_foreground)),
+                ),
+            );
+
+            let query = self.thread_search_query.trim().to_lowercase();
+            let threads: Vec<ThreadSummary> = self
+                .threads
+                .iter()
+                .filter(|t| query.is_empty() || t.title.to_lowercase().contains(&query))
+                .cloned()
+                .collect();
+            let active_id = self.active_thread_id.clone();
+            let running_id = if self.is_running { self.active_thread_id.clone() } else { None };
+
+            let mut list = v_flex().id("thread-list").gap_1().px_2().overflow_y_scrollbar();
+            if threads.is_empty() {
+                list = list.child(
+                    div()
+                        .px_3()
+                        .py_4()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(if query.is_empty() { "No conversations yet" } else { "No matching conversations" }),
+                );
+            }
+            for thread in threads {
+                let selected = active_id.as_deref() == Some(thread.id.as_str());
+                let is_running_thread = running_id.as_deref() == Some(thread.id.as_str());
+                let row_bg = if selected { theme.sidebar_accent } else { theme.transparent };
+                let row_fg = if selected { theme.sidebar_accent_foreground } else { theme.sidebar_foreground };
+                let row_hover = theme.list_hover;
+                let tid = thread.id.clone();
+                let tid_del = thread.id.clone();
+                let updated = short_time(&thread.updated_at);
+                list = list.child(
+                    h_flex()
+                        .id(SharedString::from(format!("thread-row-{}", thread.id)))
+                        .w_full()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py_2()
+                        .rounded(theme.radius)
+                        .bg(row_bg)
+                        .text_color(row_fg)
+                        .hover(move |this| this.bg(row_hover))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.select_thread(tid.clone(), cx);
+                        }))
+                        .child(
+                            div().flex_1().min_w_0().overflow_hidden().child(
+                                v_flex()
+                                    .gap_0()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                                            .text_ellipsis()
+                                            .child(thread.title.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(if selected { row_fg.opacity(0.75) } else { theme.muted_foreground })
+                                            .child(if is_running_thread { format!("working · {updated}") } else { updated }),
+                                    ),
+                            ),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("del-{}", thread.id)))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Delete)
+                                .tooltip("Delete chat")
+                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                    this.delete_thread(tid_del.clone(), cx);
+                                })),
+                        ),
+                );
+            }
+            sidebar = sidebar.child(div().flex_1().min_h_0().child(list));
+        } else {
+            sidebar = sidebar.child(
+                div().px_3().py_2().text_xs().text_color(theme.muted_foreground).child(
+                    match self.sidebar_view {
+                        SidebarView::Chats => "",
+                        SidebarView::Skills => "Extend mortenx with reusable SKILL.md workflows.",
+                        SidebarView::Memory => "Long-term notes injected into future conversations.",
+                        SidebarView::Projects => "Group threads and documents around a workspace.",
+                        SidebarView::Settings => "Models, tools, sandbox and runtime configuration.",
+                    },
+                ),
+            );
+            sidebar = sidebar.child(div().flex_1());
+        }
+
+        // Footer: theme toggle + status
+        sidebar = sidebar.child(
+            h_flex()
+                .items_center()
+                .justify_between()
+                .px_3()
+                .py_3()
+                .border_t_1()
+                .border_color(theme.sidebar_border)
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .size(px(7.))
+                                .rounded_full()
+                                .bg(if self.is_running { theme.warning } else { theme.success }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(if self.is_running { "Agent running" } else { "Ready" }),
+                        ),
+                )
+                .child(
+                    Button::new("theme-toggle")
+                        .ghost()
+                        .xsmall()
+                        .icon(if self.dark { IconName::Sun } else { IconName::Moon })
+                        .tooltip(if self.dark { "Switch to light theme" } else { "Switch to dark theme" })
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
+                ),
+        );
+        sidebar.into_any_element()
+    }
+
+    fn render_message(&self, msg: UiMessage, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let id = SharedString::from(format!("msg-{}", msg.id));
+        match msg.role.as_str() {
+            "user" => h_flex().w_full().justify_end().child(
+                div()
+                    .max_w(px(720.))
+                    .bg(theme.primary)
+                    .text_color(theme.primary_foreground)
+                    .rounded(theme.radius_lg)
+                    .px_4()
+                    .py_3()
+                    .child(
+                        TextView::markdown(SharedString::from(format!("md-{}", msg.id)), msg.content.clone())
+                            .text_color(theme.primary_foreground),
+                    ),
+            ).into_any_element(),
+            "assistant" => {
+                let mut content = v_flex().flex_1().min_w_0().gap_2();
+                for call in &msg.tool_calls {
+                    let args_short = truncate_chars(&call.arguments.replace('\n', " "), 160);
+                    content = content.child(
+                        h_flex()
+                            .gap_2()
+                            .items_start()
+                            .px_3()
+                            .py_2()
+                            .rounded(theme.radius)
+                            .bg(theme.colors.list)
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(Icon::new(IconName::SquareTerminal).small().text_color(theme.muted_foreground))
+                            .child(
+                                v_flex().gap_0().min_w_0().child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.foreground)
+                                        .child(format!("Tool call · {}", call.name)),
+                                ).child(
+                                    div()
+                                        .text_xs()
+                                        .font_family(theme.mono_font_family.clone())
+                                        .text_color(theme.muted_foreground)
+                                        .text_ellipsis()
+                                        .child(args_short),
+                                ),
+                            ),
+                    );
+                }
+                if !msg.content.trim().is_empty() {
+                    content = content.child(
+                        div().w_full().min_w_0().text_color(theme.foreground).child(
+                            TextView::markdown(SharedString::from(format!("md-{id}")), msg.content.clone())
+                                .text_color(theme.foreground),
+                        ),
+                    );
+                } else if msg.tool_calls.is_empty() {
+                    content = content.child(div().text_sm().text_color(theme.muted_foreground).child("(empty response)"));
+                }
+                h_flex()
+                    .w_full()
+                    .items_start()
+                    .gap_3()
+                    .child(
+                        div()
+                            .size(px(28.))
+                            .rounded_full()
+                            .bg(theme.secondary)
+                            .border_1()
+                            .border_color(theme.border)
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Icon::new(IconName::Bot).small().text_color(theme.primary)),
+                    )
+                    .child(content)
+                    .into_any_element()
+            }
+            "tool" => {
+                let name = msg.tool_name.clone().unwrap_or_else(|| "tool".into());
+                let content = truncate_chars(&msg.content, 4000);
+                let border = if msg.is_error { theme.danger } else { theme.border };
+                let title_color = if msg.is_error { theme.danger } else { theme.muted_foreground };
+                h_flex().w_full().items_start().gap_3().child(div().w(px(28.)).flex_shrink_0()).child(
+                    v_flex()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .px_3()
+                        .py_2()
+                        .rounded(theme.radius)
+                        .bg(theme.colors.list)
+                        .border_1()
+                        .border_color(border)
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    Icon::new(if msg.is_error { IconName::CircleAlert } else { IconName::SquareTerminal })
+                                        .xsmall()
+                                        .text_color(title_color),
+                                )
+                                .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(title_color).child(
+                                    if msg.is_error { format!("Tool error · {name}") } else { format!("Tool result · {name}") },
+                                )),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_color(theme.foreground)
+                                .child(content),
+                        ),
+                ).into_any_element()
+            }
+            _ => h_flex().w_full().child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(format!("[{}] {}", msg.role, msg.content)),
+            ).into_any_element(),
+        }
+    }
+
+    fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let suggestions = [
+            "Introduce yourself and list your capabilities",
+            "Write a Rust function that reverses a string",
+            "Plan a small research task and track it with todo",
+        ];
+        let mut cards = v_flex().gap_2().w_full().max_w(px(560.));
+        for (idx, text) in suggestions.iter().enumerate() {
+            let text_owned = text.to_string();
+            cards = cards.child(
+                h_flex()
+                    .id(SharedString::from(format!("suggestion-{idx}")))
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .px_4()
+                    .py_3()
+                    .rounded(theme.radius_lg)
+                    .bg(theme.colors.list)
+                    .border_1()
+                    .border_color(theme.border)
+                    .cursor_pointer()
+                    .hover(|this| this.bg(theme.list_hover))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        let text = text_owned.clone();
+                        this.composer.update(cx, |state, cx| state.set_value(text, window, cx));
+                        cx.notify();
+                    }))
+                    .child(div().text_sm().text_color(theme.foreground).child(*text))
+                    .child(Icon::new(IconName::ArrowRight).xsmall().text_color(theme.muted_foreground)),
+            );
+        }
+        v_flex()
+            .size_full()
+            .items_center()
+            .justify_center()
+            .gap_4()
+            .px_6()
+            .child(
+                div()
+                    .size(px(56.))
+                    .rounded_full()
+                    .bg(theme.primary.opacity(0.12))
+                    .border_1()
+                    .border_color(theme.primary.opacity(0.35))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::new(IconName::Bot).large().text_color(theme.primary)),
+            )
+            .child(
+                v_flex().items_center().gap_1().child(
+                    div().text_xl().font_weight(FontWeight::BOLD).text_color(theme.foreground).child("How can I help you today?"),
+                ).child(
+                    div()
+                        .text_sm()
+                        .text_color(theme.muted_foreground)
+                        .child("Local agent harness · workspace sandbox · skills, memory, subagents & MCP"),
+                ),
+            )
+            .child(cards)
+            .into_any_element()
+    }
+
+    fn render_chat(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let model = self.selected_model().cloned();
+        let status = if self.is_running {
+            let elapsed = self.run_started_at.map(|t| t.elapsed().as_secs()).unwrap_or(0);
+            format!("{} · {}s", status_label(&self.run_status), elapsed)
+        } else {
+            status_label(&self.run_status).to_string()
+        };
+        let status_color = if self.run_error.is_some() {
+            theme.danger
+        } else if self.is_running {
+            theme.warning
+        } else if self.run_status == "success" {
+            theme.success
+        } else {
+            theme.muted_foreground
+        };
+
+        // Header
+        let model_label = match &model {
+            Some(m) => format!("{}  ·  {}", m.display_name, m.model),
+            None => "Model".into(),
+        };
+        let header = h_flex()
+            .h(px(52.))
+            .flex_shrink_0()
+            .items_center()
+            .justify_between()
+            .px_5()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_3()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_base()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .text_ellipsis()
+                            .child(self.active_thread_title.clone()),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .py_1()
+                            .rounded_full()
+                            .bg(theme.muted)
+                            .child(div().size(px(6.)).rounded_full().bg(status_color))
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(status)),
+                    ),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        Button::new("model-switcher")
+                            .ghost()
+                            .small()
+                            .label(model_label)
+                            .tooltip("Click to cycle configured models (local name · upstream model)")
+                            .on_click(cx.listener(|this, _, _window, cx| this.cycle_model(cx))),
+                    )
+                    .child(
+                        Button::new("toggle-right-panel")
+                            .ghost()
+                            .small()
+                            .icon(if self.right_panel_open { IconName::PanelRightClose } else { IconName::PanelRightOpen })
+                            .tooltip(if self.right_panel_open { "Hide activity & files" } else { "Show activity & files" })
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.right_panel_open = !this.right_panel_open;
+                                cx.notify();
+                            })),
+                    ),
+            );
+
+        // Messages / welcome
+        let messages_area = if self.messages.is_empty() {
+            div().id("welcome-scroll").flex_1().min_h_0().overflow_y_scroll().track_scroll(&self.message_scroll).child(self.render_welcome(cx))
+        } else {
+            let message_elements: Vec<AnyElement> = self
+                .messages
+                .clone()
+                .into_iter()
+                .map(|m| self.render_message(m, cx))
+                .collect();
+            div()
+                .id("messages-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.message_scroll)
+                .child(
+                    h_flex().w_full().justify_center().px_6().py_5().child(
+                        v_flex()
+                            .w_full()
+                            .max_w(px(940.))
+                            .gap_5()
+                            .children(message_elements)
+                            .when(self.is_running, |this| {
+                                this.child(
+                                    h_flex()
+                                        .w_full()
+                                        .items_center()
+                                        .gap_3()
+                                        .px_2()
+                                        .child(
+                                            div()
+                                                .size(px(28.))
+                                                .rounded_full()
+                                                .bg(theme.secondary)
+                                                .border_1()
+                                                .border_color(theme.border)
+                                                .flex()
+                                                .items_center()
+                                                .justify_center()
+                                                .child(Icon::new(IconName::Loader).small().text_color(theme.primary)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .text_color(theme.muted_foreground)
+                                                .child("mortenx is working…"),
+                                        ),
+                                )
+                            }),
+                    ),
+                )
+        };
+
+        // Composer
+        let mut composer_box = v_flex()
+            .gap_0()
+            .rounded(theme.radius_lg)
+            .bg(theme.input_background())
+            .border_1()
+            .border_color(theme.input)
+            .px_3()
+            .pt_3()
+            .pb_2();
+        if let Some(err) = &self.run_error {
+            composer_box = composer_box.child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .px_2()
+                    .pb_2()
+                    .text_color(theme.danger)
+                    .child(Icon::new(IconName::CircleAlert).small())
+                    .child(div().text_xs().child(err.clone())),
+            );
+        }
+        if let Some(err) = &self.error_banner {
+            composer_box = composer_box.child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .px_2()
+                    .pb_2()
+                    .text_color(theme.danger)
+                    .child(Icon::new(IconName::CircleAlert).small())
+                    .child(div().text_xs().child(err.clone())),
+            );
+        }
+        composer_box = composer_box
+            .child(
+                Textarea::new(&self.composer)
+                    .appearance(false)
+                    .bordered(false)
+                    .w_full()
+                    .text_color(theme.foreground),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .pt_1()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("Enter to send · Shift+Enter for newline"),
+                            )
+                            .when_some(self.usage, |this, usage| {
+                                this.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(format!(
+                                            "tokens: {} in / {} out",
+                                            usage.input_tokens, usage.output_tokens
+                                        )),
+                                )
+                            }),
+                    )
+                    .child(if self.is_running {
+                        Button::new("stop-run")
+                            .danger()
+                            .small()
+                            .label("Stop")
+                            .on_click(cx.listener(|this, _, _window, cx| this.cancel_run(cx)))
+                            .into_any_element()
+                    } else {
+                        Button::new("send-message")
+                            .primary()
+                            .small()
+                            .icon(IconName::ArrowUp)
+                            .label("Send")
+                            .on_click(cx.listener(|this, _, window, cx| this.send_message(window, cx)))
+                            .into_any_element()
+                    }),
+            );
+
+        let composer_area = h_flex()
+            .flex_shrink_0()
+            .justify_center()
+            .px_6()
+            .pt_3()
+            .pb_4()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(div().w_full().max_w(px(940.)).child(composer_box));
+
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(header)
+            .child(messages_area)
+            .child(composer_area)
+            .into_any_element()
+    }
+
+    fn render_right_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let header = h_flex()
+            .items_center()
+            .justify_between()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        Button::new("tab-activity")
+                            .small()
+                            .ghost()
+                            .toggled(self.right_tab == RightTab::Activity)
+                            .label("Activity")
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.right_tab = RightTab::Activity;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("tab-files")
+                            .small()
+                            .ghost()
+                            .toggled(self.right_tab == RightTab::Files)
+                            .label(format!("Files ({})", self.artifacts.len()))
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.right_tab = RightTab::Files;
+                                cx.notify();
+                            })),
+                    ),
+            )
+            .child(
+                Button::new("refresh-artifacts")
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::RefreshCw)
+                    .tooltip("Refresh files")
+                    .on_click(cx.listener(|this, _, _window, cx| this.refresh_current_thread(cx))),
+            );
+
+        let body: AnyElement = match self.right_tab {
+            RightTab::Activity => {
+                let mut content = v_flex().gap_3().p_3();
+                // Status card
+                let model = self.selected_model().map(|m| format!("{} ({})", m.display_name, m.model)).unwrap_or_default();
+                content = content.child(
+                    v_flex()
+                        .gap_2()
+                        .p_3()
+                        .rounded(theme.radius_lg)
+                        .bg(theme.colors.list)
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(
+                            h_flex().items_center().justify_between().child(
+                                div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("CURRENT RUN"),
+                            ).child(
+                                div()
+                                    .text_xs()
+                                    .px_2()
+                                    .py_1()
+                                    .rounded_full()
+                                    .bg(theme.muted)
+                                    .text_color(theme.foreground)
+                                    .child(status_label(&self.run_status)),
+                            ),
+                        )
+                        .child(div().text_sm().text_color(theme.foreground).child(model))
+                        .when_some(self.usage, |this, usage| {
+                            this.child(
+                                h_flex().gap_4().child(
+                                    v_flex().gap_0().child(div().text_xs().text_color(theme.muted_foreground).child("INPUT")).child(div().text_sm().text_color(theme.foreground).child(format!("{}", usage.input_tokens))),
+                                ).child(
+                                    v_flex().gap_0().child(div().text_xs().text_color(theme.muted_foreground).child("OUTPUT")).child(div().text_sm().text_color(theme.foreground).child(format!("{}", usage.output_tokens))),
+                                ).child(
+                                    v_flex().gap_0().child(div().text_xs().text_color(theme.muted_foreground).child("TOTAL")).child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.primary).child(format!("{}", usage.total_tokens))),
+                                ),
+                            )
+                        }),
+                );
+                if !self.todos.is_empty() {
+                    let mut todo_box = v_flex()
+                        .gap_2()
+                        .p_3()
+                        .rounded(theme.radius_lg)
+                        .bg(theme.colors.list)
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.muted_foreground).child("PLAN"));
+                    for todo in &self.todos {
+                        let mark = match todo.status.as_str() {
+                            "completed" => "✓",
+                            "in_progress" => "◐",
+                            "cancelled" => "✕",
+                            _ => "○",
+                        };
+                        let color = if todo.status == "completed" { theme.success } else if todo.status == "in_progress" { theme.primary } else { theme.muted_foreground };
+                        todo_box = todo_box.child(
+                            h_flex().items_start().gap_2().child(div().text_sm().text_color(color).child(mark)).child(
+                                div().flex_1().text_sm().text_color(if todo.status == "completed" { theme.muted_foreground } else { theme.foreground }).child(todo.content.clone()),
+                            ),
+                        );
+                    }
+                    content = content.child(todo_box);
+                }
+                content = content.child(
+                    div()
+                        .text_xs()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_color(theme.muted_foreground)
+                        .child(format!("TIMELINE ({})", self.activity.len())),
+                );
+                if self.activity.is_empty() {
+                    content = content.child(
+                        v_flex()
+                            .p_4()
+                            .items_center()
+                            .gap_2()
+                            .rounded(theme.radius_lg)
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(Icon::new(IconName::Activity).small().text_color(theme.muted_foreground))
+                            .child(div().text_xs().text_color(theme.muted_foreground).child("Run activity will appear here")),
+                    );
+                }
+                for entry in self.activity.iter().rev() {
+                    let color = if entry.is_error { theme.danger } else { theme.primary };
+                    content = content.child(
+                        v_flex()
+                            .gap_1()
+                            .p_2()
+                            .rounded(theme.radius)
+                            .bg(theme.colors.list)
+                            .border_1()
+                            .border_color(if entry.is_error { theme.danger.opacity(0.5) } else { theme.border })
+                            .child(
+                                h_flex().items_center().gap_2().child(
+                                    div().size(px(6.)).rounded_full().bg(color),
+                                ).child(
+                                    div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(if entry.is_error { theme.danger } else { theme.foreground }).child(entry.title.clone()),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_color(theme.muted_foreground)
+                                    .child(truncate_chars(&entry.detail, 400)),
+                            ),
+                    );
+                }
+                div()
+                    .id("activity-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(content)
+                    .into_any_element()
+            }
+            RightTab::Files => {
+                let mut content = v_flex().gap_2().p_3();
+                if self.artifacts.is_empty() {
+                    content = content.child(
+                        v_flex()
+                            .p_4()
+                            .items_center()
+                            .gap_2()
+                            .rounded(theme.radius_lg)
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(Icon::new(IconName::Folder).small().text_color(theme.muted_foreground))
+                            .child(div().text_xs().text_color(theme.muted_foreground).child("No files in this thread workspace yet")),
+                    );
+                }
+                for artifact in self.artifacts.clone() {
+                    let path = artifact.path.clone();
+                    let selected = self.artifact_preview.as_ref().map(|(p, _)| p == &artifact.path).unwrap_or(false);
+                    content = content.child(
+                        h_flex()
+                            .id(SharedString::from(format!("artifact-{}", artifact.path)))
+                            .items_center()
+                            .gap_2()
+                            .px_2()
+                            .py_2()
+                            .rounded(theme.radius)
+                            .bg(if selected { theme.list_active } else { theme.colors.list })
+                            .border_1()
+                            .border_color(if selected { theme.list_active_border } else { theme.border })
+                            .cursor_pointer()
+                            .hover(|this| this.bg(theme.list_hover))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.open_artifact(path.clone(), cx);
+                            }))
+                            .child(Icon::new(IconName::FileText).small().text_color(theme.muted_foreground))
+                            .child(
+                                v_flex().flex_1().min_w_0().gap_0().child(
+                                    div().text_xs().text_color(theme.foreground).text_ellipsis().child(artifact.path.clone()),
+                                ).child(
+                                    div().text_xs().text_color(theme.muted_foreground).child(format_size(artifact.size)),
+                                ),
+                            ),
+                    );
+                }
+                if let Some((path, preview)) = self.artifact_preview.clone() {
+                    content = content.child(
+                        v_flex()
+                            .gap_2()
+                            .p_2()
+                            .rounded(theme.radius_lg)
+                            .bg(theme.colors.list)
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(
+                                h_flex().items_center().justify_between().child(
+                                    div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).text_ellipsis().child(path),
+                                ),
+                            )
+                            .child(
+                                div()
+                                    .id("artifact-preview-scroll")
+                                    .max_h(px(380.))
+                                    .overflow_y_scrollbar()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_family(theme.mono_font_family.clone())
+                                            .text_color(theme.foreground)
+                                            .child(preview),
+                                    ),
+                            ),
+                    );
+                }
+                div()
+                    .id("files-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(content)
+                    .into_any_element()
+            }
+        };
+
+        v_flex()
+            .w(px(336.))
+            .h_full()
+            .flex_shrink_0()
+            .bg(theme.sidebar)
+            .border_l_1()
+            .border_color(theme.border)
+            .child(header)
+            .child(body)
+            .into_any_element()
+    }
+
+    fn render_management_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let (title, subtitle, icon) = match self.sidebar_view {
+            SidebarView::Skills => ("Skills", "Reusable SKILL.md workflows activated with /skill-name", IconName::BookOpen),
+            SidebarView::Memory => ("Memory", "Durable notes injected into future runs", IconName::Brain),
+            SidebarView::Projects => ("Projects", "Group conversations around a workspace", IconName::Folder),
+            SidebarView::Settings => ("Settings", "Runtime and model configuration", IconName::Settings),
+            SidebarView::Chats => ("Chats", "", IconName::MessageSquare),
+        };
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(
+                h_flex()
+                    .h(px(52.))
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap_3()
+                    .px_5()
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(Icon::new(icon).small().text_color(theme.primary))
+                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(title))
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(subtitle)),
+            )
+            .child(
+                v_flex()
+                    .flex_1()
+                    .min_h_0()
+                    .items_center()
+                    .justify_center()
+                    .p_6()
+                    .child(
+                        v_flex()
+                            .gap_2()
+                            .items_center()
+                            .child(Icon::new(icon).large().text_color(theme.muted_foreground))
+                            .child(div().text_sm().text_color(theme.muted_foreground).child("This view is implemented in the next milestone.")),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_root(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let sidebar = self.render_sidebar(cx);
+        let main = match self.sidebar_view {
+            SidebarView::Chats => self.render_chat(cx),
+            _ => self.render_management_view(cx),
+        };
+        let content = if self.sidebar_view == SidebarView::Chats && self.right_panel_open {
+            h_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(main)
+                .child(self.render_right_panel(cx))
+                .into_any_element()
+        } else {
+            h_flex().flex_1().min_w_0().h_full().child(main).into_any_element()
+        };
+        h_flex()
+            .size_full()
+            .bg(theme.background)
+            .text_color(theme.foreground)
+            .font_family(theme.font_family.clone())
+            .text_size(px(14.))
+            .child(sidebar)
+            .child(content)
+            .into_any_element()
     }
 }
 
+impl Render for MortenxApp {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.render_root(cx)
+    }
+}
+
+fn truncate_chars(s: &str, max: usize) -> String {
+    let count = s.chars().count();
+    if count <= max {
+        s.to_string()
+    } else {
+        let truncated: String = s.chars().take(max).collect();
+        format!("{truncated}…")
+    }
+}
+
+fn short_time(ts: &str) -> String {
+    let t = ts.replace('T', " ");
+    t.chars().take(16).collect()
+}
+
+fn format_size(size: u64) -> String {
+    if size < 1024 {
+        format!("{size} B")
+    } else if size < 1024 * 1024 {
+        format!("{:.1} KB", size as f64 / 1024.0)
+    } else {
+        format!("{:.1} MB", size as f64 / (1024.0 * 1024.0))
+    }
+}
+
+/// Entry point for the desktop application.
 pub fn run() {
+    let args = Args::parse();
+    let _ = tracing_subscriber::fmt()
+        .with_env_filter(
+            tracing_subscriber::EnvFilter::try_from_default_env()
+                .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info")),
+        )
+        .try_init();
+    let (config, root, _config_path) = resolve_desktop_config(args.root, args.config);
+    let config_for_app = config.clone();
+    let config_for_worker = config.clone();
+    let root_for_app = root.clone();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::Assets)
-        .run(|cx| {
+        .run(move |cx| {
             gpui_kit::init(cx);
-            gpui_kit::open_window(WindowOptions::default(), cx, |_, cx| cx.new(|_| Placeholder))
-                .detach_and_log_err(cx);
+            Theme::change(ThemeMode::Dark, None, cx);
+            let bridge = Bridge::spawn(config_for_worker.clone(), root_for_app.clone());
+            let options = WindowOptions {
+                titlebar: Some(TitlebarOptions {
+                    title: Some("mortenx".into()),
+                    appears_transparent: false,
+                    traffic_light_position: None,
+                }),
+                window_bounds: Some(WindowBounds::Windowed(Bounds::new(
+                    point(px(80.), px(60.)),
+                    size(px(1440.), px(920.)),
+                ))),
+                window_min_size: Some(size(px(1020.), px(660.))),
+                ..Default::default()
+            };
+            let cfg = config_for_app.clone();
+            let root = root_for_app.clone();
+            gpui_kit::open_window(options, cx, move |window, cx| {
+                cx.new(|cx| MortenxApp::new(cfg.clone(), root.clone(), bridge, window, cx))
+            })
+            .detach_and_log_err(cx);
         });
 }
+
+// Keep `Value` and `Duration` imports available for follow-up milestones.
+#[allow(dead_code)]
+fn _unused(_: Value, _: Duration, _: &PathBuf, _: &AppConfig) {}
