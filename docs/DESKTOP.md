@@ -26,6 +26,8 @@
 - **Settings**：配置概览（模型列表与上游 `model` 字段、provider、默认模型、
   沙箱/工具/存储/记忆/技能配置）、主题模式
 - **主题**：默认亮色（银白/浅银灰）；暗色为提亮的银灰色（背景 `#343A44`），非纯黑
+- **国际化**：支持简体中文 / English，侧边栏底部或 Settings 顶部按钮实时切换，
+  偏好保存在 `<root>/.mortenx/preferences.json`，默认中文
 
 ### 桌面体验
 
@@ -140,4 +142,4 @@
 - 右侧面板：Activity（状态/用量/Todo/时间线）、Files（产物列表/预览）
 - 测试：`crates/mortenx-desktop` 11 项（10 项类型与真实 worker 桥接集成 + 1 项
   gpui-kit headless UI 集成测试），全 workspace 测试与 clippy 零告警
-- 详细实现见 `docs/roadmap/16-desktop-scaffold.md` ~ `20-desktop-tests-release.md`
+- 详细实现见 `docs/roadmap/16-desktop-scaffold.md` ~ `27-i18n.md`

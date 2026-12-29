@@ -40,6 +40,7 @@
 | 桌面端管理视图（Skills/Memory/Projects/Settings） | `mortenx-desktop` | ✅ | CRUD + 主题切换 + 配置概览；见 19 |
 | 桌面端 Worker 桥接（harness/runtime 直连） | `mortenx-desktop::bridge` | ✅ | 独立线程 Tokio + futures mpsc + 事件映射；见 17 |
 | 桌面端 UI 自动化测试 | gpui-kit headless test | ✅ | 渲染/导航/发送命令/流式状态收敛；见 20 |
+| 桌面端国际化（中文 / English） | `mortenx-desktop::i18n` | ✅ | 类型安全双语表、实时切换、偏好持久化；见 27 |
 | Next.js 前端 | — | ⬜ | 非目标 |
 | IM 渠道（Slack/飞书/Telegram...） | — | ⬜ | 非目标 |
 | 远程云沙箱（boxd/veFaaS/E2B...） | — | ⬜ | 非目标 |

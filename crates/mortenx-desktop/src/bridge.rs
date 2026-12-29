@@ -663,11 +663,7 @@ fn handle_stream_frame(
                 if node == "tools" {
                     worker.emit(WorkerEvent::Activity {
                         thread_id: thread_id.to_string(),
-                        entry: ActivityEntry::new(
-                            "tools",
-                            "Tools executed",
-                            "Tool results updated",
-                        ),
+                        entry: ActivityEntry::new("tools", "", ""),
                     });
                 }
             }
@@ -741,11 +737,7 @@ fn handle_stream_frame(
                         .unwrap_or(0);
                     worker.emit(WorkerEvent::Activity {
                         thread_id: thread_id.to_string(),
-                        entry: ActivityEntry::new(
-                            "context",
-                            "Context compacted",
-                            format!("{summarized} earlier messages summarized"),
-                        ),
+                        entry: ActivityEntry::new("context", "", summarized.to_string()),
                     });
                 }
                 "tool_result" => {
@@ -755,8 +747,7 @@ fn handle_stream_frame(
                         .get("is_error")
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
-                    let mut entry =
-                        ActivityEntry::new("tool", format!("Tool · {tool}"), content.to_string());
+                    let mut entry = ActivityEntry::new("tool", tool, content.to_string());
                     if is_error {
                         entry = entry.error();
                     }
@@ -770,29 +761,20 @@ fn handle_stream_frame(
                     let err = data.get("error").and_then(|v| v.as_str()).unwrap_or("");
                     worker.emit(WorkerEvent::Activity {
                         thread_id: thread_id.to_string(),
-                        entry: ActivityEntry::new(
-                            "tool_error",
-                            format!("Tool error · {tool}"),
-                            err.to_string(),
-                        )
-                        .error(),
+                        entry: ActivityEntry::new("tool_error", tool, err.to_string()).error(),
                     });
                 }
                 "approval_request" => {
                     let tool = data.get("tool").and_then(|v| v.as_str()).unwrap_or("tool");
                     worker.emit(WorkerEvent::Activity {
                         thread_id: thread_id.to_string(),
-                        entry: ActivityEntry::new(
-                            "approval",
-                            "Approval requested",
-                            format!("Tool: {tool}"),
-                        ),
+                        entry: ActivityEntry::new("approval", tool, ""),
                     });
                 }
                 "mcp_tools" => {
                     worker.emit(WorkerEvent::Activity {
                         thread_id: thread_id.to_string(),
-                        entry: ActivityEntry::new("mcp", "MCP tools attached", data.to_string()),
+                        entry: ActivityEntry::new("mcp", "", data.to_string()),
                     });
                 }
                 _ => {}

@@ -20,7 +20,8 @@ use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::*;
 use mortenx_core::AppConfig;
 
-use crate::bridge::{status_label, Bridge, WorkerCommand, WorkerEvent};
+use crate::bridge::{Bridge, WorkerCommand, WorkerEvent};
+use crate::i18n::{load_language, messages, save_language, tf, Lang, Messages};
 use crate::types::*;
 
 #[derive(Parser, Debug)]
@@ -52,7 +53,9 @@ enum RightTab {
 /// Root GPUI view.
 pub struct MortenxApp {
     config: Arc<AppConfig>,
+    root: PathBuf,
     root_display: String,
+    lang: Lang,
     db_path: String,
     commands: futures::channel::mpsc::UnboundedSender<WorkerCommand>,
 
@@ -120,33 +123,41 @@ impl MortenxApp {
         } = bridge;
         let models = models_from_config(&config);
         let selected_model_idx = models.iter().position(|m| m.is_default).unwrap_or(0);
+        let lang = load_language(&root);
+        let tr = messages(lang);
         let root_display = root.display().to_string();
         let db_path = config
             .resolve_path(&root, &config.storage.path)
             .display()
             .to_string();
 
-        let thread_search = cx.new(|cx| InputState::new(window, cx).placeholder("Search chats…"));
+        let thread_search = cx.new(|cx| InputState::new(window, cx).placeholder(tr.search_chats));
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Message mortenx…  (Enter to send, Shift+Enter for newline)")
+                .placeholder(tr.composer_placeholder)
                 .auto_grow(1, 6)
                 .submit_on_enter(true)
         });
 
-        let skill_name = cx.new(|cx| InputState::new(window, cx).placeholder("skill-name"));
-        let skill_desc = cx.new(|cx| InputState::new(window, cx).placeholder("Short description"));
+        let skill_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.skill_name_placeholder));
+        let skill_desc =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.skill_desc_placeholder));
         let skill_body = cx.new(|cx| {
             TextareaState::new(window, cx)
-                .placeholder("Skill instructions (Markdown)…")
+                .placeholder(tr.skill_body_placeholder)
                 .auto_grow(3, 8)
         });
-        let memory_query = cx.new(|cx| InputState::new(window, cx).placeholder("Search memories…"));
+        let memory_query =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.memory_query_placeholder));
         let memory_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Add a memory note…"));
-        let memory_category = cx.new(|cx| InputState::new(window, cx).placeholder("category"));
-        let project_name = cx.new(|cx| InputState::new(window, cx).placeholder("Project name"));
-        let project_desc = cx.new(|cx| InputState::new(window, cx).placeholder("Description"));
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.memory_input_placeholder));
+        let memory_category =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.memory_category_placeholder));
+        let project_name =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.project_name_placeholder));
+        let project_desc =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.project_desc_placeholder));
 
         let search_sub = cx.subscribe_in(
             &thread_search,
@@ -199,7 +210,9 @@ impl MortenxApp {
 
         Self {
             config: Arc::new(config),
+            root,
             root_display,
+            lang,
             db_path,
             commands,
             models,
@@ -210,7 +223,7 @@ impl MortenxApp {
             thread_search,
             thread_search_query: String::new(),
             active_thread_id: None,
-            active_thread_title: "New Conversation".to_string(),
+            active_thread_title: tr.new_conversation.to_string(),
             messages: Vec::new(),
             message_scroll: ScrollHandle::default(),
             composer,
@@ -344,11 +357,7 @@ impl MortenxApp {
                     self.run_started_at = Some(Instant::now());
                     self.activity.clear();
                     self.todos.clear();
-                    self.activity.push(ActivityEntry::new(
-                        "run",
-                        "Run started",
-                        format!("model: {model}"),
-                    ));
+                    self.activity.push(ActivityEntry::new("run", "", model));
                 }
             }
             WorkerEvent::Activity { thread_id, entry } => {
@@ -407,11 +416,13 @@ impl MortenxApp {
                     self.is_running = false;
                     self.active_run_id = None;
                     self.run_status = status.clone();
-                    self.run_error = if status == "error" {
-                        Some(error.unwrap_or_else(|| "Run failed.".into()))
+                    let tr = messages(self.lang);
+                    let run_error = if status == "error" {
+                        Some(error.unwrap_or_else(|| tr.run_failed.into()))
                     } else {
                         error
                     };
+                    self.run_error = run_error.clone();
                     if let Some(u) = usage {
                         self.usage = Some(u);
                     }
@@ -421,12 +432,12 @@ impl MortenxApp {
                             thread.title = t;
                         }
                     }
-                    let detail = match (stop_reason.as_deref(), self.run_error.as_deref()) {
-                        (Some(reason), _) => format!("stop_reason: {reason}"),
-                        (_, Some(err)) => err.to_string(),
-                        _ => format!("status: {status}"),
+                    let detail = match (stop_reason, run_error) {
+                        (Some(reason), _) => reason,
+                        (None, Some(err)) => err,
+                        (None, None) => String::new(),
                     };
-                    let mut entry = ActivityEntry::new("finished", "Run finished", detail);
+                    let mut entry = ActivityEntry::new("finished", status.clone(), detail);
                     if status == "error" {
                         entry = entry.error();
                     }
@@ -478,8 +489,9 @@ impl MortenxApp {
     // ------------------------- Actions -------------------------
 
     fn reset_conversation(&mut self) {
+        let default_title = messages(self.lang).new_conversation.to_string();
         self.active_thread_id = None;
-        self.active_thread_title = "New Conversation".into();
+        self.active_thread_title = default_title;
         self.messages.clear();
         self.is_running = false;
         self.active_run_id = None;
@@ -562,7 +574,7 @@ impl MortenxApp {
         let description = self.skill_desc.read(cx).value().trim().to_string();
         let body = self.skill_body.read(cx).value().trim().to_string();
         if name.is_empty() {
-            self.error_banner = Some("skill name is required".into());
+            self.error_banner = Some(messages(self.lang).skill_required.into());
             cx.notify();
             return;
         }
@@ -606,7 +618,7 @@ impl MortenxApp {
     fn submit_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.project_name.read(cx).value().trim().to_string();
         if name.is_empty() {
-            self.error_banner = Some("project name is required".into());
+            self.error_banner = Some(messages(self.lang).project_required.into());
             cx.notify();
             return;
         }
@@ -617,6 +629,54 @@ impl MortenxApp {
         self.project_name.update(cx, |s, cx| s.clean(window, cx));
         self.project_desc.update(cx, |s, cx| s.clean(window, cx));
         self.error_banner = None;
+        cx.notify();
+    }
+
+    fn tr(&self) -> &'static Messages {
+        messages(self.lang)
+    }
+
+    fn status_text(&self, status: &str) -> &'static str {
+        status_text(self.tr(), status)
+    }
+
+    fn toggle_language(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let was_default_title = is_default_title(&self.active_thread_title);
+        self.lang = self.lang.other();
+        let _ = save_language(&self.root, self.lang);
+        let tr = messages(self.lang);
+        if was_default_title {
+            self.active_thread_title = tr.new_conversation.to_string();
+        }
+        self.thread_search
+            .update(cx, |s, cx| s.set_placeholder(tr.search_chats, window, cx));
+        self.composer.update(cx, |s, cx| {
+            s.set_placeholder(tr.composer_placeholder, window, cx)
+        });
+        self.skill_name.update(cx, |s, cx| {
+            s.set_placeholder(tr.skill_name_placeholder, window, cx)
+        });
+        self.skill_desc.update(cx, |s, cx| {
+            s.set_placeholder(tr.skill_desc_placeholder, window, cx)
+        });
+        self.skill_body.update(cx, |s, cx| {
+            s.set_placeholder(tr.skill_body_placeholder, window, cx)
+        });
+        self.memory_query.update(cx, |s, cx| {
+            s.set_placeholder(tr.memory_query_placeholder, window, cx)
+        });
+        self.memory_input.update(cx, |s, cx| {
+            s.set_placeholder(tr.memory_input_placeholder, window, cx)
+        });
+        self.memory_category.update(cx, |s, cx| {
+            s.set_placeholder(tr.memory_category_placeholder, window, cx)
+        });
+        self.project_name.update(cx, |s, cx| {
+            s.set_placeholder(tr.project_name_placeholder, window, cx)
+        });
+        self.project_desc.update(cx, |s, cx| {
+            s.set_placeholder(tr.project_desc_placeholder, window, cx)
+        });
         cx.notify();
     }
 
@@ -657,7 +717,7 @@ impl MortenxApp {
         let Some(thread_id) = self.active_thread_id.clone() else {
             return;
         };
-        self.artifact_preview = Some((path.clone(), "Loading preview…".into()));
+        self.artifact_preview = Some((path.clone(), messages(self.lang).loading_preview.into()));
         self.right_panel_open = true;
         self.right_tab = RightTab::Files;
         self.commands
@@ -670,16 +730,37 @@ impl MortenxApp {
 
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let nav_items: [(SidebarView, &str, IconName); 5] = [
-            (SidebarView::Chats, "Chats", IconName::Inbox),
-            (SidebarView::Skills, "Skills", IconName::BookOpen),
-            (SidebarView::Memory, "Memory", IconName::MemoryStick),
-            (SidebarView::Projects, "Projects", IconName::Folder),
-            (SidebarView::Settings, "Settings", IconName::Settings),
+        let tr = messages(self.lang);
+        let nav_items: [(SidebarView, &str, &str, IconName); 5] = [
+            (SidebarView::Chats, "Chats", tr.nav_chats, IconName::Inbox),
+            (
+                SidebarView::Skills,
+                "Skills",
+                tr.nav_skills,
+                IconName::BookOpen,
+            ),
+            (
+                SidebarView::Memory,
+                "Memory",
+                tr.nav_memory,
+                IconName::MemoryStick,
+            ),
+            (
+                SidebarView::Projects,
+                "Projects",
+                tr.nav_projects,
+                IconName::Folder,
+            ),
+            (
+                SidebarView::Settings,
+                "Settings",
+                tr.nav_settings,
+                IconName::Settings,
+            ),
         ];
 
         let mut nav = v_flex().gap_1().px_2();
-        for (view, label, icon) in nav_items {
+        for (view, key, label, icon) in nav_items {
             let selected = self.sidebar_view == view;
             let item_bg = if selected {
                 theme.sidebar_accent
@@ -698,7 +779,7 @@ impl MortenxApp {
             };
             nav = nav.child(
                 h_flex()
-                    .id(SharedString::from(format!("nav-{label}")))
+                    .id(SharedString::from(format!("nav-{key}")))
                     .role(Role::Button)
                     .aria_label(SharedString::from(label))
                     .test_support()
@@ -736,7 +817,7 @@ impl MortenxApp {
                     // vertical axis and every label starting at the same x.
                     .child(
                         div()
-                            .id(SharedString::from(format!("nav-icon-{label}")))
+                            .id(SharedString::from(format!("nav-icon-{key}")))
                             .test_support()
                             .w(px(20.))
                             .h(px(20.))
@@ -748,7 +829,7 @@ impl MortenxApp {
                     )
                     .child(
                         div()
-                            .id(SharedString::from(format!("nav-text-{label}")))
+                            .id(SharedString::from(format!("nav-text-{key}")))
                             .test_support()
                             .text_sm()
                             .font_weight(if selected {
@@ -809,7 +890,7 @@ impl MortenxApp {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child("agent desktop"),
+                                .child(tr.app_tagline),
                         ),
                 ),
         );
@@ -823,7 +904,7 @@ impl MortenxApp {
                         .primary()
                         .w_full()
                         .icon(IconName::Plus)
-                        .label("New Chat")
+                        .label(tr.new_chat)
                         .on_click(cx.listener(|this, _, _window, cx| this.new_chat(cx))),
                 ),
             );
@@ -844,7 +925,10 @@ impl MortenxApp {
             let threads: Vec<ThreadSummary> = self
                 .threads
                 .iter()
-                .filter(|t| query.is_empty() || t.title.to_lowercase().contains(&query))
+                .filter(|t| {
+                    let title = display_thread_title(&t.title, tr).to_lowercase();
+                    query.is_empty() || title.contains(&query)
+                })
                 .cloned()
                 .collect();
             let active_id = self.active_thread_id.clone();
@@ -867,9 +951,9 @@ impl MortenxApp {
                         .text_xs()
                         .text_color(theme.muted_foreground)
                         .child(if query.is_empty() {
-                            "No conversations yet"
+                            tr.no_conversations
                         } else {
-                            "No matching conversations"
+                            tr.no_matching_conversations
                         }),
                 );
             }
@@ -918,7 +1002,7 @@ impl MortenxApp {
                                                 FontWeight::NORMAL
                                             })
                                             .text_ellipsis()
-                                            .child(thread.title.clone()),
+                                            .child(display_thread_title(&thread.title, tr)),
                                     )
                                     .child(
                                         div()
@@ -929,7 +1013,7 @@ impl MortenxApp {
                                                 theme.muted_foreground
                                             })
                                             .child(if is_running_thread {
-                                                format!("working · {updated}")
+                                                tf(tr.working_elapsed, &[&updated])
                                             } else {
                                                 updated
                                             }),
@@ -941,7 +1025,7 @@ impl MortenxApp {
                                 .ghost()
                                 .xsmall()
                                 .icon(IconName::Delete)
-                                .tooltip("Delete chat")
+                                .tooltip(tr.delete_chat)
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     this.delete_thread(tid_del.clone(), cx);
                                 })),
@@ -958,67 +1042,83 @@ impl MortenxApp {
                     .text_color(theme.muted_foreground)
                     .child(match self.sidebar_view {
                         SidebarView::Chats => "",
-                        SidebarView::Skills => "Extend mortenx with reusable SKILL.md workflows.",
-                        SidebarView::Memory => {
-                            "Long-term notes injected into future conversations."
-                        }
-                        SidebarView::Projects => "Group threads and documents around a workspace.",
-                        SidebarView::Settings => {
-                            "Models, tools, sandbox and runtime configuration."
-                        }
+                        SidebarView::Skills => tr.sidebar_desc_skills,
+                        SidebarView::Memory => tr.sidebar_desc_memory,
+                        SidebarView::Projects => tr.sidebar_desc_projects,
+                        SidebarView::Settings => tr.sidebar_desc_settings,
                     }),
             );
             sidebar = sidebar.child(div().flex_1());
         }
 
         // Footer: theme toggle + status
-        sidebar = sidebar.child(
-            h_flex()
-                .items_center()
-                .justify_between()
-                .px_3()
-                .py_3()
-                .border_t_1()
-                .border_color(theme.sidebar_border)
-                .child(
-                    h_flex()
-                        .items_center()
-                        .gap_2()
-                        .child(div().size(px(7.)).rounded_full().bg(if self.is_running {
-                            theme.warning
-                        } else {
-                            theme.success
-                        }))
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(
-                            if self.is_running {
-                                "Agent running"
+        sidebar =
+            sidebar.child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .px_3()
+                    .py_3()
+                    .border_t_1()
+                    .border_color(theme.sidebar_border)
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(div().size(px(7.)).rounded_full().bg(if self.is_running {
+                                theme.warning
                             } else {
-                                "Ready"
-                            },
-                        )),
-                )
-                .child(
-                    Button::new("theme-toggle")
-                        .ghost()
-                        .xsmall()
-                        .icon(if self.dark {
-                            IconName::Sun
-                        } else {
-                            IconName::Moon
-                        })
-                        .tooltip(if self.dark {
-                            "Switch to light theme"
-                        } else {
-                            "Switch to dark theme"
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
-                ),
-        );
+                                theme.success
+                            }))
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                                if self.is_running {
+                                    tr.agent_running
+                                } else {
+                                    tr.ready
+                                },
+                            )),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .child(
+                                Button::new("language-toggle")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(IconName::Globe)
+                                    .label(self.lang.short_label())
+                                    .tooltip(tr.switch_language)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_language(window, cx)
+                                    })),
+                            )
+                            .child(
+                                Button::new("theme-toggle")
+                                    .ghost()
+                                    .xsmall()
+                                    .icon(if self.dark {
+                                        IconName::Sun
+                                    } else {
+                                        IconName::Moon
+                                    })
+                                    .tooltip(if self.dark {
+                                        tr.switch_to_light
+                                    } else {
+                                        tr.switch_to_dark
+                                    })
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.toggle_theme(window, cx)
+                                    })),
+                            ),
+                    ),
+            );
         sidebar.into_any_element()
     }
 
     fn render_message(&self, msg: UiMessage, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let tr = messages(self.lang);
         let id = SharedString::from(format!("msg-{}", msg.id));
         match msg.role.as_str() {
             "user" => h_flex()
@@ -1070,7 +1170,7 @@ impl MortenxApp {
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.foreground)
-                                            .child(format!("Tool call · {}", call.name)),
+                                            .child(tf(tr.tool_call, &[&call.name])),
                                     )
                                     .child(
                                         div()
@@ -1098,7 +1198,7 @@ impl MortenxApp {
                         div()
                             .text_sm()
                             .text_color(theme.muted_foreground)
-                            .child("(empty response)"),
+                            .child(tr.empty_response),
                     );
                 }
                 h_flex()
@@ -1168,9 +1268,9 @@ impl MortenxApp {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(title_color)
                                             .child(if msg.is_error {
-                                                format!("Tool error · {name}")
+                                                tf(tr.tool_error, &[&name])
                                             } else {
-                                                format!("Tool result · {name}")
+                                                tf(tr.tool_result, &[&name])
                                             }),
                                     ),
                             )
@@ -1198,11 +1298,8 @@ impl MortenxApp {
 
     fn render_welcome(&self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let suggestions = [
-            "Introduce yourself and list your capabilities",
-            "Write a Rust function that reverses a string",
-            "Plan a small research task and track it with todo",
-        ];
+        let tr = messages(self.lang);
+        let suggestions = [tr.suggestion_1, tr.suggestion_2, tr.suggestion_3];
         let mut cards = v_flex().gap_2().w_full().max_w(px(560.));
         for (idx, text) in suggestions.iter().enumerate() {
             let text_owned = text.to_string();
@@ -1263,11 +1360,14 @@ impl MortenxApp {
                             .text_xl()
                             .font_weight(FontWeight::BOLD)
                             .text_color(theme.foreground)
-                            .child("How can I help you today?"),
+                            .child(tr.welcome_title),
                     )
-                    .child(div().text_sm().text_color(theme.muted_foreground).child(
-                        "Local agent harness · workspace sandbox · skills, memory, subagents & MCP",
-                    )),
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.muted_foreground)
+                            .child(tr.welcome_subtitle),
+                    ),
             )
             .child(cards)
             .into_any_element()
@@ -1275,15 +1375,20 @@ impl MortenxApp {
 
     fn render_chat(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let tr = messages(self.lang);
         let model = self.selected_model().cloned();
         let status = if self.is_running {
             let elapsed = self
                 .run_started_at
                 .map(|t| t.elapsed().as_secs())
-                .unwrap_or(0);
-            format!("{} · {}s", status_label(&self.run_status), elapsed)
+                .unwrap_or(0)
+                .to_string();
+            tf(
+                tr.running_elapsed,
+                &[self.status_text(&self.run_status), &elapsed],
+            )
         } else {
-            status_label(&self.run_status).to_string()
+            self.status_text(&self.run_status).to_string()
         };
         let status_color = if self.run_error.is_some() {
             theme.danger
@@ -1298,7 +1403,7 @@ impl MortenxApp {
         // Header
         let model_label = match &model {
             Some(m) => format!("{}  ·  {}", m.display_name, m.model),
-            None => "Model".into(),
+            None => tr.model.into(),
         };
         let header = h_flex()
             .h(px(52.))
@@ -1319,7 +1424,7 @@ impl MortenxApp {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
                             .text_ellipsis()
-                            .child(self.active_thread_title.clone()),
+                            .child(display_thread_title(&self.active_thread_title, tr)),
                     )
                     .child(
                         h_flex()
@@ -1347,9 +1452,7 @@ impl MortenxApp {
                             .ghost()
                             .small()
                             .label(model_label)
-                            .tooltip(
-                                "Click to cycle configured models (local name · upstream model)",
-                            )
+                            .tooltip(tr.model_switcher_tooltip)
                             .on_click(cx.listener(|this, _, _window, cx| this.cycle_model(cx))),
                     )
                     .child(
@@ -1362,9 +1465,9 @@ impl MortenxApp {
                                 IconName::PanelRightOpen
                             })
                             .tooltip(if self.right_panel_open {
-                                "Hide activity & files"
+                                tr.hide_panel
                             } else {
-                                "Show activity & files"
+                                tr.show_panel
                             })
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.right_panel_open = !this.right_panel_open;
@@ -1429,7 +1532,7 @@ impl MortenxApp {
                                             div()
                                                 .text_sm()
                                                 .text_color(theme.muted_foreground)
-                                                .child("mortenx is working…"),
+                                                .child(tr.working_indicator),
                                         ),
                                 )
                             }),
@@ -1493,16 +1596,17 @@ impl MortenxApp {
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child("Enter to send · Shift+Enter for newline"),
+                                    .child(tr.composer_hint),
                             )
                             .when_some(self.usage, |this, usage| {
                                 this.child(
-                                    div().text_xs().text_color(theme.muted_foreground).child(
-                                        format!(
-                                            "tokens: {} in / {} out",
-                                            usage.input_tokens, usage.output_tokens
-                                        ),
-                                    ),
+                                    div().text_xs().text_color(theme.muted_foreground).child(tf(
+                                        tr.tokens_usage,
+                                        &[
+                                            &usage.input_tokens.to_string(),
+                                            &usage.output_tokens.to_string(),
+                                        ],
+                                    )),
                                 )
                             }),
                     )
@@ -1510,7 +1614,7 @@ impl MortenxApp {
                         Button::new("stop-run")
                             .danger()
                             .small()
-                            .label("Stop")
+                            .label(tr.stop)
                             .on_click(cx.listener(|this, _, _window, cx| this.cancel_run(cx)))
                             .into_any_element()
                     } else {
@@ -1518,7 +1622,7 @@ impl MortenxApp {
                             .primary()
                             .small()
                             .icon(IconName::ArrowUp)
-                            .label("Send")
+                            .label(tr.send)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.send_message(window, cx)),
                             )
@@ -1548,6 +1652,7 @@ impl MortenxApp {
 
     fn render_right_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let tr = messages(self.lang);
         let header = h_flex()
             .items_center()
             .justify_between()
@@ -1564,7 +1669,7 @@ impl MortenxApp {
                             .small()
                             .ghost()
                             .toggled(self.right_tab == RightTab::Activity)
-                            .label("Activity")
+                            .label(tr.activity)
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.right_tab = RightTab::Activity;
                                 cx.notify();
@@ -1575,7 +1680,7 @@ impl MortenxApp {
                             .small()
                             .ghost()
                             .toggled(self.right_tab == RightTab::Files)
-                            .label(format!("Files ({})", self.artifacts.len()))
+                            .label(tf(tr.files_count, &[&self.artifacts.len().to_string()]))
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.right_tab = RightTab::Files;
                                 cx.notify();
@@ -1587,7 +1692,7 @@ impl MortenxApp {
                     .ghost()
                     .xsmall()
                     .icon(IconName::RefreshCw)
-                    .tooltip("Refresh files")
+                    .tooltip(tr.refresh_files)
                     .on_click(cx.listener(|this, _, _window, cx| this.refresh_current_thread(cx))),
             );
 
@@ -1617,7 +1722,7 @@ impl MortenxApp {
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.muted_foreground)
-                                        .child("CURRENT RUN"),
+                                        .child(tr.current_run),
                                 )
                                 .child(
                                     div()
@@ -1627,7 +1732,7 @@ impl MortenxApp {
                                         .rounded_full()
                                         .bg(theme.muted)
                                         .text_color(theme.foreground)
-                                        .child(status_label(&self.run_status)),
+                                        .child(self.status_text(&self.run_status)),
                                 ),
                         )
                         .child(div().text_sm().text_color(theme.foreground).child(model))
@@ -1642,7 +1747,7 @@ impl MortenxApp {
                                                 div()
                                                     .text_xs()
                                                     .text_color(theme.muted_foreground)
-                                                    .child("INPUT"),
+                                                    .child(tr.input),
                                             )
                                             .child(
                                                 div()
@@ -1658,7 +1763,7 @@ impl MortenxApp {
                                                 div()
                                                     .text_xs()
                                                     .text_color(theme.muted_foreground)
-                                                    .child("OUTPUT"),
+                                                    .child(tr.output),
                                             )
                                             .child(
                                                 div()
@@ -1674,7 +1779,7 @@ impl MortenxApp {
                                                 div()
                                                     .text_xs()
                                                     .text_color(theme.muted_foreground)
-                                                    .child("TOTAL"),
+                                                    .child(tr.total),
                                             )
                                             .child(
                                                 div()
@@ -1701,7 +1806,7 @@ impl MortenxApp {
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.muted_foreground)
-                                .child("PLAN"),
+                                .child(tr.plan),
                         );
                     for todo in &self.todos {
                         let mark = match todo.status.as_str() {
@@ -1742,7 +1847,7 @@ impl MortenxApp {
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.muted_foreground)
-                        .child(format!("TIMELINE ({})", self.activity.len())),
+                        .child(tf(tr.timeline_count, &[&self.activity.len().to_string()])),
                 );
                 if self.activity.is_empty() {
                     content = content.child(
@@ -1762,7 +1867,7 @@ impl MortenxApp {
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child("Run activity will appear here"),
+                                    .child(tr.run_activity_empty),
                             ),
                     );
                 }
@@ -1772,43 +1877,45 @@ impl MortenxApp {
                     } else {
                         theme.primary
                     };
-                    content = content.child(
-                        v_flex()
-                            .gap_1()
-                            .p_2()
-                            .rounded(theme.radius)
-                            .bg(theme.colors.list)
-                            .border_1()
-                            .border_color(if entry.is_error {
-                                theme.danger.opacity(0.5)
-                            } else {
-                                theme.border
-                            })
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(div().size(px(6.)).rounded_full().bg(color))
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(if entry.is_error {
-                                                theme.danger
-                                            } else {
-                                                theme.foreground
-                                            })
-                                            .child(entry.title.clone()),
-                                    ),
-                            )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_color(theme.muted_foreground)
-                                    .child(truncate_chars(&entry.detail, 400)),
-                            ),
-                    );
+                    let (title, detail) = localize_activity(tr, entry);
+                    let mut card = v_flex()
+                        .gap_1()
+                        .p_2()
+                        .rounded(theme.radius)
+                        .bg(theme.colors.list)
+                        .border_1()
+                        .border_color(if entry.is_error {
+                            theme.danger.opacity(0.5)
+                        } else {
+                            theme.border
+                        })
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(div().size(px(6.)).rounded_full().bg(color))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(if entry.is_error {
+                                            theme.danger
+                                        } else {
+                                            theme.foreground
+                                        })
+                                        .child(title),
+                                ),
+                        );
+                    if !detail.is_empty() {
+                        card = card.child(
+                            div()
+                                .text_xs()
+                                .font_family(theme.mono_font_family.clone())
+                                .text_color(theme.muted_foreground)
+                                .child(truncate_chars(&detail, 400)),
+                        );
+                    }
+                    content = content.child(card);
                 }
                 div()
                     .id("activity-scroll")
@@ -1838,7 +1945,7 @@ impl MortenxApp {
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child("No files in this thread workspace yet"),
+                                    .child(tr.no_files),
                             ),
                     );
                 }
@@ -2039,9 +2146,10 @@ impl MortenxApp {
 
     fn render_skills_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let tr = messages(self.lang);
         let header = self.page_header(
-            "Skills",
-            "Reusable SKILL.md workflows — activate with /skill-name in a chat",
+            tr.skills_title,
+            tr.skills_subtitle,
             IconName::BookOpen,
             h_flex()
                 .gap_2()
@@ -2050,7 +2158,7 @@ impl MortenxApp {
                         .ghost()
                         .small()
                         .icon(IconName::RefreshCw)
-                        .tooltip("Refresh skills")
+                        .tooltip(tr.refresh_skills)
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.commands
                                 .unbounded_send(WorkerCommand::RefreshSkills)
@@ -2063,7 +2171,7 @@ impl MortenxApp {
                         .primary()
                         .small()
                         .icon(IconName::Plus)
-                        .label("New Skill")
+                        .label(tr.new_skill)
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.show_skill_form = !this.show_skill_form;
                             cx.notify();
@@ -2089,7 +2197,7 @@ impl MortenxApp {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
-                            .child("Create skill"),
+                            .child(tr.create_skill),
                     )
                     .child(Input::new(&self.skill_name).small())
                     .child(Input::new(&self.skill_desc).small())
@@ -2107,7 +2215,7 @@ impl MortenxApp {
                                 Button::new("cancel-skill")
                                     .ghost()
                                     .small()
-                                    .label("Cancel")
+                                    .label(tr.cancel)
                                     .on_click(cx.listener(|this, _, _window, cx| {
                                         this.show_skill_form = false;
                                         cx.notify();
@@ -2117,7 +2225,7 @@ impl MortenxApp {
                                 Button::new("create-skill")
                                     .primary()
                                     .small()
-                                    .label("Create")
+                                    .label(tr.create)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.submit_skill(window, cx)
                                     })),
@@ -2129,8 +2237,8 @@ impl MortenxApp {
         if self.skills.is_empty() {
             body = body.child(self.empty_state(
                 IconName::BookOpen,
-                "No skills yet",
-                "Create a skill or drop a SKILL.md into the skills/ directory.",
+                tr.no_skills,
+                tr.no_skills_detail,
                 cx,
             ));
         } else {
@@ -2143,7 +2251,7 @@ impl MortenxApp {
                 let skill_for_select = skill.clone();
                 let name_for_delete = skill.name.clone();
                 let allowed = if skill.allowed_tools.is_empty() {
-                    "all tools".to_string()
+                    tr.all_tools.to_string()
                 } else {
                     skill.allowed_tools.join(", ")
                 };
@@ -2203,7 +2311,7 @@ impl MortenxApp {
                                     .child(
                                         div().text_xs().text_color(theme.muted_foreground).child(
                                             if skill.description.is_empty() {
-                                                "No description".into()
+                                                tr.no_description.into()
                                             } else {
                                                 skill.description.clone()
                                             },
@@ -2213,7 +2321,7 @@ impl MortenxApp {
                                         div()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(format!("Allowed tools: {allowed}")),
+                                            .child(tf(tr.allowed_tools, &[&allowed])),
                                     ),
                             ),
                     )
@@ -2222,7 +2330,7 @@ impl MortenxApp {
                             .ghost()
                             .xsmall()
                             .icon(IconName::Delete)
-                            .tooltip("Delete skill")
+                            .tooltip(tr.delete_skill)
                             .on_click(cx.listener(move |this, _, _window, cx| {
                                 this.commands
                                     .unbounded_send(WorkerCommand::DeleteSkill {
@@ -2263,7 +2371,7 @@ impl MortenxApp {
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.foreground)
-                                    .child(format!("Skill · {}", skill.name)),
+                                    .child(tf(tr.skill_detail_title, &[&skill.name])),
                             )
                             .child(
                                 Button::new("close-skill-detail")
@@ -2319,9 +2427,10 @@ impl MortenxApp {
 
     fn render_memory_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let tr = messages(self.lang);
         let header = self.page_header(
-            "Memory",
-            "Long-term notes stored locally and injected into future conversations",
+            tr.memory_title,
+            tr.memory_subtitle,
             IconName::MemoryStick,
             h_flex()
                 .gap_2()
@@ -2330,7 +2439,7 @@ impl MortenxApp {
                         .ghost()
                         .small()
                         .icon(IconName::RefreshCw)
-                        .tooltip("Refresh memories")
+                        .tooltip(tr.refresh_memories)
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.memory_query_text.clear();
                             this.commands
@@ -2357,7 +2466,7 @@ impl MortenxApp {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.foreground)
-                    .child("Add memory"),
+                    .child(tr.add_memory),
             )
             .child(
                 h_flex()
@@ -2374,7 +2483,7 @@ impl MortenxApp {
                             .primary()
                             .small()
                             .icon(IconName::Plus)
-                            .label("Add")
+                            .label(tr.add)
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.submit_memory(window, cx)),
                             ),
@@ -2399,8 +2508,8 @@ impl MortenxApp {
         if self.memories.is_empty() {
             body = body.child(self.empty_state(
                 IconName::MemoryStick,
-                "No memories",
-                "Ask the agent to remember something, or add a note above.",
+                tr.no_memories,
+                tr.no_memories_detail,
                 cx,
             ));
         } else {
@@ -2461,7 +2570,7 @@ impl MortenxApp {
                                 .ghost()
                                 .xsmall()
                                 .icon(IconName::Delete)
-                                .tooltip("Delete memory")
+                                .tooltip(tr.delete_memory)
                                 .on_click(cx.listener(move |this, _, _window, cx| {
                                     this.commands
                                         .unbounded_send(WorkerCommand::DeleteMemory {
@@ -2493,9 +2602,10 @@ impl MortenxApp {
 
     fn render_projects_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let tr = messages(self.lang);
         let header = self.page_header(
-            "Projects",
-            "Group threads and documents around a workspace",
+            tr.projects_title,
+            tr.projects_subtitle,
             IconName::Folder,
             h_flex()
                 .gap_2()
@@ -2504,7 +2614,7 @@ impl MortenxApp {
                         .ghost()
                         .small()
                         .icon(IconName::RefreshCw)
-                        .tooltip("Refresh projects")
+                        .tooltip(tr.refresh_projects)
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.commands
                                 .unbounded_send(WorkerCommand::RefreshProjects)
@@ -2531,7 +2641,7 @@ impl MortenxApp {
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.foreground)
-                        .child("New project"),
+                        .child(tr.new_project),
                 )
                 .child(
                     h_flex()
@@ -2548,7 +2658,7 @@ impl MortenxApp {
                                 .primary()
                                 .small()
                                 .icon(IconName::Plus)
-                                .label("Create")
+                                .label(tr.create)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.submit_project(window, cx)
                                 })),
@@ -2559,8 +2669,8 @@ impl MortenxApp {
         if self.projects.is_empty() {
             body = body.child(self.empty_state(
                 IconName::Folder,
-                "No projects yet",
-                "Create a project to organize related conversations and documents.",
+                tr.no_projects,
+                tr.no_projects_detail,
                 cx,
             ));
         } else {
@@ -2570,9 +2680,11 @@ impl MortenxApp {
                 let id_restore_trash = project.id.clone();
                 let trashed = project.trashed_at.is_some();
                 let status_label = if trashed {
-                    "trashed".to_string()
+                    tr.project_trashed.to_string()
+                } else if project.status == "archived" {
+                    tr.project_archived.to_string()
                 } else {
-                    project.status.clone()
+                    tr.project_active.to_string()
                 };
                 let status_color = if trashed {
                     theme.danger
@@ -2633,7 +2745,7 @@ impl MortenxApp {
                             )
                             .child(div().text_xs().text_color(theme.muted_foreground).child(
                                 if project.description.is_empty() {
-                                    "No description".into()
+                                    tr.no_description.into()
                                 } else {
                                     project.description.clone()
                                 },
@@ -2642,7 +2754,7 @@ impl MortenxApp {
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(format!("Updated {}", short_time(&project.updated_at))),
+                                    .child(tf(tr.updated_at, &[&short_time(&project.updated_at)])),
                             ),
                     )
                     .child(
@@ -2656,7 +2768,7 @@ impl MortenxApp {
                                     )))
                                     .ghost()
                                     .xsmall()
-                                    .label(if archived { "Unarchive" } else { "Archive" })
+                                    .label(if archived { tr.unarchive } else { tr.archive })
                                     .on_click(cx.listener(move |this, _, _window, cx| {
                                         this.commands
                                             .unbounded_send(WorkerCommand::ArchiveProject {
@@ -2672,7 +2784,7 @@ impl MortenxApp {
                                         .ghost()
                                         .xsmall()
                                         .icon(IconName::Delete)
-                                        .tooltip("Move to trash")
+                                        .tooltip(tr.move_to_trash)
                                         .on_click(cx.listener(move |this, _, _window, cx| {
                                             this.commands
                                                 .unbounded_send(WorkerCommand::TrashProject {
@@ -2691,7 +2803,7 @@ impl MortenxApp {
                                     .outline()
                                     .xsmall()
                                     .icon(IconName::RotateCw)
-                                    .label("Restore")
+                                    .label(tr.restore)
                                     .on_click(cx.listener(move |this, _, _window, cx| {
                                         this.commands
                                             .unbounded_send(WorkerCommand::RestoreProject {
@@ -2781,10 +2893,10 @@ impl MortenxApp {
 
     fn render_settings_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
-        let default_model = self.config.default_model_name().unwrap_or("-").to_string();
+        let tr = messages(self.lang);
         let header = self.page_header(
-            "Settings",
-            "Runtime, model providers, tools and sandbox configuration",
+            tr.settings_title,
+            tr.settings_subtitle,
             IconName::Settings,
             h_flex()
                 .gap_2()
@@ -2798,11 +2910,22 @@ impl MortenxApp {
                             IconName::Moon
                         })
                         .label(if self.dark {
-                            "Light theme"
+                            tr.light_theme
                         } else {
-                            "Dark theme"
+                            tr.dark_theme
                         })
                         .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
+                )
+                .child(
+                    Button::new("settings-language")
+                        .outline()
+                        .small()
+                        .icon(IconName::Globe)
+                        .label(self.lang.label())
+                        .tooltip(tr.switch_language)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.toggle_language(window, cx)),
+                        ),
                 )
                 .into_any_element(),
             cx,
@@ -2821,17 +2944,20 @@ impl MortenxApp {
             let base = model
                 .base_url
                 .clone()
-                .unwrap_or_else(|| "(provider default)".into());
-            let caps = format!(
-                "tools: {} · vision: {} · thinking: {} · key: {}",
-                model.supports_tools,
-                model.supports_vision,
-                model.thinking,
-                if model.api_key.as_deref().unwrap_or("").is_empty() {
-                    "not set"
-                } else {
-                    "configured"
-                }
+                .unwrap_or_else(|| tr.provider_default.into());
+            let cap_bool = |b: bool| if b { tr.yes } else { tr.no };
+            let caps = tf(
+                tr.model_caps,
+                &[
+                    cap_bool(model.supports_tools),
+                    cap_bool(model.supports_vision),
+                    cap_bool(model.thinking),
+                    if model.api_key.as_deref().unwrap_or("").is_empty() {
+                        tr.not_set
+                    } else {
+                        tr.configured
+                    },
+                ],
             );
             model_rows.push(
                 v_flex()
@@ -2860,7 +2986,7 @@ impl MortenxApp {
                                     .rounded_full()
                                     .bg(theme.muted)
                                     .text_color(theme.muted_foreground)
-                                    .child(format!("name: {name}")),
+                                    .child(tf(tr.model_badge, &[&name])),
                             )
                             .when(is_default, |this| {
                                 this.child(
@@ -2871,7 +2997,7 @@ impl MortenxApp {
                                         .rounded_full()
                                         .bg(theme.primary.opacity(0.15))
                                         .text_color(theme.primary)
-                                        .child("default"),
+                                        .child(tr.default_badge),
                                 )
                             }),
                     )
@@ -2879,14 +3005,14 @@ impl MortenxApp {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!("provider: {provider} · upstream model: {wire}")),
+                            .child(tf(tr.provider_upstream, &[&provider, &wire])),
                     )
                     .child(
                         div()
                             .text_xs()
                             .font_family(theme.mono_font_family.clone())
                             .text_color(theme.muted_foreground)
-                            .child(format!("base_url: {base}")),
+                            .child(tf(tr.base_url, &[&base])),
                     )
                     .child(
                         div()
@@ -2902,123 +3028,128 @@ impl MortenxApp {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child("No models configured")
+                    .child(tr.no_models)
                     .into_any_element(),
             );
         }
-        body = body.child(self.settings_card("Models", model_rows, cx));
+        body = body.child(self.settings_card(tr.models, model_rows, cx));
         body = body.child(
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child("Note: `models[].name` is the local display/selection name. Upstream requests send `models[].model`."),
+                .child(tr.models_note),
         );
 
+        let bool_str = |b: bool| if b { tr.yes } else { tr.no };
+        let shell_value = if self.config.tools.shell_enabled {
+            tf(
+                tr.shell_enabled,
+                &[&self.config.tools.shell_timeout_secs.to_string()],
+            )
+        } else {
+            tr.disabled.to_string()
+        };
+        let sandbox_value = tf(
+            tr.sandbox_value,
+            &[
+                &self.config.sandbox.root,
+                bool_str(self.config.sandbox.allow_symlinks),
+            ],
+        );
+        let memory_value = if self.config.memory.enabled {
+            tf(
+                tr.memory_value,
+                &[
+                    &self.config.memory.path,
+                    &self.config.memory.max_entries.to_string(),
+                ],
+            )
+        } else {
+            tr.disabled.to_string()
+        };
+        let subagents_value = if self.config.subagents.enabled {
+            tf(
+                tr.subagents_value,
+                &[&self.config.subagents.max_concurrent.to_string()],
+            )
+        } else {
+            tr.disabled.to_string()
+        };
+        let summarization_value = if self.config.summarization.enabled {
+            tf(
+                tr.summarization_value,
+                &[&self.config.summarization.max_context_tokens.to_string()],
+            )
+        } else {
+            tr.disabled.to_string()
+        };
+        let token_budget_value = if self.config.token_budget.enabled {
+            tf(
+                tr.token_budget_value,
+                &[&self.config.token_budget.max_tokens.to_string()],
+            )
+        } else {
+            tr.disabled.to_string()
+        };
         let rows = vec![
-            self.settings_row("Project root", self.root_display.clone(), cx),
-            self.settings_row("Database", self.db_path.clone(), cx),
-            self.settings_row("Storage backend", self.config.storage.backend.clone(), cx),
-            self.settings_row("Default model", default_model, cx),
+            self.settings_row(tr.project_root, self.root_display.clone(), cx),
+            self.settings_row(tr.database, self.db_path.clone(), cx),
+            self.settings_row(tr.storage_backend, self.config.storage.backend.clone(), cx),
             self.settings_row(
-                "Agent",
-                format!(
-                    "{} · max_turns {}",
-                    self.config.agent.name, self.config.agent.max_turns
-                ),
-                cx,
-            ),
-            self.settings_row("Plan mode", self.config.agent.plan_mode.to_string(), cx),
-            self.settings_row(
-                "Shell tool",
-                if self.config.tools.shell_enabled {
-                    format!(
-                        "enabled · timeout {}s",
-                        self.config.tools.shell_timeout_secs
-                    )
-                } else {
-                    "disabled".into()
-                },
+                tr.default_model,
+                self.config.default_model_name().unwrap_or("-").to_string(),
                 cx,
             ),
             self.settings_row(
-                "Approval mode",
-                format!("{:?}", self.config.tools.approval_mode),
-                cx,
-            ),
-            self.settings_row(
-                "Sandbox",
-                format!(
-                    "{} (allow symlinks: {})",
-                    self.config.sandbox.root, self.config.sandbox.allow_symlinks
+                tr.agent,
+                tf(
+                    tr.agent_info,
+                    &[
+                        &self.config.agent.name,
+                        &self.config.agent.max_turns.to_string(),
+                    ],
                 ),
                 cx,
             ),
             self.settings_row(
-                "Memory",
-                if self.config.memory.enabled {
-                    format!(
-                        "enabled · {} · max {}",
-                        self.config.memory.path, self.config.memory.max_entries
-                    )
-                } else {
-                    "disabled".into()
-                },
+                tr.plan_mode,
+                bool_str(self.config.agent.plan_mode).to_string(),
                 cx,
             ),
+            self.settings_row(tr.shell_tool, shell_value, cx),
             self.settings_row(
-                "Skills",
-                format!("dirs: {}", self.config.skills.dirs.join(", ")),
+                tr.approval_mode,
+                match self.config.tools.approval_mode {
+                    mortenx_core::config::ApprovalMode::Auto => tr.approval_auto,
+                    mortenx_core::config::ApprovalMode::Always => tr.approval_always,
+                    mortenx_core::config::ApprovalMode::Never => tr.approval_never,
+                }
+                .to_string(),
                 cx,
             ),
+            self.settings_row(tr.sandbox, sandbox_value, cx),
+            self.settings_row(tr.memory, memory_value, cx),
             self.settings_row(
-                "Subagents",
-                if self.config.subagents.enabled {
-                    format!(
-                        "enabled · max_concurrent {}",
-                        self.config.subagents.max_concurrent
-                    )
-                } else {
-                    "disabled".into()
-                },
+                tr.skills,
+                tf(tr.skills_dirs, &[&self.config.skills.dirs.join(", ")]),
                 cx,
             ),
+            self.settings_row(tr.subagents, subagents_value, cx),
+            self.settings_row(tr.summarization, summarization_value, cx),
+            self.settings_row(tr.token_budget, token_budget_value, cx),
+            self.settings_row(tr.language, self.lang.label().to_string(), cx),
             self.settings_row(
-                "Summarization",
-                if self.config.summarization.enabled {
-                    format!(
-                        "max_context_tokens {}",
-                        self.config.summarization.max_context_tokens
-                    )
-                } else {
-                    "disabled".into()
-                },
-                cx,
-            ),
-            self.settings_row(
-                "Token budget",
-                if self.config.token_budget.enabled {
-                    format!("max_tokens {}", self.config.token_budget.max_tokens)
-                } else {
-                    "disabled".into()
-                },
-                cx,
-            ),
-            self.settings_row(
-                "Theme",
+                tr.theme,
                 if self.dark {
-                    "dark".into()
+                    tr.theme_dark.to_string()
                 } else {
-                    "light".into()
+                    tr.theme_light.to_string()
                 },
                 cx,
             ),
-            self.settings_row(
-                "Upstream note",
-                "model field is sent to cloud API; name is local".into(),
-                cx,
-            ),
+            self.settings_row(tr.upstream_note, tr.upstream_note_value.to_string(), cx),
         ];
-        body = body.child(self.settings_card("Runtime", rows, cx));
+        body = body.child(self.settings_card(tr.runtime, rows, cx));
 
         v_flex()
             .flex_1()
@@ -3100,6 +3231,88 @@ impl MortenxApp {
 impl Render for MortenxApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.render_root(cx)
+    }
+}
+
+fn is_default_title(title: &str) -> bool {
+    title == "New Conversation" || title == "新对话"
+}
+
+fn display_thread_title(title: &str, tr: &Messages) -> String {
+    if title.trim().is_empty() || is_default_title(title) {
+        tr.new_conversation.to_string()
+    } else {
+        title.to_string()
+    }
+}
+
+fn status_text(tr: &Messages, status: &str) -> &'static str {
+    match status {
+        "idle" => tr.status_idle,
+        "pending" => tr.status_pending,
+        "starting" => tr.status_starting,
+        "running" => tr.status_running,
+        "cancelling" => tr.status_cancelling,
+        "success" => tr.status_success,
+        "error" => tr.status_error,
+        "cancelled" => tr.status_cancelled,
+        "interrupted" => tr.status_interrupted,
+        _ => tr.status_idle,
+    }
+}
+
+fn localize_activity(tr: &Messages, entry: &ActivityEntry) -> (String, String) {
+    match entry.kind.as_str() {
+        "run" => (
+            tr.activity_run_started.to_string(),
+            tf(tr.model_prefix, &[&entry.detail]),
+        ),
+        "finished" => {
+            let status = status_text(tr, &entry.title);
+            let title = format!("{} · {}", tr.activity_run_finished, status);
+            let detail = if entry.detail.is_empty() {
+                String::new()
+            } else if entry.is_error || entry.title == "error" {
+                entry.detail.clone()
+            } else {
+                tf(tr.stop_reason_prefix, &[&entry.detail])
+            };
+            (title, detail)
+        }
+        "tools" => (
+            tr.activity_tools_executed.to_string(),
+            tr.activity_tool_results_updated.to_string(),
+        ),
+        "context" => (
+            tr.activity_context_compacted.to_string(),
+            tf(tr.activity_context_detail, &[&entry.detail]),
+        ),
+        "tool" => (
+            tf(tr.activity_tool_title, &[&entry.title]),
+            entry.detail.clone(),
+        ),
+        "tool_error" => (
+            tf(tr.activity_tool_error_title, &[&entry.title]),
+            entry.detail.clone(),
+        ),
+        "approval" => (
+            tr.activity_approval.to_string(),
+            if entry.title.is_empty() {
+                String::new()
+            } else {
+                tf(tr.approval_tool, &[&entry.title])
+            },
+        ),
+        "mcp" => (tr.activity_mcp.to_string(), entry.detail.clone()),
+        "error" => (
+            if entry.title == "RunError" {
+                tr.run_error_title.to_string()
+            } else {
+                entry.title.clone()
+            },
+            entry.detail.clone(),
+        ),
+        _ => (entry.title.clone(), entry.detail.clone()),
     }
 }
 
@@ -3332,10 +3545,9 @@ pub fn run() {
         .with_target(false)
         .try_init();
     let (config, root, _config_path) = resolve_desktop_config(args.root, args.config);
-    println!(
-        "mortenx desktop starting — root: {} (close the window to quit)",
-        root.display()
-    );
+    let lang = load_language(&root);
+    let tr = messages(lang);
+    println!("{}", tf(tr.startup_hint, &[&root.display().to_string()]));
     let config_for_app = config.clone();
     let config_for_worker = config.clone();
     let root_for_app = root.clone();
@@ -3405,6 +3617,12 @@ mod tests {
 
         cx.update(gpui_kit::init);
         let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".mortenx")).unwrap();
+        std::fs::write(
+            dir.path().join(".mortenx/preferences.json"),
+            r#"{"language":"zh-CN"}"#,
+        )
+        .unwrap();
         let cfg = default_desktop_config();
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded::<WorkerCommand>();
         let (evt_tx, evt_rx) = mpsc::unbounded::<crate::bridge::WorkerEvent>();
@@ -3444,6 +3662,18 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("new-chat").is_some());
             assert!(window.try_find("send-message").is_some());
+
+            // Localization: starts in Chinese, toggles to English and back.
+            assert_eq!(window.find("nav-Skills").label(), Some("技能"));
+            window.click("language-toggle", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("nav-Skills").label(), Some("Skills"));
+            let root = app.read(cx).root.clone();
+            let prefs = std::fs::read_to_string(root.join(".mortenx/preferences.json")).unwrap();
+            assert!(prefs.contains("en-US"));
+            window.click("language-toggle", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("nav-Skills").label(), Some("技能"));
 
             // Sidebar nav: icons share one x-axis, labels share one left edge.
             let icon_x: Vec<Pixels> = ["Chats", "Skills", "Memory", "Projects", "Settings"]
@@ -3494,6 +3724,7 @@ mod tests {
             window.click("nav-Settings", cx);
             window.render_frame(cx);
             assert!(window.try_find("settings-theme").is_some());
+            assert!(window.try_find("settings-language").is_some());
 
             window.click("nav-Chats", cx);
             window.render_frame(cx);
