@@ -122,6 +122,14 @@ fn chat_repl_and_thread_commands() {
     assert!(get.status.success());
     assert!(stdout(&get).contains("CLI Thread"));
 
+    let renamed = run_cli(dir.path(), &["threads", "rename", &id, "Renamed Thread"]);
+    assert!(renamed.status.success(), "{}", stderr(&renamed));
+    assert!(stdout(&renamed).contains("Renamed Thread"));
+    let get = run_cli(dir.path(), &["threads", "get", &id]);
+    assert!(stdout(&get).contains("Renamed Thread"));
+    let empty = run_cli(dir.path(), &["threads", "rename", &id, "   "]);
+    assert!(!empty.status.success());
+
     let del = run_cli(dir.path(), &["threads", "delete", &id]);
     assert!(del.status.success());
     let gone = run_cli(dir.path(), &["threads", "get", &id]);

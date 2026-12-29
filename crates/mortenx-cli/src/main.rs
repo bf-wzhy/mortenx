@@ -204,6 +204,8 @@ enum ThreadsCommand {
     },
     /// Show a thread as JSON
     Get { id: String },
+    /// Rename a thread
+    Rename { id: String, title: String },
     /// Delete a thread and its files
     Delete { id: String },
 }
@@ -701,6 +703,22 @@ async fn cmd_threads(env: &Env, command: ThreadsCommand) -> Result<ExitCode> {
         ThreadsCommand::Get { id } => {
             let t = manager.store().get_thread(&id)?;
             println!("{}", serde_json::to_string_pretty(&t)?);
+        }
+        ThreadsCommand::Rename { id, title } => {
+            let title = title.trim();
+            if title.is_empty() {
+                return Err(MortenxError::InvalidInput(
+                    "thread title must not be empty".into(),
+                ));
+            }
+            let t = manager
+                .store()
+                .update_thread(&id, Some(title), None, None)?;
+            println!(
+                "renamed {} -> {}",
+                t.id,
+                t.title.unwrap_or_else(|| "(untitled)".into())
+            );
         }
         ThreadsCommand::Delete { id } => {
             manager.store().delete_thread(&id)?;
