@@ -1,5 +1,6 @@
 //! GPUI desktop application: modern agent chat client built on gpui-kit.
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -104,6 +105,11 @@ pub struct MortenxApp {
     projects: Vec<ProjectItem>,
     project_name: Entity<InputState>,
     project_desc: Entity<InputState>,
+    project_uploads: HashMap<String, Vec<ProjectUploadItem>>,
+    active_project_id: Option<String>,
+    project_upload_name: Entity<InputState>,
+    project_upload_content: Entity<TextareaState>,
+    thread_project_menu: Option<String>,
 
     error_banner: Option<String>,
     _subscriptions: Vec<Subscription>,
@@ -158,6 +164,13 @@ impl MortenxApp {
             cx.new(|cx| InputState::new(window, cx).placeholder(tr.project_name_placeholder));
         let project_desc =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr.project_desc_placeholder));
+        let project_upload_name = cx
+            .new(|cx| InputState::new(window, cx).placeholder(tr.project_upload_name_placeholder));
+        let project_upload_content = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(tr.project_upload_content_placeholder)
+                .auto_grow(2, 6)
+        });
 
         let search_sub = cx.subscribe_in(
             &thread_search,
@@ -253,6 +266,11 @@ impl MortenxApp {
             projects: Vec::new(),
             project_name,
             project_desc,
+            project_uploads: HashMap::new(),
+            active_project_id: None,
+            project_upload_name,
+            project_upload_content,
+            thread_project_menu: None,
             error_banner: None,
             _subscriptions: vec![search_sub, composer_sub, memory_search_sub],
         }
@@ -341,6 +359,23 @@ impl MortenxApp {
                     self.message_scroll.scroll_to_bottom();
                 }
             }
+            WorkerEvent::TranscriptDelta { thread_id, delta } => {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    match self.messages.last_mut() {
+                        Some(last)
+                            if last.role == "assistant" && last.id == "streaming-assistant" =>
+                        {
+                            last.content.push_str(&delta);
+                        }
+                        _ => {
+                            let mut msg = UiMessage::streaming_assistant();
+                            msg.content = delta;
+                            self.messages.push(msg);
+                        }
+                    }
+                    self.message_scroll.scroll_to_bottom();
+                }
+            }
             WorkerEvent::RunStarted {
                 thread_id,
                 run_id,
@@ -362,7 +397,11 @@ impl MortenxApp {
             }
             WorkerEvent::Activity { thread_id, entry } => {
                 if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
-                    self.activity.push(entry);
+                    if let Some(existing) = self.activity.iter_mut().find(|e| e.id == entry.id) {
+                        *existing = entry;
+                    } else {
+                        self.activity.push(entry);
+                    }
                     if self.activity.len() > 300 {
                         let overflow = self.activity.len() - 300;
                         self.activity.drain(0..overflow);
@@ -459,7 +498,20 @@ impl MortenxApp {
                 }
             }
             WorkerEvent::Projects { projects } => {
-                self.projects = projects;
+                self.projects = projects.clone();
+                for project in &projects {
+                    let _ = self
+                        .commands
+                        .unbounded_send(WorkerCommand::RefreshProjectUploads {
+                            project_id: project.id.clone(),
+                        });
+                }
+            }
+            WorkerEvent::ProjectUploads {
+                project_id,
+                uploads,
+            } => {
+                self.project_uploads.insert(project_id, uploads);
             }
             WorkerEvent::Artifacts {
                 thread_id,
@@ -632,6 +684,38 @@ impl MortenxApp {
         cx.notify();
     }
 
+    fn submit_project_upload(
+        &mut self,
+        project_id: String,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = self.project_upload_name.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            self.error_banner = Some(
+                messages(self.lang)
+                    .project_upload_name_placeholder
+                    .to_string(),
+            );
+            cx.notify();
+            return;
+        }
+        let content = self.project_upload_content.read(cx).value().to_string();
+        self.commands
+            .unbounded_send(WorkerCommand::UploadProjectFile {
+                project_id,
+                name,
+                content,
+            })
+            .ok();
+        self.project_upload_name
+            .update(cx, |s, cx| s.clean(window, cx));
+        self.project_upload_content
+            .update(cx, |s, cx| s.clean(window, cx));
+        self.error_banner = None;
+        cx.notify();
+    }
+
     fn tr(&self) -> &'static Messages {
         messages(self.lang)
     }
@@ -676,6 +760,12 @@ impl MortenxApp {
         });
         self.project_desc.update(cx, |s, cx| {
             s.set_placeholder(tr.project_desc_placeholder, window, cx)
+        });
+        self.project_upload_name.update(cx, |s, cx| {
+            s.set_placeholder(tr.project_upload_name_placeholder, window, cx)
+        });
+        self.project_upload_content.update(cx, |s, cx| {
+            s.set_placeholder(tr.project_upload_content_placeholder, window, cx)
         });
         cx.notify();
     }
@@ -973,7 +1063,23 @@ impl MortenxApp {
                 let row_hover = theme.list_hover;
                 let tid = thread.id.clone();
                 let tid_del = thread.id.clone();
+                let tid_move = thread.id.clone();
+                let menu_open = self.thread_project_menu.as_deref() == Some(thread.id.as_str());
+                let project_label = thread
+                    .project_id
+                    .as_ref()
+                    .and_then(|pid| self.projects.iter().find(|p| &p.id == pid))
+                    .map(|p| p.name.clone());
                 let updated = short_time(&thread.updated_at);
+                let subtitle = if is_running_thread {
+                    tf(tr.working_elapsed, &[&updated])
+                } else {
+                    updated
+                };
+                let subtitle = match project_label {
+                    Some(name) => format!("{subtitle} · {name}"),
+                    None => subtitle,
+                };
                 list = list.child(
                     h_flex()
                         .id(SharedString::from(format!("thread-row-{}", thread.id)))
@@ -1012,13 +1118,27 @@ impl MortenxApp {
                                             } else {
                                                 theme.muted_foreground
                                             })
-                                            .child(if is_running_thread {
-                                                tf(tr.working_elapsed, &[&updated])
-                                            } else {
-                                                updated
-                                            }),
+                                            .text_ellipsis()
+                                            .child(subtitle),
                                     ),
                             ),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("move-{}", thread.id)))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Folder)
+                                .tooltip(tr.move_to_project)
+                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                    if this.thread_project_menu.as_deref()
+                                        == Some(tid_move.as_str())
+                                    {
+                                        this.thread_project_menu = None;
+                                    } else {
+                                        this.thread_project_menu = Some(tid_move.clone());
+                                    }
+                                    cx.notify();
+                                })),
                         )
                         .child(
                             Button::new(SharedString::from(format!("del-{}", thread.id)))
@@ -1031,6 +1151,100 @@ impl MortenxApp {
                                 })),
                         ),
                 );
+                if menu_open {
+                    let current_project = thread.project_id.clone();
+                    let mut menu = v_flex()
+                        .gap_1()
+                        .mx_2()
+                        .mb_2()
+                        .p_2()
+                        .rounded(theme.radius)
+                        .bg(theme.colors.list)
+                        .border_1()
+                        .border_color(theme.border);
+                    menu = menu.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(tr.move_to_project),
+                    );
+                    // Move out of any project.
+                    let out_tid = thread.id.clone();
+                    let is_none = current_project.is_none();
+                    menu = menu.child(
+                        Button::new(SharedString::from(format!(
+                            "move-thread-none-{}",
+                            thread.id
+                        )))
+                        .ghost()
+                        .xsmall()
+                        .w_full()
+                        .label(if is_none {
+                            format!("{} · {}", tr.no_project, tr.project_current_badge)
+                        } else {
+                            tr.no_project.to_string()
+                        })
+                        .on_click(cx.listener(
+                            move |this, _, _window, cx| {
+                                this.commands
+                                    .unbounded_send(WorkerCommand::AssignThreadToProject {
+                                        thread_id: out_tid.clone(),
+                                        project_id: None,
+                                    })
+                                    .ok();
+                                this.thread_project_menu = None;
+                                cx.notify();
+                            },
+                        )),
+                    );
+                    let projects: Vec<ProjectItem> = self
+                        .projects
+                        .iter()
+                        .filter(|p| p.trashed_at.is_none())
+                        .cloned()
+                        .collect();
+                    if projects.is_empty() {
+                        menu = menu.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(tr.no_projects),
+                        );
+                    }
+                    for project in projects {
+                        let pid = project.id.clone();
+                        let target_tid = thread.id.clone();
+                        let is_current = current_project.as_deref() == Some(project.id.as_str());
+                        let label = if is_current {
+                            format!("{} · {}", project.name, tr.project_current_badge)
+                        } else {
+                            project.name.clone()
+                        };
+                        menu = menu.child(
+                            Button::new(SharedString::from(format!(
+                                "move-thread-{}-{}",
+                                thread.id, project.id
+                            )))
+                            .ghost()
+                            .xsmall()
+                            .w_full()
+                            .label(label)
+                            .on_click(cx.listener(
+                                move |this, _, _window, cx| {
+                                    this.commands
+                                        .unbounded_send(WorkerCommand::AssignThreadToProject {
+                                            thread_id: target_tid.clone(),
+                                            project_id: Some(pid.clone()),
+                                        })
+                                        .ok();
+                                    this.thread_project_menu = None;
+                                    cx.notify();
+                                },
+                            )),
+                        );
+                    }
+                    list = list.child(menu);
+                }
             }
             sidebar = sidebar.child(div().flex_1().min_h_0().child(list));
         } else {
@@ -2678,6 +2892,7 @@ impl MortenxApp {
                 let id_archive = project.id.clone();
                 let id_trash = project.id.clone();
                 let id_restore_trash = project.id.clone();
+                let pid_select = project.id.clone();
                 let trashed = project.trashed_at.is_some();
                 let status_label = if trashed {
                     tr.project_trashed.to_string()
@@ -2760,6 +2975,27 @@ impl MortenxApp {
                     .child(
                         h_flex()
                             .gap_1()
+                            .child(
+                                Button::new(SharedString::from(format!(
+                                    "select-project-{}",
+                                    project.id
+                                )))
+                                .ghost()
+                                .xsmall()
+                                .label(tr.project_shared_files)
+                                .on_click(cx.listener(
+                                    move |this, _, _window, cx| {
+                                        if this.active_project_id.as_deref()
+                                            == Some(pid_select.as_str())
+                                        {
+                                            this.active_project_id = None;
+                                        } else {
+                                            this.active_project_id = Some(pid_select.clone());
+                                        }
+                                        cx.notify();
+                                    },
+                                )),
+                            )
                             .when(!trashed, |this| {
                                 let archived = project.status == "archived";
                                 this.child(
@@ -2816,6 +3052,159 @@ impl MortenxApp {
                             }),
                     );
                 body = body.child(row);
+                if self.active_project_id.as_deref() == Some(project.id.as_str()) {
+                    let pid = project.id.clone();
+                    let mut detail = v_flex()
+                        .gap_2()
+                        .p_4()
+                        .rounded(theme.radius_lg)
+                        .bg(theme.colors.list)
+                        .border_1()
+                        .border_color(theme.border);
+                    detail = detail.child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(tr.project_threads),
+                    );
+                    let threads: Vec<ThreadSummary> = self.threads.clone();
+                    if threads.is_empty() {
+                        detail = detail.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(tr.no_conversations),
+                        );
+                    } else {
+                        for t in threads {
+                            let in_project = t.project_id.as_deref() == Some(pid.as_str());
+                            let tid = t.id.clone();
+                            let pid_btn = pid.clone();
+                            let title = display_thread_title(&t.title, tr).to_string();
+                            detail =
+                                detail.child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(div().flex_1().text_sm().child(title))
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "project-thread-{}-{}",
+                                                pid, t.id
+                                            )))
+                                            .ghost()
+                                            .xsmall()
+                                            .label(if in_project {
+                                                tr.project_remove_thread
+                                            } else {
+                                                tr.project_add_thread
+                                            })
+                                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                                this.commands
+                                                    .unbounded_send(
+                                                        WorkerCommand::AssignThreadToProject {
+                                                            thread_id: tid.clone(),
+                                                            project_id: if in_project {
+                                                                None
+                                                            } else {
+                                                                Some(pid_btn.clone())
+                                                            },
+                                                        },
+                                                    )
+                                                    .ok();
+                                                cx.notify();
+                                            })),
+                                        ),
+                                );
+                        }
+                    }
+                    detail = detail.child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(tr.project_shared_files),
+                    );
+                    let uploads = self.project_uploads.get(&pid).cloned().unwrap_or_default();
+                    if uploads.is_empty() {
+                        detail = detail.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(tr.project_no_shared_files),
+                        );
+                    } else {
+                        for upload in uploads {
+                            let pid_del = pid.clone();
+                            let uid = upload.id.clone();
+                            let upload_id_key = upload.id.clone();
+                            detail =
+                                detail.child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(div().flex_1().text_xs().child(upload.path.clone()))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(format!("{} B", upload.size)),
+                                        )
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "project-upload-del-{}-{}",
+                                                pid, upload_id_key
+                                            )))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Delete)
+                                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                                this.commands
+                                                    .unbounded_send(
+                                                        WorkerCommand::DeleteProjectUpload {
+                                                            project_id: pid_del.clone(),
+                                                            upload_id: uid.clone(),
+                                                        },
+                                                    )
+                                                    .ok();
+                                                cx.notify();
+                                            })),
+                                        ),
+                                );
+                        }
+                    }
+                    let pid_up = pid.clone();
+                    detail = detail.child(
+                        h_flex()
+                            .gap_2()
+                            .items_end()
+                            .child(
+                                div()
+                                    .w(px(180.))
+                                    .child(Input::new(&self.project_upload_name).small()),
+                            )
+                            .child(
+                                div().flex_1().child(
+                                    Textarea::new(&self.project_upload_content)
+                                        .appearance(true)
+                                        .bordered(true)
+                                        .w_full(),
+                                ),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("project-upload-{}", pid)))
+                                    .primary()
+                                    .small()
+                                    .icon(IconName::Plus)
+                                    .label(tr.project_upload)
+                                    .on_click(cx.listener(move |this, _, window, cx| {
+                                        this.submit_project_upload(pid_up.clone(), window, cx)
+                                    })),
+                            ),
+                    );
+                    body = body.child(detail);
+                }
             }
         }
 
@@ -3287,6 +3676,10 @@ fn localize_activity(tr: &Messages, entry: &ActivityEntry) -> (String, String) {
             tr.activity_context_compacted.to_string(),
             tf(tr.activity_context_detail, &[&entry.detail]),
         ),
+        "tool_start" => (
+            tf(tr.activity_tool_started_title, &[&entry.title]),
+            entry.detail.clone(),
+        ),
         "tool" => (
             tf(tr.activity_tool_title, &[&entry.title]),
             entry.detail.clone(),
@@ -3612,7 +4005,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn app_renders_navigates_and_streams_ui(cx: &mut TestAppContext) {
-        use crate::types::{models_from_config, ThreadSummary, UiMessage, UsageInfo};
+        use crate::types::{models_from_config, ProjectItem, ThreadSummary, UiMessage, UsageInfo};
         use futures::channel::mpsc;
 
         cx.update(gpui_kit::init);
@@ -3761,6 +4154,7 @@ mod tests {
         let thread = ThreadSummary {
             id: "thread_ui_test".into(),
             title: "hello ui".into(),
+            project_id: None,
             updated_at: "2026-01-01T00:00:00.000Z".into(),
             created_at: "2026-01-01T00:00:00.000Z".into(),
         };
@@ -3844,6 +4238,50 @@ mod tests {
             assert!(window.try_find("toggle-right-panel").is_some());
         })
         .unwrap();
+
+        // Move-thread menu: the small folder button after the thread tab expands
+        // a project list; choosing a project emits the move command.
+        let project = ProjectItem {
+            id: "proj_ui_test".into(),
+            name: "UI Project".into(),
+            description: String::new(),
+            instructions: String::new(),
+            status: "active".into(),
+            trashed_at: None,
+            updated_at: "2026-01-01T00:00:00.000Z".into(),
+        };
+        evt_tx
+            .unbounded_send(WorkerEvent::Projects {
+                projects: vec![project],
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.update_window(AnyWindowHandle::from(handle), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("move-thread_ui_test").is_some());
+            window.click("move-thread_ui_test", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("move-thread-none-thread_ui_test").is_some());
+            assert!(window
+                .try_find("move-thread-thread_ui_test-proj_ui_test")
+                .is_some());
+            window.click("move-thread-thread_ui_test-proj_ui_test", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let moved = loop {
+            match cmd_rx.try_recv() {
+                Ok(WorkerCommand::AssignThreadToProject {
+                    thread_id,
+                    project_id,
+                }) => break (thread_id, project_id),
+                Ok(_) => continue,
+                Err(_) => panic!("move menu should emit AssignThreadToProject"),
+            }
+        };
+        assert_eq!(moved.0, "thread_ui_test");
+        assert_eq!(moved.1.as_deref(), Some("proj_ui_test"));
     }
 
     #[gpui_kit::test]

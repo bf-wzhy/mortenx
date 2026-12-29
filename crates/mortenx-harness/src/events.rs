@@ -11,12 +11,20 @@ use serde_json::Value;
 pub enum AgentEvent {
     /// Full assistant message chunk (streamed as `messages-tuple`).
     Message { message: Message, metadata: Value },
+    /// Incremental assistant text delta emitted while the model streams tokens.
+    MessageDelta { delta: String, metadata: Value },
     /// Graph state snapshot (`values` stream mode).
     Values { values: Value },
     /// Node update (`updates` stream mode).
     Update { node: String, update: Value },
     /// Named custom event (`custom` stream mode).
     Custom { name: String, data: Value },
+    /// A tool call started running (parallel tool batches emit one per call
+    /// before any result arrives).
+    ToolStart {
+        call: mortenx_core::ToolCall,
+        metadata: Value,
+    },
     /// Tool result event for tracing/subagent cards.
     ToolResult { result: ToolResult },
 }

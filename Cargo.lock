@@ -4540,6 +4540,7 @@ name = "mortenx-cli"
 version = "0.1.0"
 dependencies = [
  "clap",
+ "futures",
  "mortenx-core",
  "mortenx-gateway",
  "mortenx-harness",
@@ -4637,6 +4638,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "futures",
  "mortenx-core",
  "parking_lot",
  "reqwest",

@@ -200,6 +200,23 @@ pub fn api_router() -> Router<AppState> {
             "/api/projects/{id}/restore",
             post(projects::restore_project),
         )
+        // Project threads & shared data area
+        .route(
+            "/api/projects/{id}/threads",
+            get(projects::list_project_threads).post(projects::add_project_thread),
+        )
+        .route(
+            "/api/projects/{id}/threads/{thread_id}",
+            axum::routing::delete(projects::remove_project_thread),
+        )
+        .route(
+            "/api/projects/{id}/uploads",
+            get(projects::list_project_uploads).post(projects::upload_project_files),
+        )
+        .route(
+            "/api/projects/{id}/uploads/{upload_id}",
+            axum::routing::delete(projects::delete_project_upload),
+        )
         .route(
             "/api/projects/{id}/documents",
             get(projects::list_documents).post(projects::add_document),
@@ -288,6 +305,7 @@ async fn features() -> Json<Value> {
             "uploads",
             "artifacts",
             "projects",
+            "project-shared-data",
             "trash",
             "scheduled-tasks",
             "mcp-stdio",

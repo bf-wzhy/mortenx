@@ -8,13 +8,13 @@
 | AppConfig / config.yaml / 环境变量 | `mortenx-core::config` | ✅ | YAML + `$VAR`/`${VAR}` 展开 + 校验；见 01 |
 | Message / ToolCall / ToolMessage | `mortenx-core::types` | ✅ | 文本/多模态内容、tool_calls、Usage、token 估算；见 01 |
 | Run 事件信封与目录 | `mortenx-core::event` | ✅ | 信封字段对齐，核心事件类型；见 01/09 |
-| 模型工厂 / OpenAI-compatible 提供者 | `mortenx-llm::openai` | ✅ | chat/completions、工具调用、重试；见 02 |
+| 模型工厂 / OpenAI-compatible 提供者 | `mortenx-llm::openai` | ✅ | chat/completions、工具调用、SSE 流式增量、重试；见 02/28 |
 | Mock 提供者（测试用） | `mortenx-llm::MockProvider` | ✅ | 脚本响应、延迟、请求记录；见 02 |
 | 本地沙箱 / 路径约束 | `mortenx-harness::sandbox` | ✅ | canonicalize、拒绝 `..`/绝对/符号链接；见 03 |
 | 文件工具（read/write/edit/list/glob/grep） | `mortenx-harness::tools::fs` | ✅ | 参数 schema、结果截断；见 03/04 |
 | 受控 shell 工具 | `mortenx-harness::tools::shell` | ✅ | 默认禁用、allowlist、超时、取消；见 04 |
 | 工具注册表与 schema 校验 | `mortenx-harness::tools` | ✅ | 必填参数校验、并发执行、超时；见 04 |
-| Lead agent 循环 / 系统提示 | `mortenx-harness::agent` | ✅ | max_turns、取消、事件发射；见 05 |
+| Lead agent 循环 / 系统提示 | `mortenx-harness::agent` | ✅ | max_turns、取消、并行工具批处理与异步状态事件；见 05/30 |
 | 中间件链（循环检测/错误处理/token 用量/预算） | `mortenx-harness::middleware` | ✅ | before/after model & tool 钩子；见 05 |
 | Skills（SKILL.md 解析与激活） | `mortenx-harness::skills` | ✅ | frontmatter、目录发现、CRUD、斜杠激活、提示注入；见 06 |
 | Memory（持久记忆注入/更新） | `mortenx-harness::memory` | ✅ | JSON 持久化、关键词检索、remember/recall 工具；见 06 |
@@ -29,10 +29,10 @@
 | Gateway 健康检查 / 模型 API | `mortenx-gateway` | ✅ | Bearer 鉴权、CORS、Trace-Id；见 10 |
 | Gateway `/api/threads` `/api/runs` | `mortenx-gateway` | ✅ | 线程 CRUD/搜索/状态/历史/目标/活动；见 11 |
 | LangGraph 兼容别名 `/api/langgraph/*` | `mortenx-gateway` | 🟡 | 核心线程/运行/流端点别名；非字节级完整兼容；见 11 |
-| SSE 流式（values/messages/updates/custom/error/end） | `mortenx-gateway` | 🟡 | 完整消息非增量 token 流；`stream_mode` 未过滤；见 11 |
+| SSE 流式（values/messages/updates/custom/error/end） | `mortenx-gateway` | ✅ | 模型 token 级增量 `messages-tuple` 流 + 完整快照 + `tool_start`/`tool_result` 异步状态；`stream_mode` 未过滤；见 11/28/30 |
 | 上传 / 产物 API | `mortenx-gateway` | 🟡 | multipart/JSON 上传、工作区产物读取/下载；无归档/交付校验；见 12 |
 | Skills / Memory API | `mortenx-gateway` | ✅ | CRUD、导出、检索、禁用 503；见 12 |
-| Projects / Trash API | `mortenx-gateway` | 🟡 | 项目/文档/归档/回收站/清除；无内容寻址与按天清理；见 12 |
+| Projects / Trash API | `mortenx-gateway` | 🟡 | 项目/文档/归档/回收站/清除 + 会话归属移动与公共数据区域上传；无内容寻址与按天清理；见 12/29/31 |
 | Scheduled tasks | `mortenx-gateway` / `mortenx-runtime` | 🟡 | CRUD + 手动触发 + 后台轮询自动运行（interval/@hourly/@daily/next_run_at）；无完整 cron 表达式；见 12/36/37 |
 | CLI（init/doctor/serve/run/chat/threads/skills/search/stats/tasks） | `mortenx-cli` | ✅ | 见 13/28–36 |
 | 集成/端到端测试 | 各 crate `tests/` | ✅ | runtime/gateway/cli 全覆盖 100+ 用例；见 14 |

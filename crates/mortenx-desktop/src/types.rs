@@ -68,6 +68,20 @@ impl UiMessage {
             is_error: false,
         }
     }
+
+    /// Placeholder assistant message that receives incremental stream deltas
+    /// until the next full transcript snapshot replaces it.
+    pub fn streaming_assistant() -> Self {
+        Self {
+            id: "streaming-assistant".into(),
+            role: "assistant".into(),
+            content: String::new(),
+            tool_calls: Vec::new(),
+            tool_name: None,
+            tool_call_id: None,
+            is_error: false,
+        }
+    }
 }
 
 pub fn ui_messages_from_core(messages: &[Message]) -> Vec<UiMessage> {
@@ -79,6 +93,7 @@ pub fn ui_messages_from_core(messages: &[Message]) -> Vec<UiMessage> {
 pub struct ThreadSummary {
     pub id: String,
     pub title: String,
+    pub project_id: Option<String>,
     pub updated_at: String,
     pub created_at: String,
 }
@@ -92,6 +107,7 @@ impl From<&mortenx_runtime::ThreadRecord> for ThreadSummary {
                 .clone()
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "New Conversation".into()),
+            project_id: t.project_id.clone(),
             updated_at: t.updated_at.clone(),
             created_at: t.created_at.clone(),
         }
@@ -151,6 +167,29 @@ pub struct ProjectItem {
     pub status: String,
     pub trashed_at: Option<String>,
     pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProjectUploadItem {
+    pub id: String,
+    pub project_id: String,
+    pub name: String,
+    pub path: String,
+    pub size: i64,
+    pub created_at: String,
+}
+
+impl From<&mortenx_runtime::ProjectUpload> for ProjectUploadItem {
+    fn from(u: &mortenx_runtime::ProjectUpload) -> Self {
+        Self {
+            id: u.id.clone(),
+            project_id: u.project_id.clone(),
+            name: u.name.clone(),
+            path: format!("shared/{}", u.name),
+            size: u.size,
+            created_at: u.created_at.clone(),
+        }
+    }
 }
 
 impl From<&mortenx_runtime::Project> for ProjectItem {

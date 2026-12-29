@@ -38,8 +38,8 @@ Chat Completions 适配、重试与离线 Mock。
 
 - 暂未实现 Anthropic/Gemini 原生协议、Responses API continuation、模型 fallback 链、
   circuit breaker、请求限流（RPM/TPM）。
-- 暂未实现流式 SSE 增量（`stream: true`）；当前由网关在模型返回后发出 `messages-tuple`
-  帧，后续可扩展 provider 流式接口。
+- 已通过 `chat_stream` 与 `stream: true` SSE 解析实现 token 级增量流（详见 28）；
+  仍保留非流式 `chat` 作为兼容接口。
 
 ## 修复补充：模型配置名与上游模型字段
 

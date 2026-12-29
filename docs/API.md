@@ -122,15 +122,19 @@ data: <json>
 | --- | --- |
 | `metadata` | `{"run_id":"...","thread_id":"..."}` |
 | `values` | `{"messages":[...]}`（每轮模型/工具后的可见消息快照） |
-| `messages-tuple` | `[assistant_message, {"langgraph_node":"model","model":"..."}]`（完整消息，非增量 token） |
+| `messages-tuple` | `[assistant_message, {"langgraph_node":"model","model":"...","turn":1,"delta":true}]`（增量 token 片段；完整消息的 metadata 不含 `delta:true`） |
 | `updates` | `{"node":"model"\|"tools","update":{"messages":[...]}}` |
-| `custom` | `{"name":"title"\|"token_usage"\|"todo"\|"context_compacted"\|"tool_error"\|"approval_request"\|"mcp_tools"\|"tool_result","data":{...}}` |
+| `custom` | `{"name":"title"\|"token_usage"\|"todo"\|"context_compacted"\|"tool_start"\|"tool_error"\|"approval_request"\|"mcp_tools"\|"tool_result","data":{...}}` |
 | `error` | `{"name":"RunError","message":"..."}` |
 | `end` | `{"status":"success"\|"error"\|"cancelled","error":...,"stop_reason":...}` |
 
 流实现：先订阅广播再回放已持久化事件（按 `seq` 去重），随后推送实时帧；
 消费循环先排空已入队帧再检查终态，避免快速结束时丢帧。`?after_seq=N` 可从指定序号续传。
 创建流客户端提前断开且 `on_disconnect=cancel` 时运行会被取消。
+
+模型侧使用 SSE（`stream: true`）逐 token 消费上游响应，并经 `messages-tuple`
+增量帧实时推送给客户端；完整消息轮次结束后再发送完整 `messages-tuple` 与 `values` 快照。
+
 
 ### LangGraph 兼容别名
 
@@ -178,11 +182,20 @@ data: <json>
 
 ### 项目、文档与回收站
 
+项目会话共享项目工作区 `.mortenx/projects/{id}/workspace`，其中 `shared/` 为跨会话
+公共数据区域：项目公共上传文件、任一项目会话写入的 `shared/` 文件对所有项目会话可见
+（通过 `GET /api/threads/{id}/artifacts` 读取 `shared/<name>`，智能体也可用文件工具
+直接读写）。运行项目会话时系统提示会注入项目名称/说明/指令及公共文件清单。
+
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | GET/POST | `/api/projects` | 列表（`?include_archived=true&include_trashed=true`）/ 创建 `{name, description?, instructions?}` |
 | GET/PATCH/DELETE | `/api/projects/{id}` | 详情 / 更新 / 软删除进入回收站 |
 | POST | `/api/projects/{id}/archive`、`/restore` | 归档 / 恢复为 active |
+| GET/POST | `/api/projects/{id}/threads` | 项目会话列表 / 加入已有会话 `{thread_id}`（移动语义：若已属于其他项目则自动移出原项目）或新建会话 `{title?, metadata?}` |
+| DELETE | `/api/projects/{id}/threads/{thread_id}` | 将会话移出项目（`project_id` 置空） |
+| GET/POST | `/api/projects/{id}/uploads` | 项目公共数据区域文件列表 / 上传（multipart `files` 或 JSON `{name, content}` / `{files:[...]}`） |
+| DELETE | `/api/projects/{id}/uploads/{upload_id}` | 删除公共文件（同时移除磁盘文件与记录） |
 | GET/POST | `/api/projects/{id}/documents` | 文档列表 / 添加 `{name, content}`（summary 为首个非空行） |
 | GET/DELETE | `/api/projects/{id}/documents/{doc_id}` | 读取 / 移入回收站 |
 | GET | `/api/trash` | `{projects:[...], documents:[...]}` |

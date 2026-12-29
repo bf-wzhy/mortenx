@@ -90,6 +90,16 @@ CREATE TABLE IF NOT EXISTS uploads (
     size INTEGER NOT NULL,
     created_at TEXT NOT NULL
 );
+CREATE TABLE IF NOT EXISTS project_uploads (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    stored_path TEXT NOT NULL,
+    size INTEGER NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_project_uploads_project
+    ON project_uploads(project_id, created_at);
 CREATE TABLE IF NOT EXISTS scheduled_tasks (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -192,6 +202,17 @@ pub struct ProjectDocument {
 pub struct UploadRecord {
     pub id: String,
     pub thread_id: String,
+    pub name: String,
+    pub stored_path: String,
+    pub size: i64,
+    pub created_at: String,
+}
+
+/// Project shared-area upload record.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ProjectUpload {
+    pub id: String,
+    pub project_id: String,
     pub name: String,
     pub stored_path: String,
     pub size: i64,
@@ -993,11 +1014,42 @@ impl SqliteStore {
         )
         .map_err(|e| MortenxError::Storage(e.to_string()))?;
         conn.execute(
+            "DELETE FROM project_uploads WHERE project_id = ?1",
+            params![id],
+        )
+        .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        conn.execute(
             "UPDATE threads SET project_id = NULL WHERE project_id = ?1",
             params![id],
         )
         .map_err(|e| MortenxError::Storage(e.to_string()))?;
         Ok(())
+    }
+
+    /// List threads assigned to a project (most recently updated first).
+    pub fn list_project_threads(
+        &self,
+        project_id: &str,
+        limit: usize,
+    ) -> Result<Vec<ThreadRecord>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, title, metadata_json, project_id, created_at, updated_at, deleted_at
+                 FROM threads
+                 WHERE project_id = ?1 AND deleted_at IS NULL
+                 ORDER BY updated_at DESC, created_at DESC
+                 LIMIT ?2",
+            )
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![project_id, limit as i64], row_to_thread)
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| MortenxError::Storage(e.to_string()))?);
+        }
+        Ok(out)
     }
 
     // ------------------------- Project documents -------------------------
@@ -1332,6 +1384,93 @@ impl SqliteStore {
                 "enabled": scheduled_enabled,
             },
         }))
+    }
+
+    // ------------------------- Project uploads -------------------------
+
+    pub fn add_project_upload(
+        &self,
+        project_id: &str,
+        name: &str,
+        stored_path: &str,
+        size: i64,
+    ) -> Result<ProjectUpload> {
+        let project = self.get_project(project_id)?;
+        if project.trashed_at.is_some() {
+            return Err(MortenxError::NotFound(format!("project `{project_id}`")));
+        }
+        let record = ProjectUpload {
+            id: new_id("pupl"),
+            project_id: project_id.to_string(),
+            name: name.to_string(),
+            stored_path: stored_path.to_string(),
+            size,
+            created_at: now_rfc3339(),
+        };
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO project_uploads (id, project_id, name, stored_path, size, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                record.id,
+                record.project_id,
+                record.name,
+                record.stored_path,
+                record.size,
+                record.created_at
+            ],
+        )
+        .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        Ok(record)
+    }
+
+    pub fn list_project_uploads(&self, project_id: &str) -> Result<Vec<ProjectUpload>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, project_id, name, stored_path, size, created_at FROM project_uploads
+                 WHERE project_id = ?1 ORDER BY created_at ASC, rowid ASC",
+            )
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![project_id], |row| {
+                Ok(ProjectUpload {
+                    id: row.get(0)?,
+                    project_id: row.get(1)?,
+                    name: row.get(2)?,
+                    stored_path: row.get(3)?,
+                    size: row.get(4)?,
+                    created_at: row.get(5)?,
+                })
+            })
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| MortenxError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn get_project_upload(&self, project_id: &str, upload_id: &str) -> Result<ProjectUpload> {
+        self.list_project_uploads(project_id)?
+            .into_iter()
+            .find(|u| u.id == upload_id)
+            .ok_or_else(|| MortenxError::NotFound(format!("project upload `{upload_id}`")))
+    }
+
+    pub fn delete_project_upload(
+        &self,
+        project_id: &str,
+        upload_id: &str,
+    ) -> Result<ProjectUpload> {
+        let record = self.get_project_upload(project_id, upload_id)?;
+        let conn = self.conn.lock();
+        conn.execute(
+            "DELETE FROM project_uploads WHERE id = ?1 AND project_id = ?2",
+            params![upload_id, project_id],
+        )
+        .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        Ok(record)
     }
 
     // ------------------------- Scheduled tasks -------------------------

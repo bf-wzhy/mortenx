@@ -6,6 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Parser, Subcommand};
+use futures::StreamExt;
 use mortenx_core::config::parse_config_str;
 use mortenx_core::{AppConfig, MortenxError, Result, RunStatus};
 use mortenx_gateway::state::AppState;
@@ -731,15 +732,65 @@ async fn cmd_chat(env: &Env, thread: Option<String>, model: Option<String>) -> R
             ..Default::default()
         };
         let run = manager.create_run(&thread_id, req, None)?;
-        let done = manager
-            .wait_run(&run.id, Some(Duration::from_secs(300)))
-            .await?;
-        let messages = done
-            .output
-            .as_ref()
-            .map(visible_messages_from_output)
-            .unwrap_or_default();
-        if done.status == RunStatus::Success {
+        let mut stream = Box::pin(manager.stream_run(thread_id.clone(), run.id.clone(), 0));
+        let mut printed_delta = false;
+        while let Some(item) = stream.next().await {
+            match item {
+                Ok(frame) => match frame.event.as_str() {
+                    "messages-tuple" => {
+                        let metadata = frame.data.get(1).cloned().unwrap_or(Value::Null);
+                        let is_delta = metadata
+                            .get("delta")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                        if is_delta {
+                            if let Some(delta) = frame
+                                .data
+                                .get(0)
+                                .and_then(|m| m.get("content"))
+                                .and_then(|v| v.as_str())
+                            {
+                                if !delta.is_empty() {
+                                    print!("{delta}");
+                                    let _ = std::io::Write::flush(&mut std::io::stdout());
+                                    printed_delta = true;
+                                }
+                            }
+                        }
+                    }
+                    "error" => {
+                        let msg = frame
+                            .data
+                            .get("message")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("run error");
+                        eprintln!("\n{msg}");
+                    }
+                    "end" => break,
+                    _ => {}
+                },
+                Err(e) => {
+                    eprintln!("\nstream error: {e}");
+                    break;
+                }
+            }
+        }
+        if printed_delta {
+            println!();
+        }
+        let done = manager.store().get_run_in_thread(&thread_id, &run.id)?;
+        if done.status != RunStatus::Success {
+            eprintln!(
+                "run {}: {}",
+                done.status.as_str(),
+                done.error.unwrap_or_else(|| "unknown error".into())
+            );
+        } else if !printed_delta {
+            let messages = done
+                .output
+                .as_ref()
+                .map(visible_messages_from_output)
+                .unwrap_or_default();
             if let Some(last) = messages
                 .iter()
                 .rev()
@@ -747,12 +798,6 @@ async fn cmd_chat(env: &Env, thread: Option<String>, model: Option<String>) -> R
             {
                 println!("{}", last.text());
             }
-        } else {
-            eprintln!(
-                "run {}: {}",
-                done.status.as_str(),
-                done.error.unwrap_or_else(|| "unknown error".into())
-            );
         }
     }
     Ok(ExitCode::SUCCESS)

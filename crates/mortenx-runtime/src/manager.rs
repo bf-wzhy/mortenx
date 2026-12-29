@@ -19,7 +19,7 @@ use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use crate::paths::RuntimePaths;
-use crate::store::{NewThread, RunRecord, SqliteStore, ThreadRecord};
+use crate::store::{NewThread, Project, RunRecord, SqliteStore, ThreadRecord};
 
 /// Factory used to create model providers (injectable for tests).
 pub type ProviderFactory =
@@ -121,6 +121,11 @@ pub fn agent_event_to_run_event(event: &AgentEvent) -> (String, EventCategory, V
             EventCategory::Message,
             json!({"message": message, "metadata": metadata}),
         ),
+        AgentEvent::MessageDelta { delta, metadata } => (
+            "message.delta".into(),
+            EventCategory::Message,
+            json!({"delta": delta, "metadata": metadata}),
+        ),
         AgentEvent::Values { values } => (
             "state.values".into(),
             EventCategory::Outputs,
@@ -139,6 +144,16 @@ pub fn agent_event_to_run_event(event: &AgentEvent) -> (String, EventCategory, V
                 json!({"name": name, "data": data}),
             )
         }
+        AgentEvent::ToolStart { call, metadata } => (
+            "tool.start".into(),
+            EventCategory::Trace,
+            json!({
+                "tool_call_id": call.id,
+                "name": call.name,
+                "arguments": call.arguments,
+                "metadata": metadata,
+            }),
+        ),
         AgentEvent::ToolResult { result } => (
             "tool.result".into(),
             EventCategory::Trace,
@@ -173,6 +188,18 @@ pub fn run_event_to_frame(event: &RunEvent) -> Option<StreamFrame> {
                 json!([message, metadata]),
             ))
         }
+        "message.delta" => {
+            let delta = event.content.get("delta").cloned().unwrap_or(Value::Null);
+            let metadata = event
+                .content
+                .get("metadata")
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            Some(StreamFrame::new(
+                "messages-tuple",
+                json!([{"role": "assistant", "content": delta}, metadata]),
+            ))
+        }
         "state.values" => {
             let values = event
                 .content
@@ -182,6 +209,10 @@ pub fn run_event_to_frame(event: &RunEvent) -> Option<StreamFrame> {
             Some(StreamFrame::new("values", values))
         }
         "graph.update" => Some(StreamFrame::new("updates", event.content.clone())),
+        "tool.start" => Some(StreamFrame::new(
+            "custom",
+            json!({"name": "tool_start", "data": event.content}),
+        )),
         "tool.result" => Some(StreamFrame::new(
             "custom",
             json!({"name": "tool_result", "data": event.content}),
@@ -275,6 +306,19 @@ impl RunManager {
 
     pub fn paths(&self) -> &RuntimePaths {
         &self.paths
+    }
+
+    /// Effective workspace directory for a thread. Threads assigned to a
+    /// project share the project workspace (so `shared/` is visible across
+    /// conversations); other threads use their own workspace.
+    pub fn thread_workspace_dir(&self, thread_id: &str) -> Result<std::path::PathBuf> {
+        let thread = self.store.get_thread(thread_id)?;
+        if let Some(pid) = thread.project_id.as_deref() {
+            if self.store.get_project(pid).is_ok() {
+                return self.paths.project_workspace(pid);
+            }
+        }
+        self.paths.thread_workspace(thread_id)
     }
 
     pub fn create_thread(&self, input: NewThread) -> Result<ThreadRecord> {
@@ -576,7 +620,16 @@ impl RunManager {
             json!({}),
         )?;
 
-        let (workspace_dir, _uploads, _outputs) = self.paths.ensure_thread_dirs(thread_id)?;
+        let (mut workspace_dir, _uploads, _outputs) = self.paths.ensure_thread_dirs(thread_id)?;
+        let thread_record = self.store.get_thread(thread_id)?;
+        let mut project_section: Option<String> = None;
+        if let Some(pid) = thread_record.project_id.as_deref() {
+            if let Ok(project) = self.store.get_project(pid) {
+                let (project_ws, shared) = self.paths.ensure_project_dirs(pid)?;
+                project_section = Some(render_project_section(&project, &shared));
+                workspace_dir = project_ws;
+            }
+        }
         let workspace = Arc::new(
             Workspace::new(&workspace_dir)?.with_allow_symlinks(self.config.sandbox.allow_symlinks),
         );
@@ -638,6 +691,9 @@ impl RunManager {
         ctx.plan_mode = plan_mode;
         if let Some(limit) = recursion_limit {
             ctx.max_turns = limit.clamp(1, 1000);
+        }
+        if let Some(section) = project_section {
+            ctx.dynamic_sections.push(section);
         }
         let last_user = history
             .iter()
@@ -863,6 +919,45 @@ impl RunManager {
     }
 }
 
+/// Render the project context section injected into a project thread's system prompt.
+fn render_project_section(project: &Project, shared_dir: &Path) -> String {
+    let mut section = format!("## Project: {}\n", project.name);
+    if !project.description.trim().is_empty() {
+        section.push_str(project.description.trim());
+        section.push('\n');
+    }
+    if !project.instructions.trim().is_empty() {
+        section.push_str("\n### Project Instructions\n");
+        section.push_str(project.instructions.trim());
+        section.push('\n');
+    }
+    section.push_str("\n### Shared Data Area\n");
+    section.push_str(
+        "This conversation belongs to a project. The directory `shared/` in your workspace is a \
+         shared data area visible to every conversation in this project. Files uploaded to the \
+         project and files written to `shared/` by other conversations are available there.\n",
+    );
+    let mut files: Vec<String> = std::fs::read_dir(shared_dir)
+        .map(|entries| {
+            entries
+                .flatten()
+                .filter(|e| e.path().is_file())
+                .filter_map(|e| e.file_name().into_string().ok())
+                .filter(|n| !n.starts_with('.'))
+                .collect()
+        })
+        .unwrap_or_default();
+    files.sort();
+    if files.is_empty() {
+        section.push_str("(no shared files yet)\n");
+    } else {
+        for name in files.into_iter().take(50) {
+            section.push_str(&format!("- shared/{name}\n"));
+        }
+    }
+    section
+}
+
 // Re-export helper for tests/gateway to build default run metadata types.
 pub fn usage_zero() -> Usage {
     Usage::default()
@@ -1030,6 +1125,7 @@ default_model: "local-alias"
             .unwrap();
         let types: Vec<&str> = events.iter().map(|e| e.event_type.as_str()).collect();
         assert!(types.contains(&"run.start"));
+        assert!(types.contains(&"message.delta"));
         assert!(types.contains(&"message.assistant"));
         assert!(types.contains(&"state.values"));
         assert!(types.contains(&"custom.title"));
@@ -1047,6 +1143,15 @@ default_model: "local-alias"
             .await;
         assert_eq!(frames.first().unwrap().event, "metadata");
         assert!(frames.iter().any(|f| f.event == "messages-tuple"));
+        // Token-level deltas are streamed as `messages-tuple` chunks flagged in metadata.
+        assert!(frames.iter().any(|f| {
+            f.event == "messages-tuple"
+                && f.data
+                    .get(1)
+                    .and_then(|m| m.get("delta"))
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false)
+        }));
         assert!(frames.iter().any(|f| f.event == "values"));
         assert_eq!(frames.last().unwrap().event, "end");
         // After last seq, returns end frame from terminal status.
@@ -1089,7 +1194,20 @@ default_model: "local-alias"
             .store()
             .list_events(&thread.id, Some(&run.id), 0, 1000)
             .unwrap();
+        assert!(events.iter().any(|e| e.event_type == "tool.start"));
         assert!(events.iter().any(|e| e.event_type == "tool.result"));
+        let frames: Vec<StreamFrame> = manager
+            .stream_run(thread.id.clone(), run.id.clone(), 0)
+            .filter_map(|r| async move { r.ok() })
+            .collect()
+            .await;
+        assert!(frames.iter().any(|f| {
+            f.event == "custom" && f.data.get("name").and_then(|v| v.as_str()) == Some("tool_start")
+        }));
+        assert!(frames.iter().any(|f| {
+            f.event == "custom"
+                && f.data.get("name").and_then(|v| v.as_str()) == Some("tool_result")
+        }));
     }
 
     #[tokio::test]
@@ -1187,6 +1305,92 @@ default_model: "local-alias"
             manager.create_run(&thread.id, r, None),
             Err(MortenxError::InvalidInput(_))
         ));
+    }
+
+    #[tokio::test]
+    async fn project_threads_share_workspace_data_and_prompt_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let provider = Arc::new(MockProvider::new("mock-1"));
+        provider.push_text("first done");
+        provider.push_tool_calls(vec![ToolCall::new(
+            "c1",
+            "read_file",
+            json!({"path": "shared/readme.md"}),
+        )]);
+        provider.push_text("second done");
+        let manager = manager_with_provider(dir.path(), provider.clone());
+        let project = manager
+            .store()
+            .create_project("Demo", "project desc", "follow rules")
+            .unwrap();
+        let (_ws, shared) = manager.paths().ensure_project_dirs(&project.id).unwrap();
+        std::fs::write(shared.join("readme.md"), "public shared data").unwrap();
+
+        let thread_a = manager
+            .create_thread(NewThread {
+                project_id: Some(project.id.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        let thread_b = manager
+            .create_thread(NewThread {
+                project_id: Some(project.id.clone()),
+                ..Default::default()
+            })
+            .unwrap();
+        assert_eq!(
+            manager.thread_workspace_dir(&thread_a.id).unwrap(),
+            manager.thread_workspace_dir(&thread_b.id).unwrap()
+        );
+        assert_eq!(
+            manager.thread_workspace_dir(&thread_a.id).unwrap(),
+            manager.paths().project_workspace(&project.id).unwrap()
+        );
+
+        // Thread A: the system prompt exposes project info and shared files.
+        let run_a = manager
+            .create_run(&thread_a.id, req("hello"), None)
+            .unwrap();
+        let done_a = manager
+            .wait_run(&run_a.id, Some(Duration::from_secs(5)))
+            .await
+            .unwrap();
+        assert_eq!(done_a.status, RunStatus::Success, "{:?}", done_a.error);
+        let requests = provider.recorded_requests();
+        let system_prompt = requests[0]
+            .messages
+            .iter()
+            .find(|m| m.role == Role::System)
+            .map(|m| m.text())
+            .unwrap_or_default();
+        assert!(
+            system_prompt.contains("## Project: Demo"),
+            "{system_prompt}"
+        );
+        assert!(system_prompt.contains("follow rules"), "{system_prompt}");
+        assert!(
+            system_prompt.contains("Shared Data Area"),
+            "{system_prompt}"
+        );
+        assert!(
+            system_prompt.contains("shared/readme.md"),
+            "{system_prompt}"
+        );
+
+        // Thread B: file tools can read the shared data area.
+        let run_b = manager
+            .create_run(&thread_b.id, req("read it"), None)
+            .unwrap();
+        let done_b = manager
+            .wait_run(&run_b.id, Some(Duration::from_secs(5)))
+            .await
+            .unwrap();
+        assert_eq!(done_b.status, RunStatus::Success, "{:?}", done_b.error);
+        let out = done_b.output.unwrap();
+        let messages: Vec<Message> = serde_json::from_value(out["messages"].clone()).unwrap();
+        assert!(messages
+            .iter()
+            .any(|m| m.role == Role::Tool && m.text().contains("public shared data")));
     }
 
     #[tokio::test]

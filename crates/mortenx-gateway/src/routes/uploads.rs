@@ -35,7 +35,7 @@ pub fn sanitize_filename(raw: &str) -> Result<String, ApiError> {
     Ok(cleaned)
 }
 
-fn unique_name(dir: &std::path::Path, name: &str) -> String {
+pub(crate) fn unique_name(dir: &std::path::Path, name: &str) -> String {
     if !dir.join(name).exists() {
         return name.to_string();
     }
@@ -96,13 +96,12 @@ fn collect_json_files(body: &Value) -> Result<Vec<(String, Vec<u8>)>, ApiError> 
     Ok(files)
 }
 
-/// `POST /api/threads/{id}/uploads` — supports multipart `files` or JSON `{name, content}` / `{files:[...]}`.
-pub async fn upload_files(
-    State(state): State<AppState>,
-    Path(thread_id): Path<String>,
+/// Parse an upload request (multipart `files` or JSON `{name, content}` /
+/// `{files:[...]}`) into `(file_name, bytes)` pairs with size validation.
+pub(crate) async fn collect_upload_files(
+    state: &AppState,
     req: Request,
-) -> Result<Json<Value>, ApiError> {
-    state.store().get_thread(&thread_id)?;
+) -> Result<Vec<(String, Vec<u8>)>, ApiError> {
     let max = state.config.server.max_body_bytes;
     let content_type = req
         .headers()
@@ -112,7 +111,7 @@ pub async fn upload_files(
         .to_ascii_lowercase();
     let mut files: Vec<(String, Vec<u8>)> = Vec::new();
     if content_type.starts_with("multipart/form-data") {
-        let mut multipart = Multipart::from_request(req, &state).await.map_err(|e| {
+        let mut multipart = Multipart::from_request(req, state).await.map_err(|e| {
             ApiError(MortenxError::InvalidInput(format!(
                 "invalid multipart body: {e}"
             )))
@@ -155,7 +154,18 @@ pub async fn upload_files(
             "no files provided".into(),
         )));
     }
+    Ok(files)
+}
 
+/// `POST /api/threads/{id}/uploads` — supports multipart `files` or JSON `{name, content}` / `{files:[...]}`.
+pub async fn upload_files(
+    State(state): State<AppState>,
+    Path(thread_id): Path<String>,
+    req: Request,
+) -> Result<Json<Value>, ApiError> {
+    state.store().get_thread(&thread_id)?;
+    let files = collect_upload_files(&state, req).await?;
+    let max = state.config.server.max_body_bytes;
     let (_ws, uploads_dir, _outputs) = state.paths.ensure_thread_dirs(&thread_id)?;
     let mut out = Vec::new();
     for (raw_name, data) in files {
