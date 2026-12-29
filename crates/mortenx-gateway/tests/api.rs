@@ -824,3 +824,71 @@ async fn thread_fork_copies_messages_and_can_truncate() {
     .await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
 }
+
+#[tokio::test]
+async fn global_search_finds_thread_titles_and_message_content() {
+    let (_d, app, _state) = setup();
+    let id = create_thread(&app, "Rust Roadmap Discussion").await;
+    let (status, _, _) = send(
+        &app,
+        json_req(
+            Method::POST,
+            &format!("/api/threads/{id}/runs/wait"),
+            json!({"input": "needle content inside message"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, bytes) = send(
+        &app,
+        Request::builder()
+            .uri("/api/search?q=roadmap")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body = parse_body(&bytes).await;
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["results"][0]["thread_id"], id.as_str());
+    assert_eq!(body["results"][0]["matched_in"][0], "title");
+
+    let (status, _, bytes) = send(
+        &app,
+        Request::builder()
+            .uri("/api/search?q=NEEDLE")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let body = parse_body(&bytes).await;
+    assert_eq!(body["total"], 1);
+    assert_eq!(body["results"][0]["matched_in"][0], "message");
+    assert!(body["results"][0]["snippet"]
+        .as_str()
+        .unwrap()
+        .contains("needle"));
+
+    let (status, _, bytes) = send(
+        &app,
+        Request::builder()
+            .uri("/api/search?q=zzz-not-found")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(parse_body(&bytes).await["total"], 0);
+
+    let (status, _, _) = send(
+        &app,
+        Request::builder()
+            .uri("/api/search?q=")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+}

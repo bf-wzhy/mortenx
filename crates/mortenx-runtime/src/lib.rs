@@ -16,4 +16,4 @@ pub use store::{
     CheckpointRecord, NewScheduledTask, NewThread, Project, ProjectDocument, RunRecord,
     ScheduledTask, SqliteStore, ThreadRecord, UploadRecord,
 };
-pub use threads::fork_thread;
+pub use threads::{fork_thread, search_threads};

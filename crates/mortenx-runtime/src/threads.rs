@@ -74,6 +74,79 @@ pub fn fork_thread(
     Ok((thread, message_count))
 }
 
+/// Search thread titles and latest-checkpoint messages (case-insensitive).
+pub fn search_threads(store: &SqliteStore, query: &str, limit: usize) -> Result<Vec<Value>> {
+    let query = query.trim();
+    if query.is_empty() {
+        return Err(MortenxError::InvalidInput(
+            "search query must not be empty".into(),
+        ));
+    }
+    let needle = query.to_lowercase();
+    let limit = limit.clamp(1, 100);
+    let mut results = Vec::new();
+    for thread in store.list_threads(1000, 0, None)? {
+        let mut matched_in: Vec<&str> = Vec::new();
+        let mut matches: Vec<Value> = Vec::new();
+        if let Some(title) = &thread.title {
+            if title.to_lowercase().contains(&needle) {
+                matched_in.push("title");
+                matches.push(json!({
+                    "field": "title",
+                    "snippet": make_snippet(title, query, 80),
+                }));
+            }
+        }
+        let messages = crate::export::visible_messages(store, &thread.id)?;
+        for (idx, msg) in messages.iter().enumerate() {
+            let text = msg.text();
+            if text.to_lowercase().contains(&needle) {
+                matched_in.push("message");
+                matches.push(json!({
+                    "field": "message",
+                    "message_index": idx,
+                    "role": msg.role.as_str(),
+                    "snippet": make_snippet(&text, query, 120),
+                }));
+                break;
+            }
+        }
+        if !matched_in.is_empty() {
+            results.push(json!({
+                "thread_id": thread.id,
+                "title": thread.title,
+                "updated_at": thread.updated_at,
+                "matched_in": matched_in,
+                "snippet": matches[0]["snippet"],
+                "matches": matches,
+            }));
+            if results.len() >= limit {
+                break;
+            }
+        }
+    }
+    Ok(results)
+}
+
+fn make_snippet(text: &str, query: &str, radius: usize) -> String {
+    let lower = text.to_lowercase();
+    let q = query.to_lowercase();
+    let byte_pos = lower.find(&q).unwrap_or(0);
+    let char_pos = lower[..byte_pos].chars().count();
+    let chars: Vec<char> = text.chars().collect();
+    let start = char_pos.saturating_sub(radius / 2);
+    let end = (char_pos + q.chars().count() + radius / 2).min(chars.len());
+    let mut snippet = String::new();
+    if start > 0 {
+        snippet.push_str("...");
+    }
+    snippet.extend(&chars[start..end]);
+    if end < chars.len() {
+        snippet.push_str("...");
+    }
+    snippet.replace('\n', " ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -115,5 +188,58 @@ mod tests {
         assert!(fork_thread(&store, &source.id, Some("  "), None).is_err());
         assert!(fork_thread(&store, &source.id, None, Some(0)).is_err());
         assert!(fork_thread(&store, "thread_missing", None, None).is_err());
+    }
+
+    #[test]
+    fn search_threads_matches_titles_and_messages() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let a = store
+            .create_thread(NewThread {
+                title: Some("Rust Release Plan".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .save_checkpoint(&a.id, json!({"messages": [Message::user("unrelated")]}))
+            .unwrap();
+        let b = store
+            .create_thread(NewThread {
+                title: Some("Other".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .save_checkpoint(
+                &b.id,
+                json!({"messages": [Message::user("please investigate the needle here"), Message::assistant("ok")]}),
+            )
+            .unwrap();
+        let mut hidden = Message::user("needle hidden");
+        hidden.hidden = true;
+        let c = store
+            .create_thread(NewThread {
+                title: Some("Hidden Only".into()),
+                ..Default::default()
+            })
+            .unwrap();
+        store
+            .save_checkpoint(&c.id, json!({"messages": [hidden]}))
+            .unwrap();
+
+        let title_hits = search_threads(&store, "release", 10).unwrap();
+        assert_eq!(title_hits.len(), 1);
+        assert_eq!(title_hits[0]["thread_id"], a.id.as_str());
+        assert_eq!(title_hits[0]["matched_in"][0], "title");
+
+        let msg_hits = search_threads(&store, "NEEDLE", 10).unwrap();
+        assert_eq!(msg_hits.len(), 1, "{msg_hits:?}");
+        assert_eq!(msg_hits[0]["thread_id"], b.id.as_str());
+        assert_eq!(msg_hits[0]["matched_in"][0], "message");
+        assert_eq!(msg_hits[0]["matches"][0]["role"], "user");
+        assert!(msg_hits[0]["snippet"].as_str().unwrap().contains("needle"));
+
+        assert!(search_threads(&store, "   ", 10).is_err());
+        let limited = search_threads(&store, "needle", 1).unwrap();
+        assert_eq!(limited.len(), 1);
     }
 }

@@ -20,6 +20,7 @@ pub fn api_router() -> Router<AppState> {
         // Platform / models
         .route("/api/models", get(models::list_models))
         .route("/api/models/{name}", get(models::get_model))
+        .route("/api/search", get(search))
         .route("/api/info", get(info))
         .route("/api/features", get(features))
         // Threads
@@ -232,6 +233,23 @@ pub fn api_router() -> Router<AppState> {
             "/api/scheduled-tasks/{id}/trigger",
             post(scheduled::trigger_task),
         )
+}
+
+async fn search(
+    axum::extract::State(state): axum::extract::State<AppState>,
+    axum::extract::Query(query): axum::extract::Query<std::collections::HashMap<String, String>>,
+) -> Result<Json<Value>, crate::error::ApiError> {
+    let q = query.get("q").cloned().unwrap_or_default();
+    let limit = query
+        .get("limit")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(20);
+    let results = mortenx_runtime::search_threads(state.store(), &q, limit)?;
+    Ok(Json(json!({
+        "query": q.trim(),
+        "results": results,
+        "total": results.len(),
+    })))
 }
 
 async fn info(axum::extract::State(state): axum::extract::State<AppState>) -> Json<Value> {

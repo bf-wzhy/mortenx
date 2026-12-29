@@ -22,6 +22,7 @@
 
 | 方法 | 路径 | 请求体 / 查询 | 响应 |
 | --- | --- | --- | --- |
+| GET | `/api/search?q=&limit=` | 全局搜索线程标题与最新 checkpoint 消息，返回 `{query, results, total}`，每项含 `thread_id/title/updated_at/matched_in/snippet/matches` |
 | POST | `/api/threads` | `{title?, metadata?, project_id?}` | `{id, thread_id, title, metadata, project_id, created_at, updated_at}` |
 | POST | `/api/threads/search` | `{limit?, offset?, search?}` | `{threads:[...], total}` |
 | GET | `/api/threads/{id}` | — | 线程对象 |

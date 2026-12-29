@@ -316,3 +316,43 @@ fn threads_fork_creates_new_thread_with_truncated_context() {
     );
     assert!(!bad.status.success());
 }
+
+#[test]
+fn search_command_finds_title_and_message_content() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(run_cli(dir.path(), &["init"]).status.success());
+    let run = run_cli(dir.path(), &["run", "unique searchable payload", "--json"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    let run_json: Value = serde_json::from_str(&stdout(&run)).unwrap();
+    let id = run_json["thread_id"].as_str().unwrap().to_string();
+    let rename = run_cli(
+        dir.path(),
+        &["threads", "rename", &id, "Search Title Alpha"],
+    );
+    assert!(rename.status.success());
+
+    let title = run_cli(dir.path(), &["search", "alpha", "--json"]);
+    assert!(title.status.success(), "{}", stderr(&title));
+    let value: Value = serde_json::from_str(&stdout(&title)).unwrap();
+    assert_eq!(value["total"], 1);
+    assert_eq!(value["results"][0]["thread_id"], id.as_str());
+    assert_eq!(value["results"][0]["matched_in"][0], "title");
+
+    let content = run_cli(dir.path(), &["search", "PAYLOAD", "--json"]);
+    assert!(content.status.success(), "{}", stderr(&content));
+    let value: Value = serde_json::from_str(&stdout(&content)).unwrap();
+    assert_eq!(value["total"], 1);
+    assert_eq!(value["results"][0]["matched_in"][0], "message");
+    assert!(value["results"][0]["snippet"]
+        .as_str()
+        .unwrap()
+        .to_lowercase()
+        .contains("payload"));
+
+    let text = run_cli(dir.path(), &["search", "payload"]);
+    assert!(text.status.success());
+    assert!(stdout(&text).contains(&id));
+    let none = run_cli(dir.path(), &["search", "definitely-missing"]);
+    assert!(none.status.success());
+    assert!(stdout(&none).contains("no matches"));
+}

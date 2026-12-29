@@ -10,3 +10,4 @@
 | 31 | 想快速查看某个会话的历史消息 | 线程消息分页 API + CLI `threads messages` | ✅ | [31-thread-messages.md](roadmap/31-thread-messages.md) |
 | 32 | 想从某段对话分叉出新会话做尝试 | 线程分叉 API（复制检查点、可截断） | ✅ | [32-thread-fork-api.md](roadmap/32-thread-fork-api.md) |
 | 33 | 想在终端里快速分叉会话做实验 | CLI `threads fork`（`--title`、`--max-messages`） | ✅ | [33-cli-thread-fork.md](roadmap/33-cli-thread-fork.md) |
+| 34 | 想搜索历史对话中出现过的内容 | 全局搜索 API + CLI `mortenx search` | ✅ | [34-global-search.md](roadmap/34-global-search.md) |

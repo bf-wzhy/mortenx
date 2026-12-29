@@ -172,6 +172,14 @@ enum Commands {
         #[arg(long)]
         model: Option<String>,
     },
+    /// Search thread titles and message content
+    Search {
+        query: String,
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+        #[arg(long)]
+        json: bool,
+    },
     /// Manage threads
     Threads {
         #[command(subcommand)]
@@ -324,6 +332,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
             timeout,
         } => cmd_run(&env, &message, thread, model, json, timeout).await,
         Commands::Chat { thread, model } => cmd_chat(&env, thread, model).await,
+        Commands::Search { query, limit, json } => cmd_search(&env, &query, limit, json).await,
         Commands::Threads { command } => cmd_threads(&env, command).await,
         Commands::Skills { command } => cmd_skills(&env, command).await,
     }
@@ -690,6 +699,44 @@ async fn cmd_chat(env: &Env, thread: Option<String>, model: Option<String>) -> R
                 "run {}: {}",
                 done.status.as_str(),
                 done.error.unwrap_or_else(|| "unknown error".into())
+            );
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn cmd_search(env: &Env, query: &str, limit: usize, json_out: bool) -> Result<ExitCode> {
+    let config = env.load_config()?;
+    let manager = Arc::new(RunManager::new(config, &env.root)?);
+    let results = mortenx_runtime::search_threads(manager.store(), query, limit)?;
+    if json_out {
+        println!(
+            "{}",
+            serde_json::to_string_pretty(&json!({
+                "query": query.trim(),
+                "results": results,
+                "total": results.len(),
+            }))?
+        );
+    } else if results.is_empty() {
+        println!("no matches");
+    } else {
+        for r in results {
+            let matched = r["matched_in"]
+                .as_array()
+                .map(|a| {
+                    a.iter()
+                        .filter_map(|v| v.as_str())
+                        .collect::<Vec<_>>()
+                        .join(",")
+                })
+                .unwrap_or_default();
+            println!(
+                "{}  {}  [{}]  {}",
+                r["thread_id"].as_str().unwrap_or(""),
+                r["title"].as_str().unwrap_or("(untitled)"),
+                matched,
+                r["snippet"].as_str().unwrap_or("")
             );
         }
     }
