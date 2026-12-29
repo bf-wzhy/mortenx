@@ -1,0 +1,9 @@
+/target
+**/*.rs.bk
+.env
+.mortenx/
+data/
+*.db
+*.db-shm
+*.db-wal
+.DS_Store
