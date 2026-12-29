@@ -3,6 +3,8 @@
 
 pub mod agent;
 pub mod compaction;
+pub mod mcp;
+pub mod subagents;
 pub mod events;
 pub mod fs;
 pub mod memory;
@@ -17,7 +19,9 @@ pub use agent::{Agent, AgentOutcome, AgentSettings};
 pub use compaction::{compact_messages, CompactionResult};
 pub use events::{AgentEvent, CollectingSink, EventSink};
 pub use memory::{MemoryEntry, MemoryStore};
+pub use mcp::McpClient;
 pub use skills::{parse_skill, render_skill, Skill, SkillStore};
+pub use subagents::{SubagentRunner, SubagentTool};
 pub use middleware::{Middleware, MiddlewareChain, RunContext};
 pub use prompt::build_system_prompt;
 pub use sandbox::Workspace;

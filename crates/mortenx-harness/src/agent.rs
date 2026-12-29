@@ -140,12 +140,27 @@ impl Agent {
         model_name: Option<&str>,
         plan_mode_override: Option<bool>,
     ) -> Self {
-        let registry = Arc::new(ToolRegistry::with_builtins());
-        let mut tool_ctx = ToolContext::new(workspace, thread_id, run_id).with_tool_config(&config.tools);
+        let base_registry = Arc::new(ToolRegistry::with_builtins());
+        let mut tool_ctx = ToolContext::new(workspace.clone(), thread_id, run_id).with_tool_config(&config.tools);
         let settings = AgentSettings::from_config(config, model_name, plan_mode_override);
         tool_ctx.default_timeout_secs = config.tools.shell_timeout_secs.max(30);
+        let middlewares = MiddlewareChain::for_config(config);
+        let registry = if config.subagents.enabled {
+            let runner = Arc::new(crate::subagents::SubagentRunner::new(
+                provider.clone(),
+                base_registry.clone(),
+                workspace,
+                settings.model_name.clone(),
+                &config.subagents,
+                &config.tools,
+                crate::middleware::MiddlewareChain::default_chain(&config.tools, &config.loop_detection),
+            ));
+            Arc::new(crate::subagents::registry_with_subagents(&base_registry, runner))
+        } else {
+            base_registry
+        };
         let mut agent = Self::new(provider, registry, tool_ctx, settings)
-            .with_middlewares(MiddlewareChain::for_config(config));
+            .with_middlewares(middlewares);
         if config.memory.enabled {
             let path = project_root.join(&config.memory.path);
             let store = Arc::new(crate::memory::MemoryStore::new(
