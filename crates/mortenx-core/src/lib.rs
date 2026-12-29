@@ -6,7 +6,7 @@ pub mod event;
 pub mod message;
 pub mod tool;
 
-pub use config::{load_config, AppConfig, ConfigError};
+pub use config::{load_config, AppConfig, ConfigError, ModelConfig};
 pub use error::{MortenxError, Result};
 pub use event::{EventCategory, RunEvent, StreamFrame};
 pub use message::{Content, Message, Role, Usage};
