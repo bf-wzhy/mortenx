@@ -148,3 +148,23 @@ models:
 | `skills.dirs` | `["skills"]` | SKILL.md 搜索目录 |
 | `storage.path` | `.mortenx/mortenx.db` | SQLite 数据库路径 |
 | `config_version` | `1` | 配置版本，用于兼容性检查 |
+
+## GitHub MCP 配置示例
+
+`mcp.servers` 配置 MCP stdio 服务（详见 `docs/roadmap/25-github-mcp-setup.md`）：
+
+```yaml
+mcp:
+  servers:
+    - name: "github"
+      command: "/Users/<user>/.local/bin/github-mcp-server"
+      args: ["stdio", "--log-file", "/Users/<user>/.local/share/mortenx/github-mcp.log"]
+      env:
+        GITHUB_PERSONAL_ACCESS_TOKEN: "$GITHUB_PERSONAL_ACCESS_TOKEN"
+      enabled: true
+```
+
+- `command` 为 GitHub MCP Server 可执行文件绝对路径（`github/github-mcp-server` 发行版）
+- `env.GITHUB_PERSONAL_ACCESS_TOKEN` 为 fine-grained PAT；建议用环境变量注入，
+  或仅写入本地被 gitignore 的 `config.yaml`
+- 工具会以 `mcp__github__<tool>` 名称注册到 Agent
