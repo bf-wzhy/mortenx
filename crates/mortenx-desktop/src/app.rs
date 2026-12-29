@@ -395,7 +395,11 @@ impl MortenxApp {
             }
             WorkerEvent::Activity { thread_id, entry } => {
                 if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
-                    self.activity.push(entry);
+                    if let Some(existing) = self.activity.iter_mut().find(|e| e.id == entry.id) {
+                        *existing = entry;
+                    } else {
+                        self.activity.push(entry);
+                    }
                     if self.activity.len() > 300 {
                         let overflow = self.activity.len() - 300;
                         self.activity.drain(0..overflow);
@@ -3545,6 +3549,10 @@ fn localize_activity(tr: &Messages, entry: &ActivityEntry) -> (String, String) {
         "context" => (
             tr.activity_context_compacted.to_string(),
             tf(tr.activity_context_detail, &[&entry.detail]),
+        ),
+        "tool_start" => (
+            tf(tr.activity_tool_started_title, &[&entry.title]),
+            entry.detail.clone(),
         ),
         "tool" => (
             tf(tr.activity_tool_title, &[&entry.title]),

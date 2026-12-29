@@ -1,6 +1,8 @@
 use std::path::Path;
 use std::sync::Arc;
 
+use futures::future::{BoxFuture, FutureExt};
+use futures::stream::{FuturesUnordered, StreamExt};
 use mortenx_core::config::{AgentConfig, ToolsConfig};
 use mortenx_core::{AppConfig, Message, MortenxError, Result, Role, RunStatus, ToolResult, Usage};
 use mortenx_llm::{ChatRequest, ModelProvider, ModelResponse};
@@ -382,10 +384,11 @@ impl Agent {
 
             let mut calls = assistant.tool_calls.clone();
             let max_calls = self.settings.max_tool_calls_per_turn as usize;
-            let mut overflow_results = Vec::new();
+            let total_calls = calls.len();
+            let mut results_slots: Vec<Option<ToolResult>> = vec![None; total_calls];
             if calls.len() > max_calls {
-                for call in calls.drain(max_calls..) {
-                    overflow_results.push(ToolResult::error(
+                for (offset, call) in calls.drain(max_calls..).enumerate() {
+                    results_slots[max_calls + offset] = Some(ToolResult::error(
                         call.id,
                         call.name,
                         format!("too many tool calls in one turn (max {max_calls})"),
@@ -393,30 +396,82 @@ impl Agent {
                 }
             }
 
-            let mut results: Vec<ToolResult> = Vec::new();
-            for call in calls {
+            // Sequential hook pass (loop detection / approvals), then run all
+            // allowed calls concurrently and stream status/results as they finish.
+            let mut pending: FuturesUnordered<BoxFuture<'static, (usize, ToolResult)>> =
+                FuturesUnordered::new();
+            for (index, call) in calls.iter().enumerate() {
                 let decision = if self.tools_enabled {
-                    match self.middlewares.before_tool(&mut ctx, &call).await {
+                    match self.middlewares.before_tool(&mut ctx, call).await {
                         Ok(d) => d,
                         Err(e) => ToolDecision::Deny(e.to_string()),
                     }
                 } else {
                     ToolDecision::Deny("tools are disabled".into())
                 };
-                let mut result = match decision {
-                    ToolDecision::Allow => self.registry.execute(&call, &tool_ctx).await,
-                    ToolDecision::Deny(reason) => ToolResult::error(&call.id, &call.name, reason),
+                match decision {
+                    ToolDecision::Allow => {
+                        ctx.emit(AgentEvent::ToolStart {
+                            call: call.clone(),
+                            metadata: json!({
+                                "langgraph_node": "tools",
+                                "turn": ctx.turn,
+                                "index": index,
+                                "total": total_calls,
+                                "status": "running",
+                            }),
+                        });
+                        let registry = self.registry.clone();
+                        let call_owned = call.clone();
+                        let tool_ctx_clone = tool_ctx.clone();
+                        pending.push(
+                            async move {
+                                let result = registry.execute(&call_owned, &tool_ctx_clone).await;
+                                (index, result)
+                            }
+                            .boxed(),
+                        );
+                    }
+                    ToolDecision::Deny(reason) => {
+                        results_slots[index] =
+                            Some(ToolResult::error(&call.id, &call.name, reason));
+                    }
+                }
+            }
+
+            // Emit immediately-completed (denied / overflow) results first.
+            for index in 0..results_slots.len() {
+                let Some(mut result) = results_slots[index].clone() else {
+                    continue;
                 };
                 self.middlewares.after_tool(&mut ctx, &mut result).await;
-                results.push(result);
-            }
-            results.extend(overflow_results);
-
-            let mut tool_messages = Vec::new();
-            for result in results {
+                results_slots[index] = Some(result.clone());
                 ctx.emit(AgentEvent::ToolResult {
                     result: result.clone(),
                 });
+                let mut snapshot = messages.clone();
+                snapshot.extend(completed_tool_messages(&results_slots));
+                ctx.emit(AgentEvent::Values {
+                    values: json!({"messages": visible_messages(&snapshot)}),
+                });
+            }
+
+            // Poll concurrent tool executions and emit progress as each completes.
+            while let Some((index, mut result)) = pending.next().await {
+                self.middlewares.after_tool(&mut ctx, &mut result).await;
+                results_slots[index] = Some(result.clone());
+                ctx.emit(AgentEvent::ToolResult {
+                    result: result.clone(),
+                });
+                let mut snapshot = messages.clone();
+                snapshot.extend(completed_tool_messages(&results_slots));
+                ctx.emit(AgentEvent::Values {
+                    values: json!({"messages": visible_messages(&snapshot)}),
+                });
+            }
+
+            let mut tool_messages = Vec::new();
+            for result in results_slots.into_iter().flatten() {
                 let msg = Message::tool_result(
                     &result.tool_call_id,
                     &result.name,
@@ -460,6 +515,18 @@ impl Agent {
             metadata: ctx.metadata.clone(),
         }
     }
+}
+
+/// Build tool result messages for completed slots, preserving call order.
+fn completed_tool_messages(slots: &[Option<ToolResult>]) -> Vec<Message> {
+    slots
+        .iter()
+        .filter_map(|slot| {
+            slot.as_ref().map(|result| {
+                Message::tool_result(&result.tool_call_id, &result.name, result.content.clone())
+            })
+        })
+        .collect()
 }
 
 /// Return messages visible to UI projections (excludes hidden messages).
@@ -632,6 +699,118 @@ default_model: "local-display-name"
         let reqs = provider.recorded_requests();
         assert_eq!(reqs.len(), 2);
         assert_eq!(reqs[1].messages.len(), 4); // system, user, assistant tool call, tool result
+    }
+
+    #[tokio::test]
+    async fn parallel_tool_batch_runs_concurrently_and_streams_status() {
+        use mortenx_core::ToolDefinition;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        struct BarrierTool {
+            name: &'static str,
+            started: Arc<AtomicUsize>,
+        }
+        #[async_trait::async_trait]
+        impl crate::tools::Tool for BarrierTool {
+            fn name(&self) -> &str {
+                self.name
+            }
+            fn definition(&self) -> ToolDefinition {
+                ToolDefinition::new(self.name, "barrier tool", json!({"type": "object"}))
+            }
+            async fn execute(&self, _call: &ToolCall, _ctx: &ToolContext) -> Result<String> {
+                self.started.fetch_add(1, Ordering::SeqCst);
+                let deadline = tokio::time::Instant::now() + std::time::Duration::from_millis(500);
+                while self.started.load(Ordering::SeqCst) < 2 {
+                    if tokio::time::Instant::now() >= deadline {
+                        return Err(MortenxError::Tool("tools did not run in parallel".into()));
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+                }
+                Ok(format!("{} ok", self.name))
+            }
+        }
+
+        let provider = Arc::new(MockProvider::new("mock-1"));
+        provider.push_tool_calls(vec![
+            ToolCall::new("call_a", "barrier_a", json!({})),
+            ToolCall::new("call_b", "barrier_b", json!({})),
+        ]);
+        provider.push_text("all done");
+        let (_d, mut agent, sink) = setup(provider.clone());
+        let started = Arc::new(AtomicUsize::new(0));
+        let mut registry = ToolRegistry::new();
+        registry.register(Arc::new(BarrierTool {
+            name: "barrier_a",
+            started: started.clone(),
+        }));
+        registry.register(Arc::new(BarrierTool {
+            name: "barrier_b",
+            started: started.clone(),
+        }));
+        agent.registry = Arc::new(registry);
+        let outcome = run_agent(&agent, sink.clone(), "run both").await;
+        assert_eq!(outcome.status, RunStatus::Success, "{:?}", outcome.error);
+
+        let events = sink.events();
+        let starts: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::ToolStart { call, metadata } => {
+                    Some((call.id.clone(), metadata.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(starts.len(), 2);
+        assert_eq!(starts[0].0, "call_a");
+        assert_eq!(starts[1].0, "call_b");
+        assert_eq!(starts[0].1["status"], "running");
+        let results: Vec<_> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::ToolResult { result } => Some(result.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(results.len(), 2);
+        assert!(results.iter().all(|r| !r.is_error), "{results:?}");
+
+        // Tool result messages keep original call order.
+        let tool_msgs: Vec<_> = outcome
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::Tool)
+            .collect();
+        assert_eq!(tool_msgs.len(), 2);
+        assert_eq!(tool_msgs[0].tool_call_id.as_deref(), Some("call_a"));
+        assert_eq!(tool_msgs[1].tool_call_id.as_deref(), Some("call_b"));
+
+        // Progressive values snapshots update as tools complete.
+        let counts: Vec<usize> = events
+            .iter()
+            .filter_map(|e| match e {
+                AgentEvent::Values { values } => Some(
+                    values["messages"]
+                        .as_array()
+                        .map(|a| a.iter().filter(|m| m["role"] == "tool").count())
+                        .unwrap_or(0),
+                ),
+                _ => None,
+            })
+            .collect();
+        assert!(counts.contains(&1), "{counts:?}");
+        assert!(counts.contains(&2), "{counts:?}");
+
+        let reqs = provider.recorded_requests();
+        assert_eq!(
+            reqs[1]
+                .messages
+                .iter()
+                .filter(|m| m.role == Role::Tool)
+                .count(),
+            2
+        );
     }
 
     #[tokio::test]

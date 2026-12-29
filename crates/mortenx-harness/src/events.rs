@@ -19,6 +19,12 @@ pub enum AgentEvent {
     Update { node: String, update: Value },
     /// Named custom event (`custom` stream mode).
     Custom { name: String, data: Value },
+    /// A tool call started running (parallel tool batches emit one per call
+    /// before any result arrives).
+    ToolStart {
+        call: mortenx_core::ToolCall,
+        metadata: Value,
+    },
     /// Tool result event for tracing/subagent cards.
     ToolResult { result: ToolResult },
 }

@@ -144,6 +144,16 @@ pub fn agent_event_to_run_event(event: &AgentEvent) -> (String, EventCategory, V
                 json!({"name": name, "data": data}),
             )
         }
+        AgentEvent::ToolStart { call, metadata } => (
+            "tool.start".into(),
+            EventCategory::Trace,
+            json!({
+                "tool_call_id": call.id,
+                "name": call.name,
+                "arguments": call.arguments,
+                "metadata": metadata,
+            }),
+        ),
         AgentEvent::ToolResult { result } => (
             "tool.result".into(),
             EventCategory::Trace,
@@ -199,6 +209,10 @@ pub fn run_event_to_frame(event: &RunEvent) -> Option<StreamFrame> {
             Some(StreamFrame::new("values", values))
         }
         "graph.update" => Some(StreamFrame::new("updates", event.content.clone())),
+        "tool.start" => Some(StreamFrame::new(
+            "custom",
+            json!({"name": "tool_start", "data": event.content}),
+        )),
         "tool.result" => Some(StreamFrame::new(
             "custom",
             json!({"name": "tool_result", "data": event.content}),
@@ -1142,7 +1156,20 @@ default_model: "local-alias"
             .store()
             .list_events(&thread.id, Some(&run.id), 0, 1000)
             .unwrap();
+        assert!(events.iter().any(|e| e.event_type == "tool.start"));
         assert!(events.iter().any(|e| e.event_type == "tool.result"));
+        let frames: Vec<StreamFrame> = manager
+            .stream_run(thread.id.clone(), run.id.clone(), 0)
+            .filter_map(|r| async move { r.ok() })
+            .collect()
+            .await;
+        assert!(frames.iter().any(|f| {
+            f.event == "custom" && f.data.get("name").and_then(|v| v.as_str()) == Some("tool_start")
+        }));
+        assert!(frames.iter().any(|f| {
+            f.event == "custom"
+                && f.data.get("name").and_then(|v| v.as_str()) == Some("tool_result")
+        }));
     }
 
     #[tokio::test]

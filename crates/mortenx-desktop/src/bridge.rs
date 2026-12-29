@@ -917,6 +917,21 @@ fn handle_stream_frame(
                         entry: ActivityEntry::new("context", "", summarized.to_string()),
                     });
                 }
+                "tool_start" => {
+                    let tool = data.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
+                    let args = data
+                        .get("arguments")
+                        .map(|v| v.to_string())
+                        .unwrap_or_default();
+                    let mut entry = ActivityEntry::new("tool_start", tool, args);
+                    if let Some(id) = data.get("tool_call_id").and_then(|v| v.as_str()) {
+                        entry.id = id.to_string();
+                    }
+                    worker.emit(WorkerEvent::Activity {
+                        thread_id: thread_id.to_string(),
+                        entry,
+                    });
+                }
                 "tool_result" => {
                     let tool = data.get("name").and_then(|v| v.as_str()).unwrap_or("tool");
                     let content = data.get("content").and_then(|v| v.as_str()).unwrap_or("");
@@ -925,6 +940,9 @@ fn handle_stream_frame(
                         .and_then(|v| v.as_bool())
                         .unwrap_or(false);
                     let mut entry = ActivityEntry::new("tool", tool, content.to_string());
+                    if let Some(id) = data.get("tool_call_id").and_then(|v| v.as_str()) {
+                        entry.id = id.to_string();
+                    }
                     if is_error {
                         entry = entry.error();
                     }

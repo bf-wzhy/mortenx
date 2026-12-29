@@ -119,7 +119,7 @@ data: <json>
 | `values` | `{"messages":[...]}`（每轮模型/工具后的可见消息快照） |
 | `messages-tuple` | `[assistant_message, {"langgraph_node":"model","model":"...","turn":1,"delta":true}]`（增量 token 片段；完整消息的 metadata 不含 `delta:true`） |
 | `updates` | `{"node":"model"\|"tools","update":{"messages":[...]}}` |
-| `custom` | `{"name":"title"\|"token_usage"\|"todo"\|"context_compacted"\|"tool_error"\|"approval_request"\|"mcp_tools"\|"tool_result","data":{...}}` |
+| `custom` | `{"name":"title"\|"token_usage"\|"todo"\|"context_compacted"\|"tool_start"\|"tool_error"\|"approval_request"\|"mcp_tools"\|"tool_result","data":{...}}` |
 | `error` | `{"name":"RunError","message":"..."}` |
 | `end` | `{"status":"success"\|"error"\|"cancelled","error":...,"stop_reason":...}` |
 
