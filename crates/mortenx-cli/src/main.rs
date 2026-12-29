@@ -206,6 +206,16 @@ enum ThreadsCommand {
     Get { id: String },
     /// Rename a thread
     Rename { id: String, title: String },
+    /// Export a thread as Markdown or JSON
+    Export {
+        id: String,
+        /// Output format: markdown or json
+        #[arg(long, default_value = "markdown")]
+        format: String,
+        /// Write to a file instead of stdout
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
     /// Delete a thread and its files
     Delete { id: String },
 }
@@ -719,6 +729,35 @@ async fn cmd_threads(env: &Env, command: ThreadsCommand) -> Result<ExitCode> {
                 t.id,
                 t.title.unwrap_or_else(|| "(untitled)".into())
             );
+        }
+        ThreadsCommand::Export { id, format, output } => {
+            let exported_at = mortenx_core::now_rfc3339();
+            let content = match format.trim().to_ascii_lowercase().as_str() {
+                "markdown" | "md" => {
+                    mortenx_runtime::export_thread_markdown(manager.store(), &id, &exported_at)?
+                }
+                "json" => {
+                    let export =
+                        mortenx_runtime::build_thread_export(manager.store(), &id, &exported_at)?;
+                    format!("{}\n", serde_json::to_string_pretty(&export)?)
+                }
+                other => {
+                    return Err(MortenxError::InvalidInput(format!(
+                        "unsupported export format `{other}`; expected `markdown` or `json`"
+                    )))
+                }
+            };
+            if let Some(path) = output {
+                if let Some(parent) = path.parent() {
+                    if !parent.as_os_str().is_empty() {
+                        std::fs::create_dir_all(parent)?;
+                    }
+                }
+                std::fs::write(&path, content)?;
+                println!("exported {} to {}", id, path.display());
+            } else {
+                print!("{content}");
+            }
         }
         ThreadsCommand::Delete { id } => {
             manager.store().delete_thread(&id)?;

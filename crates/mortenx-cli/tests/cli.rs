@@ -197,3 +197,45 @@ async fn serve_starts_and_serves_health() {
     let _ = child.wait();
     assert!(ok, "server did not become healthy on port {port}");
 }
+
+#[test]
+fn threads_export_markdown_json_and_file() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(run_cli(dir.path(), &["init"]).status.success());
+    let run = run_cli(dir.path(), &["run", "export me", "--json"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    let run_json: Value = serde_json::from_str(&stdout(&run)).unwrap();
+    let id = run_json["thread_id"].as_str().unwrap().to_string();
+
+    let md = run_cli(dir.path(), &["threads", "export", &id]);
+    assert!(md.status.success(), "{}", stderr(&md));
+    let md_out = stdout(&md);
+    assert!(md_out.contains("export me"), "{md_out}");
+    assert!(md_out.contains("[mock] export me"), "{md_out}");
+
+    let json_out = run_cli(dir.path(), &["threads", "export", &id, "--format", "json"]);
+    assert!(json_out.status.success(), "{}", stderr(&json_out));
+    let export: Value = serde_json::from_str(&stdout(&json_out)).unwrap();
+    assert_eq!(export["thread"]["id"], id.as_str());
+    assert!(export["message_count"].as_u64().unwrap() >= 2);
+
+    let out_file = dir.path().join("exports").join("chat.md");
+    let file_out = run_cli(
+        dir.path(),
+        &[
+            "threads",
+            "export",
+            &id,
+            "--output",
+            out_file.to_str().unwrap(),
+        ],
+    );
+    assert!(file_out.status.success(), "{}", stderr(&file_out));
+    assert!(std::fs::read_to_string(&out_file)
+        .unwrap()
+        .contains("export me"));
+
+    let bad = run_cli(dir.path(), &["threads", "export", &id, "--format", "pdf"]);
+    assert!(!bad.status.success());
+    assert!(stderr(&bad).contains("unsupported export format"));
+}
