@@ -441,6 +441,44 @@ impl RunManager {
         Ok(run)
     }
 
+    /// Create and start a run for a scheduled task (manual trigger or scheduler tick).
+    pub fn trigger_scheduled_task(self: &Arc<Self>, task_id: &str) -> Result<(String, RunRecord)> {
+        let task = self.store.get_scheduled_task(task_id)?;
+        if task.prompt.trim().is_empty() {
+            return Err(MortenxError::InvalidInput(
+                "scheduled task has no prompt to run".into(),
+            ));
+        }
+        let thread_id = match task.thread_id.clone() {
+            Some(tid) => {
+                self.store.get_thread(&tid)?;
+                tid
+            }
+            None => {
+                self.store
+                    .create_thread(NewThread {
+                        title: Some(task.name.clone()),
+                        ..Default::default()
+                    })?
+                    .id
+            }
+        };
+        let mut configurable = HashMap::new();
+        if let Some(m) = &task.model_name {
+            configurable.insert("model_name".to_string(), json!(m));
+        }
+        let req = RunCreateRequest {
+            input: json!({"messages": [{"role": "user", "content": task.prompt}]}),
+            config: Some(RunRequestConfig {
+                configurable,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let run = self.create_run(&thread_id, req, None)?;
+        Ok((thread_id, run))
+    }
+
     /// Persist an event and broadcast its SSE frame to live subscribers.
     pub fn publish_event(
         &self,

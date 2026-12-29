@@ -195,6 +195,47 @@ enum Commands {
         #[command(subcommand)]
         command: SkillsCommand,
     },
+    /// Manage scheduled tasks
+    Tasks {
+        #[command(subcommand)]
+        command: TasksCommand,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum TasksCommand {
+    /// List scheduled tasks
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Create a scheduled task
+    Create {
+        name: String,
+        /// Schedule expression, e.g. "every 60s"
+        #[arg(long)]
+        schedule: String,
+        #[arg(long, default_value = "")]
+        prompt: String,
+        #[arg(long, default_value = "")]
+        description: String,
+        #[arg(long)]
+        thread: Option<String>,
+        #[arg(long)]
+        model: Option<String>,
+        #[arg(long)]
+        disabled: bool,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete a scheduled task
+    Delete { id: String },
+    /// Trigger a scheduled task immediately
+    Trigger {
+        id: String,
+        #[arg(long)]
+        json: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -341,6 +382,7 @@ async fn run(cli: Cli) -> Result<ExitCode> {
         Commands::Search { query, limit, json } => cmd_search(&env, &query, limit, json).await,
         Commands::Threads { command } => cmd_threads(&env, command).await,
         Commands::Skills { command } => cmd_skills(&env, command).await,
+        Commands::Tasks { command } => cmd_tasks(&env, command).await,
     }
 }
 
@@ -1002,6 +1044,92 @@ async fn cmd_skills(env: &Env, command: SkillsCommand) -> Result<ExitCode> {
         SkillsCommand::Delete { name } => {
             store.delete(&name)?;
             println!("deleted skill `{name}`");
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+async fn cmd_tasks(env: &Env, command: TasksCommand) -> Result<ExitCode> {
+    let config = env.load_config()?;
+    let manager = Arc::new(RunManager::new(config, &env.root)?);
+    match command {
+        TasksCommand::List { json: json_out } => {
+            let tasks = manager.store().list_scheduled_tasks()?;
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&tasks)?);
+            } else if tasks.is_empty() {
+                println!("no scheduled tasks");
+            } else {
+                for t in tasks {
+                    println!(
+                        "{}  {}  {}  enabled={}  next_run_at={}  last_status={}",
+                        t.id,
+                        t.name,
+                        t.schedule,
+                        t.enabled,
+                        t.next_run_at.unwrap_or_else(|| "-".into()),
+                        t.last_status.unwrap_or_else(|| "-".into())
+                    );
+                }
+            }
+        }
+        TasksCommand::Create {
+            name,
+            schedule,
+            prompt,
+            description,
+            thread,
+            model,
+            disabled,
+            json: json_out,
+        } => {
+            if let Some(tid) = &thread {
+                manager.store().get_thread(tid)?;
+            }
+            let task =
+                manager
+                    .store()
+                    .create_scheduled_task(mortenx_runtime::NewScheduledTask {
+                        name,
+                        description,
+                        schedule,
+                        enabled: !disabled,
+                        prompt,
+                        thread_id: thread,
+                        model_name: model,
+                        ..Default::default()
+                    })?;
+            if json_out {
+                println!("{}", serde_json::to_string_pretty(&task)?);
+            } else {
+                println!("created task {} ({})", task.id, task.name);
+            }
+        }
+        TasksCommand::Delete { id } => {
+            manager.store().delete_scheduled_task(&id)?;
+            println!("deleted {id}");
+        }
+        TasksCommand::Trigger { id, json: json_out } => {
+            let (thread_id, run) = manager.trigger_scheduled_task(&id)?;
+            if json_out {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "task_id": id,
+                        "thread_id": thread_id,
+                        "run_id": run.id,
+                        "status": run.status.as_str(),
+                    }))?
+                );
+            } else {
+                println!(
+                    "triggered {} -> run {} (thread {}, status {})",
+                    id,
+                    run.id,
+                    thread_id,
+                    run.status.as_str()
+                );
+            }
         }
     }
     Ok(ExitCode::SUCCESS)

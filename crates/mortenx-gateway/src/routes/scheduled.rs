@@ -105,41 +105,11 @@ pub async fn trigger_task(
     State(state): State<AppState>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, ApiError> {
-    let task = state.store().get_scheduled_task(&id)?;
-    if task.prompt.trim().is_empty() {
-        return Err(ApiError(MortenxError::InvalidInput(
-            "scheduled task has no prompt to run".into(),
-        )));
-    }
-    let thread_id = match task.thread_id.clone() {
-        Some(tid) => {
-            state.store().get_thread(&tid)?;
-            tid
-        }
-        None => {
-            state
-                .store()
-                .create_thread(mortenx_runtime::NewThread {
-                    title: Some(task.name.clone()),
-                    ..Default::default()
-                })?
-                .id
-        }
-    };
-    let mut configurable = serde_json::Map::new();
-    if let Some(m) = &task.model_name {
-        configurable.insert("model_name".into(), json!(m));
-    }
-    let req = mortenx_runtime::RunCreateRequest {
-        input: json!({"messages": [{"role": "user", "content": task.prompt}]}),
-        config: Some(mortenx_runtime::RunRequestConfig {
-            configurable: configurable.into_iter().collect(),
-            ..Default::default()
-        }),
-        ..Default::default()
-    };
-    let run = state.manager.create_run(&thread_id, req, None)?;
-    Ok(Json(
-        json!({"task_id": task.id, "thread_id": thread_id, "run_id": run.id, "status": run.status.as_str()}),
-    ))
+    let (thread_id, run) = state.manager.trigger_scheduled_task(&id)?;
+    Ok(Json(json!({
+        "task_id": id,
+        "thread_id": thread_id,
+        "run_id": run.id,
+        "status": run.status.as_str()
+    })))
 }

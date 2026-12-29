@@ -378,3 +378,74 @@ fn stats_command_reports_workspace_summary() {
     assert!(rendered.contains("threads:  1"), "{rendered}");
     assert!(rendered.contains("model mock"), "{rendered}");
 }
+
+#[test]
+fn tasks_cli_create_list_trigger_delete() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(run_cli(dir.path(), &["init"]).status.success());
+
+    let created = run_cli(
+        dir.path(),
+        &[
+            "tasks",
+            "create",
+            "Daily Check",
+            "--schedule",
+            "every 60s",
+            "--prompt",
+            "run scheduled prompt",
+            "--json",
+        ],
+    );
+    assert!(created.status.success(), "{}", stderr(&created));
+    let task: Value = serde_json::from_str(&stdout(&created)).unwrap();
+    let task_id = task["id"].as_str().unwrap().to_string();
+    assert_eq!(task["name"], "Daily Check");
+    assert_eq!(task["enabled"], true);
+    assert_eq!(task["prompt"], "run scheduled prompt");
+
+    let list = run_cli(dir.path(), &["tasks", "list", "--json"]);
+    assert!(list.status.success(), "{}", stderr(&list));
+    let tasks: Value = serde_json::from_str(&stdout(&list)).unwrap();
+    assert_eq!(tasks.as_array().unwrap().len(), 1);
+    assert_eq!(tasks[0]["id"], task_id.as_str());
+
+    let text = run_cli(dir.path(), &["tasks", "list"]);
+    assert!(text.status.success());
+    assert!(stdout(&text).contains("Daily Check"));
+
+    let triggered = run_cli(dir.path(), &["tasks", "trigger", &task_id, "--json"]);
+    assert!(triggered.status.success(), "{}", stderr(&triggered));
+    let result: Value = serde_json::from_str(&stdout(&triggered)).unwrap();
+    assert_eq!(result["task_id"], task_id.as_str());
+    assert!(result["run_id"].as_str().unwrap().starts_with("run_"));
+    assert!(result["thread_id"].as_str().unwrap().starts_with("thread_"));
+
+    let empty = run_cli(
+        dir.path(),
+        &[
+            "tasks",
+            "create",
+            "Empty Prompt",
+            "--schedule",
+            "every 60s",
+            "--json",
+        ],
+    );
+    assert!(empty.status.success());
+    let empty_task: Value = serde_json::from_str(&stdout(&empty)).unwrap();
+    let empty_id = empty_task["id"].as_str().unwrap();
+    let bad_trigger = run_cli(dir.path(), &["tasks", "trigger", empty_id]);
+    assert!(!bad_trigger.status.success());
+    assert!(stderr(&bad_trigger).contains("no prompt"));
+
+    let deleted = run_cli(dir.path(), &["tasks", "delete", &task_id]);
+    assert!(deleted.status.success());
+    let list = run_cli(dir.path(), &["tasks", "list", "--json"]);
+    let tasks: Value = serde_json::from_str(&stdout(&list)).unwrap();
+    assert!(!tasks
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|t| t["id"] == task_id.as_str()));
+}
