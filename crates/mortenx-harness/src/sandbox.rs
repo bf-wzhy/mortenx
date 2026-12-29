@@ -178,8 +178,23 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("secret.txt"), "secret").unwrap();
+        let link = dir.path().join("link");
         #[cfg(unix)]
-        std::os::unix::fs::symlink(outside.path(), dir.path().join("link")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), &link).unwrap();
+        #[cfg(windows)]
+        {
+            // Prefer a real symlink; fall back to a directory junction which does
+            // not require Developer Mode / elevation on Windows.
+            if std::os::windows::fs::symlink_dir(outside.path(), &link).is_err() {
+                let status = std::process::Command::new("cmd")
+                    .args(["/C", "mklink", "/J"])
+                    .arg(&link)
+                    .arg(outside.path())
+                    .status()
+                    .expect("run mklink");
+                assert!(status.success(), "failed to create test symlink/junction");
+            }
+        }
         let ws = Workspace::new(dir.path()).unwrap();
         let err = ws.resolve_existing("link/secret.txt").unwrap_err();
         assert!(err.to_string().contains("symlink") || err.to_string().contains("escapes"));

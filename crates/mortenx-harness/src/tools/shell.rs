@@ -168,9 +168,23 @@ mod tests {
         assert!(!r.is_error, "{}", r.content);
         assert!(r.content.contains("exit_code: 0"));
         assert!(r.content.contains("hello"));
-        assert!(r
-            .content
-            .contains(&ctx.workspace.root().display().to_string()));
+        // Shells may print the workspace path differently (e.g. Git Bash maps
+        // C:\\Users\\...\\Temp to /tmp and uses forward slashes), so check the
+        // unique workspace directory name instead of the full display path.
+        let workspace_name = ctx
+            .workspace
+            .root()
+            .file_name()
+            .unwrap()
+            .to_string_lossy()
+            .to_string();
+        assert!(
+            r.content.lines().any(|line| line
+                .trim_end_matches(['/', '\\'])
+                .ends_with(&workspace_name)),
+            "workspace directory not found in output: {}",
+            r.content
+        );
     }
 
     #[tokio::test]
