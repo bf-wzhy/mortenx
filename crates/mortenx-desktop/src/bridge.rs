@@ -30,6 +30,7 @@ pub enum WorkerCommand {
     RefreshProjects,
     CreateProject { name: String, description: String },
     ArchiveProject { id: String, archive: bool },
+    RestoreProject { id: String },
     TrashProject { id: String },
     RefreshArtifacts { thread_id: String },
     ReadArtifact { thread_id: String, path: String },
@@ -312,6 +313,10 @@ impl Worker {
                     Err(e) => self.emit(WorkerEvent::Error { message: e.to_string() }),
                 }
             }
+            WorkerCommand::RestoreProject { id } => match self.manager.store().restore_project(&id) {
+                Ok(_) => self.load_projects(),
+                Err(e) => self.emit(WorkerEvent::Error { message: e.to_string() }),
+            },
             WorkerCommand::TrashProject { id } => match self.manager.store().trash_project(&id) {
                 Ok(_) => self.load_projects(),
                 Err(e) => self.emit(WorkerEvent::Error { message: e.to_string() }),
@@ -897,6 +902,8 @@ default_model: "mock"
         let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Projects { projects } if projects.iter().any(|p| p.status == "active"))).await;
         commands.unbounded_send(WorkerCommand::TrashProject { id: proj_id.clone() });
         let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Projects { projects } if projects.iter().any(|p| p.trashed_at.is_some()))).await;
+        commands.unbounded_send(WorkerCommand::RestoreProject { id: proj_id.clone() });
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Projects { projects } if projects.iter().any(|p| p.id == proj_id && p.trashed_at.is_none() && p.status == "active"))).await;
 
         // Artifacts: create thread and write a file in its workspace
         commands.unbounded_send(WorkerCommand::CreateThread { title: None });

@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 use clap::Parser;
 use futures::StreamExt;
@@ -18,7 +18,6 @@ use gpui_kit::StatefulInteractiveElement as _;
 use gpui_kit::assets::IconName;
 use gpui_kit::*;
 use mortenx_core::AppConfig;
-use serde_json::Value;
 
 use crate::bridge::{status_label, Bridge, WorkerCommand, WorkerEvent};
 use crate::types::*;
@@ -52,7 +51,6 @@ enum RightTab {
 /// Root GPUI view.
 pub struct MortenxApp {
     config: Arc<AppConfig>,
-    root: PathBuf,
     root_display: String,
     db_path: String,
     commands: futures::channel::mpsc::UnboundedSender<WorkerCommand>,
@@ -86,6 +84,23 @@ pub struct MortenxApp {
     artifacts: Vec<ArtifactInfo>,
     artifact_preview: Option<(String, String)>,
 
+    skills: Vec<SkillInfo>,
+    skill_name: Entity<InputState>,
+    skill_desc: Entity<InputState>,
+    skill_body: Entity<TextareaState>,
+    show_skill_form: bool,
+    selected_skill: Option<SkillInfo>,
+
+    memories: Vec<MemoryItem>,
+    memory_query: Entity<InputState>,
+    memory_query_text: String,
+    memory_input: Entity<InputState>,
+    memory_category: Entity<InputState>,
+
+    projects: Vec<ProjectItem>,
+    project_name: Entity<InputState>,
+    project_desc: Entity<InputState>,
+
     error_banner: Option<String>,
     _subscriptions: Vec<Subscription>,
 }
@@ -112,6 +127,19 @@ impl MortenxApp {
                 .submit_on_enter(true)
         });
 
+        let skill_name = cx.new(|cx| InputState::new(window, cx).placeholder("skill-name"));
+        let skill_desc = cx.new(|cx| InputState::new(window, cx).placeholder("Short description"));
+        let skill_body = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder("Skill instructions (Markdown)…")
+                .auto_grow(3, 8)
+        });
+        let memory_query = cx.new(|cx| InputState::new(window, cx).placeholder("Search memories…"));
+        let memory_input = cx.new(|cx| InputState::new(window, cx).placeholder("Add a memory note…"));
+        let memory_category = cx.new(|cx| InputState::new(window, cx).placeholder("category"));
+        let project_name = cx.new(|cx| InputState::new(window, cx).placeholder("Project name"));
+        let project_desc = cx.new(|cx| InputState::new(window, cx).placeholder("Description"));
+
         let search_sub = cx.subscribe_in(&thread_search, window, |this: &mut Self, _, event: &InputEvent, _, cx| {
             if matches!(event, InputEvent::Change) {
                 this.thread_search_query = this.thread_search.read(cx).value().to_string();
@@ -123,6 +151,14 @@ impl MortenxApp {
                 if !*shift || *secondary {
                     this.send_message(window, cx);
                 }
+            }
+        });
+        let memory_search_sub = cx.subscribe_in(&memory_query, window, |this: &mut Self, _, event: &InputEvent, _, cx| {
+            if matches!(event, InputEvent::Change) {
+                let query = this.memory_query.read(cx).value().trim().to_string();
+                this.memory_query_text = query.clone();
+                this.commands.unbounded_send(WorkerCommand::SearchMemory { query }).ok();
+                cx.notify();
             }
         });
 
@@ -141,7 +177,6 @@ impl MortenxApp {
 
         Self {
             config: Arc::new(config),
-            root,
             root_display,
             db_path,
             commands,
@@ -169,8 +204,22 @@ impl MortenxApp {
             right_tab: RightTab::Activity,
             artifacts: Vec::new(),
             artifact_preview: None,
+            skills: Vec::new(),
+            skill_name,
+            skill_desc,
+            skill_body,
+            show_skill_form: false,
+            selected_skill: None,
+            memories: Vec::new(),
+            memory_query,
+            memory_query_text: String::new(),
+            memory_input,
+            memory_category,
+            projects: Vec::new(),
+            project_name,
+            project_desc,
             error_banner: None,
-            _subscriptions: vec![search_sub, composer_sub],
+            _subscriptions: vec![search_sub, composer_sub, memory_search_sub],
         }
     }
 
@@ -336,9 +385,23 @@ impl MortenxApp {
                     self.activity.push(entry);
                 }
             }
-            WorkerEvent::Skills { .. } => {}
-            WorkerEvent::Memory { .. } => {}
-            WorkerEvent::Projects { .. } => {}
+            WorkerEvent::Skills { skills } => {
+                if let Some(selected) = &self.selected_skill {
+                    self.selected_skill = skills.iter().find(|s| s.name == selected.name).cloned();
+                }
+                self.skills = skills;
+            }
+            WorkerEvent::Memory { items, query } => {
+                let current_query = self.memory_query_text.trim().to_string();
+                match query {
+                    None => self.memories = items,
+                    Some(q) if q == current_query => self.memories = items,
+                    Some(_) => {}
+                }
+            }
+            WorkerEvent::Projects { projects } => {
+                self.projects = projects;
+            }
             WorkerEvent::Artifacts { thread_id, artifacts } => {
                 if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
                     self.artifacts = artifacts;
@@ -436,6 +499,61 @@ impl MortenxApp {
                 .ok();
             cx.notify();
         }
+    }
+
+    fn submit_skill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.skill_name.read(cx).value().trim().to_string();
+        let description = self.skill_desc.read(cx).value().trim().to_string();
+        let body = self.skill_body.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            self.error_banner = Some("skill name is required".into());
+            cx.notify();
+            return;
+        }
+        self.commands
+            .unbounded_send(WorkerCommand::CreateSkill { name, description, body })
+            .ok();
+        self.skill_name.update(cx, |s, cx| s.clean(window, cx));
+        self.skill_desc.update(cx, |s, cx| s.clean(window, cx));
+        self.skill_body.update(cx, |s, cx| s.clean(window, cx));
+        self.show_skill_form = false;
+        self.error_banner = None;
+        cx.notify();
+    }
+
+    fn submit_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let content = self.memory_input.read(cx).value().trim().to_string();
+        if content.is_empty() {
+            return;
+        }
+        let category = self.memory_category.read(cx).value().trim().to_string();
+        self.commands
+            .unbounded_send(WorkerCommand::AddMemory {
+                content,
+                category: if category.is_empty() { None } else { Some(category) },
+            })
+            .ok();
+        self.memory_input.update(cx, |s, cx| s.clean(window, cx));
+        self.memory_category.update(cx, |s, cx| s.clean(window, cx));
+        self.error_banner = None;
+        cx.notify();
+    }
+
+    fn submit_project(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.project_name.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            self.error_banner = Some("project name is required".into());
+            cx.notify();
+            return;
+        }
+        let description = self.project_desc.read(cx).value().trim().to_string();
+        self.commands
+            .unbounded_send(WorkerCommand::CreateProject { name, description })
+            .ok();
+        self.project_name.update(cx, |s, cx| s.clean(window, cx));
+        self.project_desc.update(cx, |s, cx| s.clean(window, cx));
+        self.error_banner = None;
+        cx.notify();
     }
 
     fn selected_model(&self) -> Option<&ModelInfo> {
@@ -1406,48 +1524,757 @@ impl MortenxApp {
             .into_any_element()
     }
 
-    fn render_management_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn page_header(
+        &self,
+        title: &str,
+        subtitle: &str,
+        icon: IconName,
+        action: AnyElement,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
-        let (title, subtitle, icon) = match self.sidebar_view {
-            SidebarView::Skills => ("Skills", "Reusable SKILL.md workflows activated with /skill-name", IconName::BookOpen),
-            SidebarView::Memory => ("Memory", "Durable notes injected into future runs", IconName::Brain),
-            SidebarView::Projects => ("Projects", "Group conversations around a workspace", IconName::Folder),
-            SidebarView::Settings => ("Settings", "Runtime and model configuration", IconName::Settings),
-            SidebarView::Chats => ("Chats", "", IconName::MessageSquare),
-        };
+        h_flex()
+            .h(px(56.))
+            .flex_shrink_0()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .px_6()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                h_flex()
+                    .items_center()
+                    .gap_3()
+                    .min_w_0()
+                    .child(Icon::new(icon).small().text_color(theme.primary))
+                    .child(
+                        v_flex().gap_0().min_w_0().child(
+                            div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(title.to_string()),
+                        ).child(
+                            div().text_xs().text_color(theme.muted_foreground).text_ellipsis().child(subtitle.to_string()),
+                        ),
+                    ),
+            )
+            .child(action)
+            .into_any_element()
+    }
+
+    fn empty_state(&self, icon: IconName, title: &str, detail: &str, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        v_flex()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .py_12()
+            .child(Icon::new(icon).large().text_color(theme.muted_foreground))
+            .child(div().text_sm().font_weight(FontWeight::MEDIUM).text_color(theme.foreground).child(title.to_string()))
+            .child(div().text_xs().text_color(theme.muted_foreground).child(detail.to_string()))
+            .into_any_element()
+    }
+
+    fn render_skills_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let header = self.page_header(
+            "Skills",
+            "Reusable SKILL.md workflows — activate with /skill-name in a chat",
+            IconName::BookOpen,
+            h_flex()
+                .gap_2()
+                .child(
+                    Button::new("refresh-skills")
+                        .ghost()
+                        .small()
+                        .icon(IconName::RefreshCw)
+                        .tooltip("Refresh skills")
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.commands.unbounded_send(WorkerCommand::RefreshSkills).ok();
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    Button::new("new-skill")
+                        .primary()
+                        .small()
+                        .icon(IconName::Plus)
+                        .label("New Skill")
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.show_skill_form = !this.show_skill_form;
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+            cx,
+        );
+
+        let mut body = v_flex().w_full().max_w(px(1040.)).gap_3().p_6();
+        if self.show_skill_form {
+            let form = v_flex()
+                .gap_3()
+                .p_4()
+                .rounded(theme.radius_lg)
+                .bg(theme.colors.list)
+                .border_1()
+                .border_color(theme.border)
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child("Create skill"))
+                .child(Input::new(&self.skill_name).small())
+                .child(Input::new(&self.skill_desc).small())
+                .child(
+                    Textarea::new(&self.skill_body)
+                        .appearance(true)
+                        .bordered(true)
+                        .w_full(),
+                )
+                .child(
+                    h_flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(
+                            Button::new("cancel-skill")
+                                .ghost()
+                                .small()
+                                .label("Cancel")
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.show_skill_form = false;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("create-skill")
+                                .primary()
+                                .small()
+                                .label("Create")
+                                .on_click(cx.listener(|this, _, window, cx| this.submit_skill(window, cx))),
+                        ),
+                );
+            body = body.child(form);
+        }
+
+        if self.skills.is_empty() {
+            body = body.child(self.empty_state(
+                IconName::BookOpen,
+                "No skills yet",
+                "Create a skill or drop a SKILL.md into the skills/ directory.",
+                cx,
+            ));
+        } else {
+            for skill in self.skills.clone() {
+                let selected = self.selected_skill.as_ref().map(|s| s.name == skill.name).unwrap_or(false);
+                let skill_for_select = skill.clone();
+                let name_for_delete = skill.name.clone();
+                let allowed = if skill.allowed_tools.is_empty() {
+                    "all tools".to_string()
+                } else {
+                    skill.allowed_tools.join(", ")
+                };
+                let row = h_flex()
+                    .w_full()
+                    .items_center()
+                    .gap_3()
+                    .p_3()
+                    .rounded(theme.radius_lg)
+                    .bg(if selected { theme.list_active } else { theme.colors.list })
+                    .border_1()
+                    .border_color(if selected { theme.list_active_border } else { theme.border })
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("skill-row-{}", skill.name)))
+                            .flex_1()
+                            .min_w_0()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.selected_skill = Some(skill_for_select.clone());
+                                cx.notify();
+                            }))
+                            .child(
+                                v_flex()
+                                    .gap_1()
+                                    .min_w_0()
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(skill.name.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .px_2()
+                                                    .py_0p5()
+                                                    .rounded_full()
+                                                    .bg(theme.muted)
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(format!("/{}", skill.name)),
+                                            ),
+                                    )
+                                    .child(
+                                        div().text_xs().text_color(theme.muted_foreground).child(if skill.description.is_empty() { "No description".into() } else { skill.description.clone() }),
+                                    )
+                                    .child(
+                                        div().text_xs().text_color(theme.muted_foreground).child(format!("Allowed tools: {allowed}")),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("delete-skill-{}", skill.name)))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Delete)
+                            .tooltip("Delete skill")
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                this.commands.unbounded_send(WorkerCommand::DeleteSkill { name: name_for_delete.clone() }).ok();
+                                if this.selected_skill.as_ref().map(|s| s.name == name_for_delete).unwrap_or(false) {
+                                    this.selected_skill = None;
+                                }
+                                cx.notify();
+                            })),
+                    );
+                body = body.child(row);
+            }
+        }
+
+        if let Some(skill) = self.selected_skill.clone() {
+            body = body.child(
+                v_flex()
+                    .gap_2()
+                    .p_4()
+                    .rounded(theme.radius_lg)
+                    .bg(theme.colors.list)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        h_flex().items_center().justify_between().child(
+                            div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(format!("Skill · {}", skill.name)),
+                        ).child(
+                            Button::new("close-skill-detail")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Close)
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.selected_skill = None;
+                                    cx.notify();
+                                })),
+                        ),
+                    )
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(skill.description.clone()))
+                    .child(
+                        div()
+                            .id("skill-body-scroll")
+                            .max_h(px(360.))
+                            .overflow_y_scrollbar()
+                            .p_3()
+                            .rounded(theme.radius)
+                            .bg(theme.background)
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_color(theme.foreground)
+                                    .child(skill.body.clone()),
+                            ),
+                    ),
+            );
+        }
+
         v_flex()
             .flex_1()
             .min_w_0()
             .h_full()
+            .child(header)
             .child(
-                h_flex()
-                    .h(px(52.))
-                    .flex_shrink_0()
-                    .items_center()
-                    .gap_3()
-                    .px_5()
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(Icon::new(icon).small().text_color(theme.primary))
-                    .child(div().text_base().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(title))
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(subtitle)),
-            )
-            .child(
-                v_flex()
+                div()
+                    .id("skills-scroll")
                     .flex_1()
                     .min_h_0()
-                    .items_center()
-                    .justify_center()
-                    .p_6()
-                    .child(
-                        v_flex()
-                            .gap_2()
-                            .items_center()
-                            .child(Icon::new(icon).large().text_color(theme.muted_foreground))
-                            .child(div().text_sm().text_color(theme.muted_foreground).child("This view is implemented in the next milestone.")),
-                    ),
+                    .overflow_y_scrollbar()
+                    .child(h_flex().w_full().justify_center().child(body)),
             )
             .into_any_element()
+    }
+
+    fn render_memory_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let header = self.page_header(
+            "Memory",
+            "Long-term notes stored locally and injected into future conversations",
+            IconName::Brain,
+            h_flex()
+                .gap_2()
+                .child(
+                    Button::new("refresh-memory")
+                        .ghost()
+                        .small()
+                        .icon(IconName::RefreshCw)
+                        .tooltip("Refresh memories")
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.memory_query_text.clear();
+                            this.commands.unbounded_send(WorkerCommand::RefreshMemory).ok();
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+            cx,
+        );
+
+        let mut body = v_flex().w_full().max_w(px(1040.)).gap_3().p_6();
+        let add_form = v_flex()
+            .gap_2()
+            .p_4()
+            .rounded(theme.radius_lg)
+            .bg(theme.colors.list)
+            .border_1()
+            .border_color(theme.border)
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child("Add memory"))
+            .child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .child(div().flex_1().child(Input::new(&self.memory_input).small()))
+                    .child(div().w(px(150.)).child(Input::new(&self.memory_category).small()))
+                    .child(
+                        Button::new("add-memory")
+                            .primary()
+                            .small()
+                            .icon(IconName::Plus)
+                            .label("Add")
+                            .on_click(cx.listener(|this, _, window, cx| this.submit_memory(window, cx))),
+                    ),
+            );
+        body = body.child(add_form);
+        body = body.child(
+            h_flex().items_center().gap_2().child(
+                div().flex_1().child(
+                    Input::new(&self.memory_query)
+                        .small()
+                        .cleanable(true)
+                        .prefix(Icon::new(IconName::Search).small().text_color(theme.muted_foreground)),
+                ),
+            ),
+        );
+
+        if self.memories.is_empty() {
+            body = body.child(self.empty_state(
+                IconName::Brain,
+                "No memories",
+                "Ask the agent to remember something, or add a note above.",
+                cx,
+            ));
+        } else {
+            for memory in self.memories.clone() {
+                let id = memory.id.clone();
+                body = body.child(
+                    h_flex()
+                        .items_start()
+                        .gap_3()
+                        .p_3()
+                        .rounded(theme.radius_lg)
+                        .bg(theme.colors.list)
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(Icon::new(IconName::StickyNote).small().text_color(theme.primary))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_1()
+                                .child(div().text_sm().text_color(theme.foreground).child(memory.content.clone()))
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .when_some(memory.category.clone(), |this, cat| {
+                                            this.child(
+                                                div()
+                                                    .text_xs()
+                                                    .px_2()
+                                                    .py_0p5()
+                                                    .rounded_full()
+                                                    .bg(theme.muted)
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(cat),
+                                            )
+                                        })
+                                        .child(div().text_xs().text_color(theme.muted_foreground).child(short_time(&memory.created_at))),
+                                ),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("delete-memory-{id}")))
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Delete)
+                                .tooltip("Delete memory")
+                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                    this.commands.unbounded_send(WorkerCommand::DeleteMemory { id: id.clone() }).ok();
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            }
+        }
+
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(header)
+            .child(
+                div()
+                    .id("memory-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(h_flex().w_full().justify_center().child(body)),
+            )
+            .into_any_element()
+    }
+
+    fn render_projects_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let header = self.page_header(
+            "Projects",
+            "Group threads and documents around a workspace",
+            IconName::Folder,
+            h_flex()
+                .gap_2()
+                .child(
+                    Button::new("refresh-projects")
+                        .ghost()
+                        .small()
+                        .icon(IconName::RefreshCw)
+                        .tooltip("Refresh projects")
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.commands.unbounded_send(WorkerCommand::RefreshProjects).ok();
+                            cx.notify();
+                        })),
+                )
+                .into_any_element(),
+            cx,
+        );
+
+        let mut body = v_flex().w_full().max_w(px(1040.)).gap_3().p_6();
+        body = body.child(
+            v_flex()
+                .gap_2()
+                .p_4()
+                .rounded(theme.radius_lg)
+                .bg(theme.colors.list)
+                .border_1()
+                .border_color(theme.border)
+                .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child("New project"))
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .items_center()
+                        .child(div().w(px(220.)).child(Input::new(&self.project_name).small()))
+                        .child(div().flex_1().child(Input::new(&self.project_desc).small()))
+                        .child(
+                            Button::new("create-project")
+                                .primary()
+                                .small()
+                                .icon(IconName::Plus)
+                                .label("Create")
+                                .on_click(cx.listener(|this, _, window, cx| this.submit_project(window, cx))),
+                        ),
+                ),
+        );
+
+        if self.projects.is_empty() {
+            body = body.child(self.empty_state(
+                IconName::Folder,
+                "No projects yet",
+                "Create a project to organize related conversations and documents.",
+                cx,
+            ));
+        } else {
+            for project in self.projects.clone() {
+                let id_archive = project.id.clone();
+                let id_trash = project.id.clone();
+                let id_restore_trash = project.id.clone();
+                let trashed = project.trashed_at.is_some();
+                let status_label = if trashed {
+                    "trashed".to_string()
+                } else {
+                    project.status.clone()
+                };
+                let status_color = if trashed {
+                    theme.danger
+                } else if project.status == "archived" {
+                    theme.warning
+                } else {
+                    theme.success
+                };
+                let row = h_flex()
+                    .items_center()
+                    .gap_3()
+                    .p_3()
+                    .rounded(theme.radius_lg)
+                    .bg(theme.colors.list)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .size(px(34.))
+                            .rounded(theme.radius)
+                            .bg(theme.primary.opacity(0.12))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Icon::new(IconName::Folder).small().text_color(theme.primary)),
+                    )
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(project.name.clone()))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_full()
+                                            .bg(theme.muted)
+                                            .text_color(status_color)
+                                            .child(status_label),
+                                    ),
+                            )
+                            .child(
+                                div().text_xs().text_color(theme.muted_foreground).child(if project.description.is_empty() { "No description".into() } else { project.description.clone() }),
+                            )
+                            .child(div().text_xs().text_color(theme.muted_foreground).child(format!("Updated {}", short_time(&project.updated_at)))),
+                    )
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .when(!trashed, |this| {
+                                let archived = project.status == "archived";
+                                this.child(
+                                    Button::new(SharedString::from(format!("archive-{id_archive}")))
+                                        .ghost()
+                                        .xsmall()
+                                        .label(if archived { "Unarchive" } else { "Archive" })
+                                        .on_click(cx.listener(move |this, _, _window, cx| {
+                                            this.commands
+                                                .unbounded_send(WorkerCommand::ArchiveProject {
+                                                    id: id_archive.clone(),
+                                                    archive: !archived,
+                                                })
+                                                .ok();
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!("trash-{id_trash}")))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Delete)
+                                        .tooltip("Move to trash")
+                                        .on_click(cx.listener(move |this, _, _window, cx| {
+                                            this.commands
+                                                .unbounded_send(WorkerCommand::TrashProject { id: id_trash.clone() })
+                                                .ok();
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when(trashed, |this| {
+                                this.child(
+                                    Button::new(SharedString::from(format!("restore-{id_restore_trash}")))
+                                        .outline()
+                                        .xsmall()
+                                        .icon(IconName::ArchiveRestore)
+                                        .label("Restore")
+                                        .on_click(cx.listener(move |this, _, _window, cx| {
+                                            this.commands
+                                                .unbounded_send(WorkerCommand::RestoreProject { id: id_restore_trash.clone() })
+                                                .ok();
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                    );
+                body = body.child(row);
+            }
+        }
+
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(header)
+            .child(
+                div()
+                    .id("projects-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(h_flex().w_full().justify_center().child(body)),
+            )
+            .into_any_element()
+    }
+
+    fn settings_row(&self, label: &str, value: String, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        h_flex()
+            .w_full()
+            .items_start()
+            .justify_between()
+            .gap_4()
+            .py_1p5()
+            .child(div().w(px(220.)).flex_shrink_0().text_xs().text_color(theme.muted_foreground).child(label.to_string()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .font_family(theme.mono_font_family.clone())
+                    .text_color(theme.foreground)
+                    .child(value),
+            )
+            .into_any_element()
+    }
+
+    fn settings_card(&self, title: &str, children: Vec<AnyElement>, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        v_flex()
+            .w_full()
+            .gap_1()
+            .p_4()
+            .rounded(theme.radius_lg)
+            .bg(theme.colors.list)
+            .border_1()
+            .border_color(theme.border)
+            .child(div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).pb_1().child(title.to_string()))
+            .children(children)
+            .into_any_element()
+    }
+
+    fn render_settings_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let default_model = self.config.default_model_name().unwrap_or("-").to_string();
+        let header = self.page_header(
+            "Settings",
+            "Runtime, model providers, tools and sandbox configuration",
+            IconName::Settings,
+            h_flex()
+                .gap_2()
+                .child(
+                    Button::new("settings-theme")
+                        .outline()
+                        .small()
+                        .icon(if self.dark { IconName::Sun } else { IconName::Moon })
+                        .label(if self.dark { "Light theme" } else { "Dark theme" })
+                        .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
+                )
+                .into_any_element(),
+            cx,
+        );
+
+        let mut body = v_flex().w_full().max_w(px(1040.)).gap_3().p_6();
+
+        // Models
+        let mut model_rows = Vec::new();
+        for model in &self.config.models {
+            let is_default = self.config.default_model.as_deref() == Some(model.name.as_str());
+            let name = model.name.clone();
+            let display = model.display_name.clone().unwrap_or_else(|| name.clone());
+            let provider = model.provider.clone();
+            let wire = model.model.clone();
+            let base = model.base_url.clone().unwrap_or_else(|| "(provider default)".into());
+            let caps = format!(
+                "tools: {} · vision: {} · thinking: {} · key: {}",
+                model.supports_tools,
+                model.supports_vision,
+                model.thinking,
+                if model.api_key.as_deref().unwrap_or("").is_empty() { "not set" } else { "configured" }
+            );
+            model_rows.push(
+                v_flex()
+                    .gap_1()
+                    .p_3()
+                    .rounded(theme.radius)
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        h_flex().items_center().gap_2().child(
+                            div().text_sm().font_weight(FontWeight::SEMIBOLD).text_color(theme.foreground).child(display),
+                        ).child(
+                            div().text_xs().px_2().py_0p5().rounded_full().bg(theme.muted).text_color(theme.muted_foreground).child(format!("name: {name}")),
+                        ).when(is_default, |this| {
+                            this.child(div().text_xs().px_2().py_0p5().rounded_full().bg(theme.primary.opacity(0.15)).text_color(theme.primary).child("default"))
+                        }),
+                    )
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(format!("provider: {provider} · upstream model: {wire}")))
+                    .child(div().text_xs().font_family(theme.mono_font_family.clone()).text_color(theme.muted_foreground).child(format!("base_url: {base}")))
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(caps))
+                    .into_any_element(),
+            );
+        }
+        if model_rows.is_empty() {
+            model_rows.push(div().text_xs().text_color(theme.muted_foreground).child("No models configured").into_any_element());
+        }
+        body = body.child(self.settings_card(
+            "Models",
+            model_rows,
+            cx,
+        ));
+        body = body.child(
+            div()
+                .text_xs()
+                .text_color(theme.muted_foreground)
+                .child("Note: `models[].name` is the local display/selection name. Upstream requests send `models[].model`."),
+        );
+
+        let rows = vec![
+            self.settings_row("Project root", self.root_display.clone(), cx),
+            self.settings_row("Database", self.db_path.clone(), cx),
+            self.settings_row("Storage backend", self.config.storage.backend.clone(), cx),
+            self.settings_row("Default model", default_model, cx),
+            self.settings_row("Agent", format!("{} · max_turns {}", self.config.agent.name, self.config.agent.max_turns), cx),
+            self.settings_row("Plan mode", self.config.agent.plan_mode.to_string(), cx),
+            self.settings_row("Shell tool", if self.config.tools.shell_enabled { format!("enabled · timeout {}s", self.config.tools.shell_timeout_secs) } else { "disabled".into() }, cx),
+            self.settings_row("Approval mode", format!("{:?}", self.config.tools.approval_mode), cx),
+            self.settings_row("Sandbox", format!("{} (allow symlinks: {})", self.config.sandbox.root, self.config.sandbox.allow_symlinks), cx),
+            self.settings_row("Memory", if self.config.memory.enabled { format!("enabled · {} · max {}", self.config.memory.path, self.config.memory.max_entries) } else { "disabled".into() }, cx),
+            self.settings_row("Skills", format!("dirs: {}", self.config.skills.dirs.join(", ")), cx),
+            self.settings_row("Subagents", if self.config.subagents.enabled { format!("enabled · max_concurrent {}", self.config.subagents.max_concurrent) } else { "disabled".into() }, cx),
+            self.settings_row("Summarization", if self.config.summarization.enabled { format!("max_context_tokens {}", self.config.summarization.max_context_tokens) } else { "disabled".into() }, cx),
+            self.settings_row("Token budget", if self.config.token_budget.enabled { format!("max_tokens {}", self.config.token_budget.max_tokens) } else { "disabled".into() }, cx),
+            self.settings_row("Theme", if self.dark { "dark".into() } else { "light".into() }, cx),
+            self.settings_row("Upstream note", "model field is sent to cloud API; name is local".into(), cx),
+        ];
+        body = body.child(self.settings_card("Runtime", rows, cx));
+
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(header)
+            .child(
+                div()
+                    .id("settings-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(h_flex().w_full().justify_center().child(body)),
+            )
+            .into_any_element()
+    }
+
+    fn render_management_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        match self.sidebar_view {
+            SidebarView::Skills => self.render_skills_view(cx),
+            SidebarView::Memory => self.render_memory_view(cx),
+            SidebarView::Projects => self.render_projects_view(cx),
+            SidebarView::Settings => self.render_settings_view(cx),
+            SidebarView::Chats => self.render_chat(cx),
+        }
     }
 
     fn render_root(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1551,7 +2378,3 @@ pub fn run() {
             .detach_and_log_err(cx);
         });
 }
-
-// Keep `Value` and `Duration` imports available for follow-up milestones.
-#[allow(dead_code)]
-fn _unused(_: Value, _: Duration, _: &PathBuf, _: &AppConfig) {}
