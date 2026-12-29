@@ -1463,6 +1463,42 @@ impl SqliteStore {
         self.get_scheduled_task(id)
     }
 
+    /// Just set next_run_at (used when initializing interval schedules).
+    pub fn set_scheduled_next_run(&self, id: &str, next_run_at: Option<&str>) -> Result<()> {
+        let conn = self.conn.lock();
+        let changed = conn
+            .execute(
+                "UPDATE scheduled_tasks SET next_run_at = ?2 WHERE id = ?1",
+                params![id, next_run_at],
+            )
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        if changed == 0 {
+            return Err(MortenxError::NotFound(format!("scheduled task `{id}`")));
+        }
+        Ok(())
+    }
+
+    /// Record a scheduler/manual trigger result without touching the definition.
+    pub fn record_scheduled_run(
+        &self,
+        id: &str,
+        last_run_at: &str,
+        last_status: &str,
+        next_run_at: Option<&str>,
+    ) -> Result<()> {
+        let conn = self.conn.lock();
+        let changed = conn
+            .execute(
+                "UPDATE scheduled_tasks SET last_run_at = ?2, last_status = ?3, next_run_at = ?4, updated_at = ?5 WHERE id = ?1",
+                params![id, last_run_at, last_status, next_run_at, now_rfc3339()],
+            )
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        if changed == 0 {
+            return Err(MortenxError::NotFound(format!("scheduled task `{id}`")));
+        }
+        Ok(())
+    }
+
     pub fn delete_scheduled_task(&self, id: &str) -> Result<()> {
         let conn = self.conn.lock();
         let changed = conn

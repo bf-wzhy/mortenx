@@ -13,3 +13,4 @@
 | 34 | 想搜索历史对话中出现过的内容 | 全局搜索 API + CLI `mortenx search` | ✅ | [34-global-search.md](roadmap/34-global-search.md) |
 | 35 | 想直观看到总用量与运行状态 | 工作区统计 API + CLI `mortenx stats` | ✅ | [35-workspace-stats.md](roadmap/35-workspace-stats.md) |
 | 36 | 想在终端管理并手动执行定时任务 | 定时任务运行时复用 + CLI `tasks list/create/delete/trigger` | ✅ | [36-tasks-cli.md](roadmap/36-tasks-cli.md) |
+| 37 | 配置了定时任务却不会自动运行 | 后台调度循环（轮询到期任务、回写状态与下次时间） | ✅ | [37-background-scheduler.md](roadmap/37-background-scheduler.md) |

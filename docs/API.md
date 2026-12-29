@@ -197,6 +197,8 @@ data: <json>
 | GET/PATCH/DELETE | `/api/scheduled-tasks/{id}` | 详情 / 局部更新 / 删除 |
 | POST | `/api/scheduled-tasks/{id}/trigger` | 立即执行一次：`{task_id, thread_id, run_id, status}` |
 
+后台调度：`serve` 启动后在 `scheduler.enabled=true` 时按 `poll_interval_secs` 轮询，支持 `every 30s/5m/2h/1d`、`@hourly`、`@daily` 以及显式 RFC3339 `next_run_at`；到点自动创建 run，并回写 `last_run_at`/`last_status`/`next_run_at`。
+
 ## 错误响应
 
 | 状态码 | 含义 |

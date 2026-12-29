@@ -559,6 +559,11 @@ async fn cmd_serve(
     }
     init_tracing(&config.log_level);
     let manager = Arc::new(RunManager::new(config.clone(), &env.root)?);
+    let _scheduler = if config.scheduler.enabled {
+        Some(mortenx_runtime::spawn_scheduler(manager.clone()))
+    } else {
+        None
+    };
     let state = AppState::new(manager);
     println!(
         "mortenx gateway listening on http://{}:{}",

@@ -3,6 +3,7 @@
 pub mod export;
 pub mod manager;
 pub mod paths;
+pub mod scheduler;
 pub mod store;
 pub mod threads;
 
@@ -12,6 +13,7 @@ pub use manager::{
     StreamFrameEnvelope,
 };
 pub use paths::RuntimePaths;
+pub use scheduler::{next_run_after, parse_interval_secs, run_scheduler_tick, spawn_scheduler};
 pub use store::{
     CheckpointRecord, NewScheduledTask, NewThread, Project, ProjectDocument, RunRecord,
     ScheduledTask, SqliteStore, ThreadRecord, UploadRecord,
