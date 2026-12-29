@@ -1,4 +1,4 @@
-# 功能 36：定时任务 CLI
+# 功能 40：定时任务 CLI
 
 ## 用户建议
 
@@ -18,7 +18,7 @@ Gateway 有 `/api/scheduled-tasks`，但 CLI 用户没法创建/查看/触发定
   - `create <name> --schedule <expr> [--prompt] [--description] [--thread] [--model] [--disabled] [--json]`
   - `delete <id>`
   - `trigger <id> [--json]`（空 prompt 任务报错）
-- 更新 `docs/roadmap/36-tasks-cli.md`。
+- 更新 `docs/roadmap/40-tasks-cli.md`。
 
 ## 测试
 

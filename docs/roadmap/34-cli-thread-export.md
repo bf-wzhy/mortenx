@@ -1,4 +1,4 @@
-# 功能 30：CLI 导出线程
+# 功能 34：CLI 导出线程
 
 ## 用户建议
 
@@ -11,7 +11,7 @@
   - `--format markdown|md`（默认）或 `json`，其他格式返回参数错误；
   - `--output/-o <path>` 写入文件（自动创建父目录）并输出 `exported <id> to <path>`；
   - 未指定 `--output` 时直接输出到标准输出，可重定向。
-- 复用 `mortenx-runtime` 功能 29 的导出模块，保证 CLI 与 Gateway 输出一致。
+- 复用 `mortenx-runtime` 功能 33 的导出模块，保证 CLI 与 Gateway 输出一致。
 - 导出文件名/线程内容不受工作区沙箱限制（只读导出，由用户指定路径）。
 
 ## 测试

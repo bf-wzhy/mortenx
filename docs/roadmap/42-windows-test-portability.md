@@ -1,4 +1,4 @@
-# 修复 38：Windows 下 harness 测试跨平台兼容
+# 修复 42：Windows 下 harness 测试跨平台兼容
 
 ## 背景
 

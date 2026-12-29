@@ -33,8 +33,8 @@
 | 上传 / 产物 API | `mortenx-gateway` | 🟡 | multipart/JSON 上传、工作区产物读取/下载；无归档/交付校验；见 12 |
 | Skills / Memory API | `mortenx-gateway` | ✅ | CRUD、导出、检索、禁用 503；见 12 |
 | Projects / Trash API | `mortenx-gateway` | 🟡 | 项目/文档/归档/回收站/清除 + 会话归属移动与公共数据区域上传；无内容寻址与按天清理；见 12/29/31 |
-| Scheduled tasks | `mortenx-gateway` / `mortenx-runtime` | 🟡 | CRUD + 手动触发 + 后台轮询自动运行（interval/@hourly/@daily/next_run_at）；无完整 cron 表达式；见 12/36/37 |
-| CLI（init/doctor/serve/run/chat/threads/skills/search/stats/tasks） | `mortenx-cli` | ✅ | 见 13/28–36 |
+| Scheduled tasks | `mortenx-gateway` / `mortenx-runtime` | 🟡 | CRUD + 手动触发 + 后台轮询自动运行（interval/@hourly/@daily/next_run_at）；无完整 cron 表达式；见 12/40/41 |
+| CLI（init/doctor/serve/run/chat/threads/skills/search/stats/tasks） | `mortenx-cli` | ✅ | 见 13/32–40 |
 | 集成/端到端测试 | 各 crate `tests/` | ✅ | runtime/gateway/cli 全覆盖 100+ 用例；见 14 |
 | 桌面端聊天界面（侧边栏/线程/Markdown/流式/活动与文件面板） | `mortenx-desktop`（gpui-kit） | ✅ | 现代深/浅主题、Enter 发送、取消运行、产物预览；见 16–18 |
 | 桌面端管理视图（Skills/Memory/Projects/Settings） | `mortenx-desktop` | ✅ | CRUD + 主题切换 + 配置概览；见 19 |
