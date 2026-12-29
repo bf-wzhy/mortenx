@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/mortenx-core", "crates/mortenx-llm", "crates/mortenx-harness", "crates/mortenx-runtime", "crates/mortenx-gateway", "crates/mortenx-cli"]
+members = ["crates/mortenx-core", "crates/mortenx-llm", "crates/mortenx-harness", "crates/mortenx-runtime", "crates/mortenx-gateway", "crates/mortenx-cli", "crates/mortenx-desktop"]
 
 [workspace.package]
 version = "0.1.0"

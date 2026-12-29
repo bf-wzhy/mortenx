@@ -1,0 +1,23 @@
+[package]
+name = "mortenx-desktop"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "mortenx-desktop"
+path = "src/main.rs"
+
+[dependencies]
+gpui-kit = { version = "1.2.0", default-features = false, features = ["gpui-fast", "component", "assets"] }
+mortenx-core = { path = "../mortenx-core" }
+mortenx-harness = { path = "../mortenx-harness" }
+mortenx-runtime = { path = "../mortenx-runtime" }
+mortenx-llm = { path = "../mortenx-llm" }
+futures.workspace = true
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
