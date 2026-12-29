@@ -1,6 +1,12 @@
+pub mod artifacts;
+pub mod memory;
 pub mod models;
+pub mod projects;
 pub mod runs;
+pub mod scheduled;
+pub mod skills;
 pub mod threads;
+pub mod uploads;
 
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -117,6 +123,73 @@ pub fn api_router() -> Router<AppState> {
         )
         .route("/api/langgraph/runs/wait", post(runs::stateless_wait))
         .route("/api/langgraph/runs/stream", post(runs::stateless_stream))
+        // Resources: uploads & artifacts
+        .route(
+            "/api/threads/{id}/uploads",
+            get(uploads::list_uploads).post(uploads::upload_files),
+        )
+        .route("/api/threads/{id}/artifacts", get(artifacts::list_artifacts))
+        .route(
+            "/api/threads/{id}/artifacts/{*path}",
+            get(artifacts::get_artifact),
+        )
+        // Skills
+        .route("/api/skills", get(skills::list_skills).post(skills::create_skill))
+        .route(
+            "/api/skills/{name}",
+            get(skills::get_skill)
+                .put(skills::update_skill)
+                .patch(skills::update_skill)
+                .delete(skills::delete_skill),
+        )
+        .route("/api/skills/{name}/export", get(skills::export_skill))
+        // Memory
+        .route(
+            "/api/memory",
+            get(memory::list_memory)
+                .post(memory::add_memory)
+                .delete(memory::clear_memory),
+        )
+        .route("/api/memory/search", get(memory::search_memory))
+        .route("/api/memory/{id}", axum::routing::delete(memory::delete_memory))
+        // Projects & documents
+        .route(
+            "/api/projects",
+            get(projects::list_projects).post(projects::create_project),
+        )
+        .route(
+            "/api/projects/{id}",
+            get(projects::get_project)
+                .patch(projects::update_project)
+                .delete(projects::delete_project),
+        )
+        .route("/api/projects/{id}/archive", post(projects::archive_project))
+        .route("/api/projects/{id}/restore", post(projects::restore_project))
+        .route(
+            "/api/projects/{id}/documents",
+            get(projects::list_documents).post(projects::add_document),
+        )
+        .route(
+            "/api/projects/{id}/documents/{doc_id}",
+            get(projects::get_document).delete(projects::delete_document),
+        )
+        // Trash
+        .route("/api/trash", get(projects::list_trash))
+        .route("/api/trash/purge", post(projects::purge_trash))
+        .route("/api/trash/{kind}/{id}/restore", post(projects::restore_trash_item))
+        .route("/api/trash/{kind}/{id}/purge", post(projects::purge_trash_item))
+        // Scheduled tasks
+        .route(
+            "/api/scheduled-tasks",
+            get(scheduled::list_tasks).post(scheduled::create_task),
+        )
+        .route(
+            "/api/scheduled-tasks/{id}",
+            get(scheduled::get_task)
+                .patch(scheduled::update_task)
+                .delete(scheduled::delete_task),
+        )
+        .route("/api/scheduled-tasks/{id}/trigger", post(scheduled::trigger_task))
 }
 
 async fn info(axum::extract::State(state): axum::extract::State<AppState>) -> Json<Value> {

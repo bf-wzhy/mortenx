@@ -54,3 +54,15 @@ pub fn parse_json(bytes: &axum::body::Bytes) -> Result<serde_json::Value, ApiErr
     }
     Ok(value)
 }
+
+impl From<std::io::Error> for ApiError {
+    fn from(e: std::io::Error) -> Self {
+        ApiError(MortenxError::Io(e))
+    }
+}
+
+impl From<serde_json::Error> for ApiError {
+    fn from(e: serde_json::Error) -> Self {
+        ApiError(MortenxError::Serde(e))
+    }
+}

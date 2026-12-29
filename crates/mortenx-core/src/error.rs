@@ -28,6 +28,8 @@ pub enum MortenxError {
     ApprovalRequired(String),
     #[error("cancelled: {0}")]
     Cancelled(String),
+    #[error("service unavailable: {0}")]
+    Unavailable(String),
     #[error("storage error: {0}")]
     Storage(String),
     #[error("io error: {0}")]
@@ -51,6 +53,7 @@ impl MortenxError {
             MortenxError::Forbidden(_) => 403,
             MortenxError::ApprovalRequired(_) => 409,
             MortenxError::Cancelled(_) => 409,
+            MortenxError::Unavailable(_) => 503,
             MortenxError::Config(_) => 500,
             MortenxError::Model(_) => 502,
             MortenxError::Tool(_) | MortenxError::Sandbox(_) => 400,
