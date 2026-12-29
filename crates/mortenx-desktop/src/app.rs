@@ -609,14 +609,31 @@ impl MortenxApp {
         let mut nav = v_flex().gap_1().px_2();
         for (view, label, icon) in nav_items {
             let selected = self.sidebar_view == view;
+            let item_bg = if selected { theme.sidebar_accent } else { theme.transparent };
+            let item_fg = if selected {
+                theme.sidebar_accent_foreground
+            } else {
+                theme.sidebar_foreground
+            };
+            let hover_bg = if selected { theme.sidebar_accent } else { theme.list_hover };
             nav = nav.child(
-                Button::new(SharedString::from(format!("nav-{label}")))
-                    .ghost()
-                    .small()
+                h_flex()
+                    .id(SharedString::from(format!("nav-{label}")))
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(label))
+                    .test_support()
                     .w_full()
-                    .icon(icon)
-                    .label(label)
-                    .toggled(selected)
+                    .items_center()
+                    .justify_start()
+                    .gap_2()
+                    .h(px(34.))
+                    .px_3()
+                    .rounded(theme.radius)
+                    .cursor_pointer()
+                    .bg(item_bg)
+                    .text_color(item_fg)
+                    .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                    .hover(move |this| this.bg(hover_bg))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                         this.sidebar_view = view;
                         this.error_banner = None;
@@ -630,7 +647,30 @@ impl MortenxApp {
                             let _ = this.commands.unbounded_send(WorkerCommand::RefreshProjects);
                         }
                         cx.notify();
-                    })),
+                    }))
+                    // Fixed-width icon slot keeps every icon centered on the same
+                    // vertical axis and every label starting at the same x.
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("nav-icon-{label}")))
+                            .test_support()
+                            .w(px(20.))
+                            .h(px(20.))
+                            .flex_shrink_0()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(Icon::new(icon).size(px(16.)).text_color(item_fg)),
+                    )
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("nav-text-{label}")))
+                            .test_support()
+                            .text_sm()
+                            .font_weight(if selected { FontWeight::MEDIUM } else { FontWeight::NORMAL })
+                            .text_color(item_fg)
+                            .child(label),
+                    ),
             );
         }
 
@@ -2676,6 +2716,27 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("new-chat").is_some());
             assert!(window.try_find("send-message").is_some());
+
+            // Sidebar nav: icons share one x-axis, labels share one left edge.
+            let icon_x: Vec<Pixels> = ["Chats", "Skills", "Memory", "Projects", "Settings"]
+                .iter()
+                .map(|l| {
+                    let id = format!("nav-icon-{l}");
+                    window.find(id).bounds().origin.x
+                })
+                .collect();
+            let text_x: Vec<Pixels> = ["Chats", "Skills", "Memory", "Projects", "Settings"]
+                .iter()
+                .map(|l| {
+                    let id = format!("nav-text-{l}");
+                    window.find(id).bounds().origin.x
+                })
+                .collect();
+            assert!(icon_x.windows(2).all(|w| w[0] == w[1]), "icon x mismatch: {icon_x:?}");
+            assert!(text_x.windows(2).all(|w| w[0] == w[1]), "label x mismatch: {text_x:?}");
+            assert!(text_x[0] > icon_x[0], "labels must sit to the right of icons");
+            let nav_left = window.find("nav-Chats").bounds().origin.x;
+            assert!(icon_x[0] > nav_left, "icons must be left-aligned inside padded nav row");
 
             window.click("nav-Skills", cx);
             window.render_frame(cx);

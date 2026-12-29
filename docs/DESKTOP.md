@@ -3,12 +3,11 @@
 ## 1. 目标
 
 基于 **gpui-kit**（GPUI + GPUI Base + GPUI Component + 图标资源）与 **mortenx harness/runtime**
-实现原生桌面 Agent 应用 `mortenx-desktop`，参考 deer-flow Web 应用的核心功能，
-提供现代、流畅、离线可用的桌面体验。
+实现原生桌面 Agent 应用 `mortenx-desktop`，提供现代、流畅、离线可用的桌面体验。
 
 ## 2. 功能范围
 
-### 核心会话（参考 deer-flow Web 聊天页）
+### 核心会话
 
 - 左侧边栏：品牌区、新建对话、线程搜索、线程列表（标题/时间/当前选中）、删除线程
 - 对话区：消息列表（用户/助手/工具卡片）、Markdown 渲染、流式更新、自动滚动
@@ -19,7 +18,7 @@
   - **Activity**：运行状态、模型、token 用量、工具调用/事件时间线、Todo 列表
   - **Files**：线程工作区产物列表、点击预览内容
 
-### 管理视图（参考 deer-flow Web 侧边导航）
+### 管理视图
 
 - **Skills**：列出/查看/创建/删除技能（SKILL.md frontmatter 语义）
 - **Memory**：列出/搜索/添加/删除长期记忆

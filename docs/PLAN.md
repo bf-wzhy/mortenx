@@ -2,8 +2,6 @@
 
 ## 1. 目标
 
-将 deer-flow 的 Python 实现重写为 Rust 项目 **mortenx**，交付两部分能力：
-
 1. **Agent Harness SDK**：可嵌入其他 Rust 应用的库，提供模型抽象、消息与工具协议、
    中间件化 agent 循环、内置工具与工作区沙箱、技能（Skills）、记忆（Memory）、
    子智能体（Subagents）、上下文压缩、循环检测、人工审批（HITL）等。
