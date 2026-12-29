@@ -9,3 +9,4 @@
 | 30 | 想在终端里直接导出会话文件 | CLI `threads export`（Markdown/JSON、`--output`） | ✅ | [30-cli-thread-export.md](roadmap/30-cli-thread-export.md) |
 | 31 | 想快速查看某个会话的历史消息 | 线程消息分页 API + CLI `threads messages` | ✅ | [31-thread-messages.md](roadmap/31-thread-messages.md) |
 | 32 | 想从某段对话分叉出新会话做尝试 | 线程分叉 API（复制检查点、可截断） | ✅ | [32-thread-fork-api.md](roadmap/32-thread-fork-api.md) |
+| 33 | 想在终端里快速分叉会话做实验 | CLI `threads fork`（`--title`、`--max-messages`） | ✅ | [33-cli-thread-fork.md](roadmap/33-cli-thread-fork.md) |

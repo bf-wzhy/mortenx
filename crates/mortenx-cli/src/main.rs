@@ -206,6 +206,17 @@ enum ThreadsCommand {
     Get { id: String },
     /// Rename a thread
     Rename { id: String, title: String },
+    /// Fork a thread from its latest checkpoint
+    Fork {
+        id: String,
+        #[arg(long)]
+        title: Option<String>,
+        /// Keep only the first N messages
+        #[arg(long)]
+        max_messages: Option<usize>,
+        #[arg(long)]
+        json: bool,
+    },
     /// Show non-hidden messages from the latest checkpoint
     Messages {
         id: String,
@@ -739,6 +750,31 @@ async fn cmd_threads(env: &Env, command: ThreadsCommand) -> Result<ExitCode> {
                 t.id,
                 t.title.unwrap_or_else(|| "(untitled)".into())
             );
+        }
+        ThreadsCommand::Fork {
+            id,
+            title,
+            max_messages,
+            json: json_out,
+        } => {
+            let (thread, message_count) =
+                mortenx_runtime::fork_thread(manager.store(), &id, title.as_deref(), max_messages)?;
+            if json_out {
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(&json!({
+                        "thread": thread,
+                        "thread_id": thread.id,
+                        "source_thread_id": id,
+                        "message_count": message_count,
+                    }))?
+                );
+            } else {
+                println!(
+                    "forked {} -> {} ({} messages)",
+                    id, thread.id, message_count
+                );
+            }
         }
         ThreadsCommand::Messages {
             id,

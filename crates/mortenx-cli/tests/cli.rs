@@ -269,3 +269,50 @@ fn threads_messages_shows_history_and_pagination() {
     assert_eq!(page["offset"], 1);
     assert!(page["total"].as_u64().unwrap() >= 2);
 }
+
+#[test]
+fn threads_fork_creates_new_thread_with_truncated_context() {
+    let dir = tempfile::tempdir().unwrap();
+    assert!(run_cli(dir.path(), &["init"]).status.success());
+    let run = run_cli(dir.path(), &["run", "fork context", "--json"]);
+    assert!(run.status.success(), "{}", stderr(&run));
+    let run_json: Value = serde_json::from_str(&stdout(&run)).unwrap();
+    let source_id = run_json["thread_id"].as_str().unwrap().to_string();
+
+    let fork = run_cli(
+        dir.path(),
+        &[
+            "threads",
+            "fork",
+            &source_id,
+            "--title",
+            "Fork Branch",
+            "--max-messages",
+            "2",
+            "--json",
+        ],
+    );
+    assert!(fork.status.success(), "{}", stderr(&fork));
+    let value: Value = serde_json::from_str(&stdout(&fork)).unwrap();
+    let fork_id = value["thread_id"].as_str().unwrap().to_string();
+    assert_ne!(fork_id, source_id);
+    assert_eq!(value["thread"]["title"], "Fork Branch");
+    assert_eq!(value["source_thread_id"], source_id.as_str());
+    assert_eq!(value["message_count"], 2);
+    assert_eq!(
+        value["thread"]["metadata"]["forked_from"],
+        source_id.as_str()
+    );
+
+    let get = run_cli(dir.path(), &["threads", "get", &fork_id]);
+    assert!(get.status.success());
+    assert!(stdout(&get).contains("Fork Branch"));
+    let source = run_cli(dir.path(), &["threads", "get", &source_id]);
+    assert!(source.status.success());
+
+    let bad = run_cli(
+        dir.path(),
+        &["threads", "fork", &source_id, "--max-messages", "0"],
+    );
+    assert!(!bad.status.success());
+}
