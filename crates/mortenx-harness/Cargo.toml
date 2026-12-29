@@ -19,6 +19,7 @@ hex.workspace = true
 parking_lot.workspace = true
 tracing.workspace = true
 futures.workspace = true
+tokio-util.workspace = true
 
 [dev-dependencies]
 tokio.workspace = true
