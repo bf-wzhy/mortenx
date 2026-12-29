@@ -17,13 +17,15 @@ macOS 桌面端无头 UI 测试与构建，以及版本标签触发的发布打�
 | Job | Runner | 内容 |
 | --- | --- | --- |
 | `fmt` | ubuntu-latest | `cargo fmt --all -- --check` |
-| `sdk` | ubuntu-latest + macos-latest 矩阵 | `cargo clippy --workspace --exclude mortenx-desktop --all-targets --locked -- -D warnings` 与 `cargo test --workspace --exclude mortenx-desktop --locked` |
+| `sdk` | ubuntu-latest | `cargo clippy --workspace --exclude mortenx-desktop --all-targets --locked -- -D warnings`、`cargo test --workspace --exclude mortenx-desktop --locked`、`cargo build --locked -p mortenx-cli` |
 | `desktop` | macos-latest | `cargo clippy -p mortenx-desktop --all-targets --locked -- -D warnings`、`cargo test -p mortenx-desktop --locked`（桥接集成 + gpui-kit Headless UI 测试）、构建 `mortenx-desktop` 与 `mortenx-cli` |
 
 说明：
 
-- SDK/Gateway/CLI 在 Linux 与 macOS 双平台验证；桌面端依赖 gpui-fast/macOS 平台，
-  在 macOS runner 上完整验证（含真实 headless 布局断言）。
+- SDK/Gateway/CLI 在 ubuntu runner 上验证（Linux 兼容）；桌面端依赖
+  gpui-fast/macOS 平台，在 macOS runner 上完整验证（含真实 headless 布局断言），
+  并且对 Dependabot 自动 PR 跳过 macOS 桌面 job 以节约队列与额度。
+- 各 job 设置超时（fmt 15m / sdk 30m / desktop 45m），避免 runner 卡死。
 - 使用 `jdx/mise-action@v2` 安装工具链，`Swatinem/rust-cache@v2` 缓存 Cargo 构建。
 
 ### 2. `.github/workflows/release.yml`

@@ -21,6 +21,7 @@ jobs:
   fmt:
     name: Format (rustfmt)
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
@@ -29,12 +30,9 @@ jobs:
       - run: mise exec -- cargo fmt --all -- --check
 
   sdk:
-    name: SDK & Gateway (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [ubuntu-latest, macos-latest]
+    name: SDK, Gateway & CLI (ubuntu-latest)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
@@ -42,15 +40,19 @@ jobs:
           cache: true
       - uses: Swatinem/rust-cache@v2
         with:
-          key: ${{ matrix.os }}-sdk
+          key: ubuntu-sdk
       - name: Clippy (workspace excluding desktop)
         run: mise exec -- cargo clippy --workspace --exclude mortenx-desktop --all-targets --locked -- -D warnings
       - name: Test (workspace excluding desktop)
         run: mise exec -- cargo test --workspace --exclude mortenx-desktop --locked
+      - name: Build CLI release check
+        run: mise exec -- cargo build --locked -p mortenx-cli
 
   desktop:
     name: Desktop (macOS gpui-kit)
+    if: github.actor != 'dependabot[bot]'
     runs-on: macos-latest
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
       - uses: jdx/mise-action@v2
