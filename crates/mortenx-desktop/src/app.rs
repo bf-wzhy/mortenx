@@ -96,6 +96,8 @@ pub struct MortenxApp {
     run_started_at: Option<Instant>,
 
     right_panel_open: bool,
+    sidebar_open: bool,
+    narrow_window: bool,
     right_tab: RightTab,
     artifacts: Vec<ArtifactInfo>,
     artifact_preview: Option<(String, String)>,
@@ -283,6 +285,17 @@ impl MortenxApp {
             },
         );
 
+        let bounds_sub = cx.observe_window_bounds(window, |this, window, cx| {
+            let narrow = window.viewport_size().width < px(1040.);
+            if narrow != this.narrow_window {
+                this.narrow_window = narrow;
+                if narrow {
+                    this.right_panel_open = false;
+                }
+                cx.notify();
+            }
+        });
+
         // Event pump: background worker -> GPUI foreground updates.
         cx.spawn(async move |this, cx| {
             while let Some(event) = events.next().await {
@@ -296,6 +309,7 @@ impl MortenxApp {
         })
         .detach();
 
+        let narrow_window = window.viewport_size().width < px(1040.);
         Self {
             config: Arc::new(config),
             root,
@@ -323,7 +337,9 @@ impl MortenxApp {
             activity: Vec::new(),
             todos: Vec::new(),
             run_started_at: None,
-            right_panel_open: true,
+            right_panel_open: !narrow_window,
+            sidebar_open: true,
+            narrow_window,
             right_tab: RightTab::Activity,
             artifacts: Vec::new(),
             artifact_preview: None,
@@ -369,6 +385,7 @@ impl MortenxApp {
                 composer_sub,
                 memory_search_sub,
                 global_search_sub,
+                bounds_sub,
             ],
         }
     }
@@ -1191,7 +1208,36 @@ impl MortenxApp {
 
     // ------------------------- Rendering -------------------------
 
+    fn open_sidebar_view(&mut self, view: SidebarView, cx: &mut Context<Self>) {
+        self.sidebar_view = view;
+        self.error_banner = None;
+        if view == SidebarView::Chats {
+            let _ = self.commands.unbounded_send(WorkerCommand::RefreshThreads);
+        } else if view == SidebarView::Search {
+            let query = self.global_search_query.trim().to_string();
+            if !query.is_empty() {
+                let _ = self
+                    .commands
+                    .unbounded_send(WorkerCommand::SearchThreads { query, limit: 50 });
+            }
+        } else if view == SidebarView::Tasks {
+            let _ = self.commands.unbounded_send(WorkerCommand::RefreshTasks);
+        } else if view == SidebarView::Stats {
+            let _ = self.commands.unbounded_send(WorkerCommand::RefreshStats);
+        } else if view == SidebarView::Skills {
+            let _ = self.commands.unbounded_send(WorkerCommand::RefreshSkills);
+        } else if view == SidebarView::Memory {
+            let _ = self.commands.unbounded_send(WorkerCommand::RefreshMemory);
+        } else if view == SidebarView::Projects {
+            let _ = self.commands.unbounded_send(WorkerCommand::RefreshProjects);
+        }
+        cx.notify();
+    }
+
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        if !self.sidebar_open {
+            return self.render_sidebar_rail(cx);
+        }
         let theme = cx.theme().clone();
         let tr = messages(self.lang);
         let nav_items: [(SidebarView, &str, &str, IconName); 8] = [
@@ -1281,31 +1327,7 @@ impl MortenxApp {
                     })
                     .hover(move |this| this.bg(hover_bg))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        this.sidebar_view = view;
-                        this.error_banner = None;
-                        if view == SidebarView::Chats {
-                            let _ = this.commands.unbounded_send(WorkerCommand::RefreshThreads);
-                        } else if view == SidebarView::Search {
-                            let query = this.global_search_query.trim().to_string();
-                            if !query.is_empty() {
-                                let _ =
-                                    this.commands.unbounded_send(WorkerCommand::SearchThreads {
-                                        query,
-                                        limit: 50,
-                                    });
-                            }
-                        } else if view == SidebarView::Tasks {
-                            let _ = this.commands.unbounded_send(WorkerCommand::RefreshTasks);
-                        } else if view == SidebarView::Stats {
-                            let _ = this.commands.unbounded_send(WorkerCommand::RefreshStats);
-                        } else if view == SidebarView::Skills {
-                            let _ = this.commands.unbounded_send(WorkerCommand::RefreshSkills);
-                        } else if view == SidebarView::Memory {
-                            let _ = this.commands.unbounded_send(WorkerCommand::RefreshMemory);
-                        } else if view == SidebarView::Projects {
-                            let _ = this.commands.unbounded_send(WorkerCommand::RefreshProjects);
-                        }
-                        cx.notify();
+                        this.open_sidebar_view(view, cx);
                     }))
                     // Fixed-width icon slot keeps every icon centered on the same
                     // vertical axis and every label starting at the same x.
@@ -1353,39 +1375,59 @@ impl MortenxApp {
         sidebar = sidebar.child(
             h_flex()
                 .items_center()
+                .justify_between()
                 .gap_2()
                 .px_4()
                 .pt_4()
                 .pb_3()
                 .child(
-                    div()
-                        .size(px(30.))
-                        .rounded(theme.radius_lg)
-                        .bg(theme.primary)
-                        .flex()
+                    h_flex()
                         .items_center()
-                        .justify_center()
+                        .gap_2()
+                        .min_w_0()
                         .child(
-                            Icon::new(IconName::Bot)
-                                .small()
-                                .text_color(theme.primary_foreground),
+                            div()
+                                .size(px(30.))
+                                .rounded(theme.radius_lg)
+                                .bg(theme.primary)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    Icon::new(IconName::Bot)
+                                        .small()
+                                        .text_color(theme.primary_foreground),
+                                ),
+                        )
+                        .child(
+                            v_flex()
+                                .gap_0()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_base()
+                                        .font_weight(FontWeight::BOLD)
+                                        .child("mortenx"),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(tr.app_tagline),
+                                ),
                         ),
                 )
                 .child(
-                    v_flex()
-                        .gap_0()
-                        .child(
-                            div()
-                                .text_base()
-                                .font_weight(FontWeight::BOLD)
-                                .child("mortenx"),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(tr.app_tagline),
-                        ),
+                    Button::new("toggle-sidebar")
+                        .ghost()
+                        .xsmall()
+                        .icon(IconName::PanelLeftClose)
+                        .tooltip(tr.collapse_sidebar)
+                        .accessibility_label(tr.collapse_sidebar)
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.sidebar_open = false;
+                            cx.notify();
+                        })),
                 ),
         );
 
@@ -1484,9 +1526,11 @@ impl MortenxApp {
                     Some(name) => format!("{subtitle} · {name}"),
                     None => subtitle,
                 };
+                let row_group = SharedString::from(format!("thread-group-{}", thread.id));
                 list = list.child(
                     h_flex()
                         .id(SharedString::from(format!("thread-row-{}", thread.id)))
+                        .group(row_group.clone())
                         .w_full()
                         .items_center()
                         .gap_1()
@@ -1528,31 +1572,48 @@ impl MortenxApp {
                             ),
                         )
                         .child(
-                            Button::new(SharedString::from(format!("move-{}", thread.id)))
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Folder)
-                                .tooltip(tr.move_to_project)
-                                .on_click(cx.listener(move |this, _, _window, cx| {
-                                    if this.thread_project_menu.as_deref()
-                                        == Some(tid_move.as_str())
-                                    {
-                                        this.thread_project_menu = None;
-                                    } else {
-                                        this.thread_project_menu = Some(tid_move.clone());
-                                    }
-                                    cx.notify();
-                                })),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!("del-{}", thread.id)))
-                                .ghost()
-                                .xsmall()
-                                .icon(IconName::Delete)
-                                .tooltip(tr.delete_chat)
-                                .on_click(cx.listener(move |this, _, _window, cx| {
-                                    this.delete_thread(tid_del.clone(), cx);
-                                })),
+                            h_flex()
+                                .items_center()
+                                .gap_0()
+                                .flex_shrink_0()
+                                .when(selected, |this| this.visible())
+                                .when(!selected, |this| {
+                                    this.invisible()
+                                        .group_hover(row_group, |style| style.visible())
+                                })
+                                .child(
+                                    Button::new(SharedString::from(format!("move-{}", thread.id)))
+                                        .ghost()
+                                        .xsmall()
+                                        .min_w(px(26.))
+                                        .min_h(px(26.))
+                                        .icon(IconName::Folder)
+                                        .tooltip(tr.move_to_project)
+                                        .accessibility_label(tr.move_to_project)
+                                        .on_click(cx.listener(move |this, _, _window, cx| {
+                                            if this.thread_project_menu.as_deref()
+                                                == Some(tid_move.as_str())
+                                            {
+                                                this.thread_project_menu = None;
+                                            } else {
+                                                this.thread_project_menu = Some(tid_move.clone());
+                                            }
+                                            cx.notify();
+                                        })),
+                                )
+                                .child(
+                                    Button::new(SharedString::from(format!("del-{}", thread.id)))
+                                        .ghost()
+                                        .xsmall()
+                                        .min_w(px(26.))
+                                        .min_h(px(26.))
+                                        .icon(IconName::Delete)
+                                        .tooltip(tr.delete_chat)
+                                        .accessibility_label(tr.delete_chat)
+                                        .on_click(cx.listener(move |this, _, _window, cx| {
+                                            this.delete_thread(tid_del.clone(), cx);
+                                        })),
+                                ),
                         ),
                 );
                 if menu_open {
@@ -1707,9 +1768,12 @@ impl MortenxApp {
                                 Button::new("language-toggle")
                                     .ghost()
                                     .xsmall()
+                                    .min_w(px(28.))
+                                    .min_h(px(28.))
                                     .icon(IconName::Globe)
                                     .label(self.lang.short_label())
                                     .tooltip(tr.switch_language)
+                                    .accessibility_label(tr.switch_language)
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.toggle_language(window, cx)
                                     })),
@@ -1718,12 +1782,19 @@ impl MortenxApp {
                                 Button::new("theme-toggle")
                                     .ghost()
                                     .xsmall()
+                                    .min_w(px(28.))
+                                    .min_h(px(28.))
                                     .icon(if self.dark {
                                         IconName::Sun
                                     } else {
                                         IconName::Moon
                                     })
                                     .tooltip(if self.dark {
+                                        tr.switch_to_light
+                                    } else {
+                                        tr.switch_to_dark
+                                    })
+                                    .accessibility_label(if self.dark {
                                         tr.switch_to_light
                                     } else {
                                         tr.switch_to_dark
@@ -1735,6 +1806,157 @@ impl MortenxApp {
                     ),
             );
         sidebar.into_any_element()
+    }
+
+    fn render_sidebar_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let nav_items: [(SidebarView, &str, &str, IconName); 8] = [
+            (SidebarView::Chats, "Chats", tr.nav_chats, IconName::Inbox),
+            (
+                SidebarView::Search,
+                "Search",
+                tr.nav_search,
+                IconName::Search,
+            ),
+            (
+                SidebarView::Tasks,
+                "Tasks",
+                tr.nav_tasks,
+                IconName::Calendar,
+            ),
+            (
+                SidebarView::Stats,
+                "Stats",
+                tr.nav_stats,
+                IconName::ChartPie,
+            ),
+            (
+                SidebarView::Skills,
+                "Skills",
+                tr.nav_skills,
+                IconName::BookOpen,
+            ),
+            (
+                SidebarView::Memory,
+                "Memory",
+                tr.nav_memory,
+                IconName::MemoryStick,
+            ),
+            (
+                SidebarView::Projects,
+                "Projects",
+                tr.nav_projects,
+                IconName::Folder,
+            ),
+            (
+                SidebarView::Settings,
+                "Settings",
+                tr.nav_settings,
+                IconName::Settings,
+            ),
+        ];
+
+        let mut rail = v_flex()
+            .w(px(68.))
+            .h_full()
+            .flex_shrink_0()
+            .items_center()
+            .gap_2()
+            .py_3()
+            .rounded(px(16.))
+            .border_1()
+            .border_color(theme.border)
+            .bg(theme.sidebar)
+            .shadow_sm()
+            .overflow_hidden()
+            .text_color(theme.sidebar_foreground)
+            .child(
+                div()
+                    .size(px(32.))
+                    .rounded(theme.radius_lg)
+                    .bg(theme.primary)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        Icon::new(IconName::Bot)
+                            .small()
+                            .text_color(theme.primary_foreground),
+                    ),
+            )
+            .child(
+                Button::new("toggle-sidebar")
+                    .ghost()
+                    .small()
+                    .icon(IconName::PanelLeftOpen)
+                    .tooltip(tr.expand_sidebar)
+                    .accessibility_label(tr.expand_sidebar)
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.sidebar_open = true;
+                        cx.notify();
+                    })),
+            );
+
+        for (view, key, label, icon) in nav_items {
+            let selected = self.sidebar_view == view;
+            rail = rail.child(
+                Button::new(SharedString::from(format!("nav-{key}")))
+                    .ghost()
+                    .small()
+                    .toggled(selected)
+                    .icon(icon)
+                    .tooltip(label)
+                    .accessibility_label(label)
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.open_sidebar_view(view, cx);
+                    })),
+            );
+        }
+
+        rail = rail
+            .child(
+                Button::new("new-chat")
+                    .primary()
+                    .small()
+                    .icon(IconName::Plus)
+                    .tooltip(tr.new_chat)
+                    .accessibility_label(tr.new_chat)
+                    .on_click(cx.listener(|this, _, _window, cx| this.new_chat(cx))),
+            )
+            .child(div().flex_1())
+            .child(
+                Button::new("language-toggle")
+                    .ghost()
+                    .small()
+                    .icon(IconName::Globe)
+                    .tooltip(tr.switch_language)
+                    .accessibility_label(tr.switch_language)
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_language(window, cx))),
+            )
+            .child(
+                Button::new("theme-toggle")
+                    .ghost()
+                    .small()
+                    .icon(if self.dark {
+                        IconName::Sun
+                    } else {
+                        IconName::Moon
+                    })
+                    .tooltip(if self.dark {
+                        tr.switch_to_light
+                    } else {
+                        tr.switch_to_dark
+                    })
+                    .accessibility_label(if self.dark {
+                        tr.switch_to_light
+                    } else {
+                        tr.switch_to_dark
+                    })
+                    .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
+            );
+
+        rail.into_any_element()
     }
 
     fn render_message(&self, msg: UiMessage, cx: &mut Context<Self>) -> AnyElement {
@@ -2026,6 +2248,118 @@ impl MortenxApp {
             Some(m) => format!("{}  ·  {}", m.display_name, m.model),
             None => tr.model.into(),
         };
+        let thread_actions = {
+            let app = cx.entity();
+            Button::new("thread-actions")
+                .ghost()
+                .small()
+                .icon(IconName::EllipsisVertical)
+                .tooltip(tr.thread_actions)
+                .accessibility_label(tr.thread_actions)
+                .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                    let rename_app = app.clone();
+                    let fork_app = app.clone();
+                    let export_app = app.clone();
+                    menu.min_w(px(172.))
+                        .item(
+                            PopupMenuItem::element(move |_, cx| {
+                                let fg = cx.theme().foreground;
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(Icon::new(IconName::Replace).xsmall().text_color(fg))
+                                    .child(div().text_sm().child(tr.rename_chat))
+                            })
+                            .accessibility_label(tr.rename_chat)
+                            .on_click(move |_, window, cx| {
+                                rename_app.update(cx, |this, cx| {
+                                    this.open_thread_dialog(ThreadDialog::Rename, window, cx)
+                                });
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, cx| {
+                                let fg = cx.theme().foreground;
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(Icon::new(IconName::Network).xsmall().text_color(fg))
+                                    .child(div().text_sm().child(tr.fork_chat))
+                            })
+                            .accessibility_label(tr.fork_chat)
+                            .on_click(move |_, window, cx| {
+                                fork_app.update(cx, |this, cx| {
+                                    this.open_thread_dialog(ThreadDialog::Fork, window, cx)
+                                });
+                            }),
+                        )
+                        .item(
+                            PopupMenuItem::element(move |_, cx| {
+                                let fg = cx.theme().foreground;
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Icon::new(IconName::ExternalLink).xsmall().text_color(fg),
+                                    )
+                                    .child(div().text_sm().child(tr.export_chat))
+                            })
+                            .accessibility_label(tr.export_chat)
+                            .on_click(move |_, window, cx| {
+                                export_app.update(cx, |this, cx| {
+                                    this.open_thread_dialog(ThreadDialog::Export, window, cx)
+                                });
+                            }),
+                        )
+                })
+        };
+        let model_switcher = {
+            let app = cx.entity();
+            let models = self.models.clone();
+            let selected_idx = self.selected_model_idx;
+            Button::new("model-switcher")
+                .ghost()
+                .small()
+                .label(model_label)
+                .dropdown_caret(true)
+                .tooltip(tr.model_switcher_tooltip)
+                .accessibility_label(tr.model)
+                .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                    let menu = menu.scrollable(true).min_w(px(300.));
+                    if models.is_empty() {
+                        return menu.item(PopupMenuItem::new(tr.model).disabled(true));
+                    }
+                    models.iter().enumerate().fold(menu, |menu, (idx, m)| {
+                        let display = m.display_name.clone();
+                        let wire = m.model.clone();
+                        let label = format!("{display}  ·  {wire}");
+                        let app = app.clone();
+                        menu.item(
+                            PopupMenuItem::element(move |_, cx| {
+                                let muted = cx.theme().muted_foreground;
+                                h_flex()
+                                    .w_full()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_4()
+                                    .child(div().text_sm().child(display.clone()))
+                                    .child(div().text_xs().text_color(muted).child(wire.clone()))
+                            })
+                            .accessibility_label(label)
+                            .checked(idx == selected_idx)
+                            .on_click(move |_, _, cx| {
+                                app.update(cx, |this, cx| {
+                                    this.selected_model_idx = idx;
+                                    cx.notify();
+                                });
+                            }),
+                        )
+                    })
+                })
+        };
         let header = h_flex()
             .h(px(52.))
             .flex_shrink_0()
@@ -2055,6 +2389,7 @@ impl MortenxApp {
                             .py_1()
                             .rounded_full()
                             .bg(theme.muted)
+                            .flex_shrink_0()
                             .child(div().size(px(6.)).rounded_full().bg(status_color))
                             .child(
                                 div()
@@ -2062,87 +2397,15 @@ impl MortenxApp {
                                     .text_color(theme.muted_foreground)
                                     .child(status),
                             ),
-                    ),
+                    )
+                    .child(thread_actions),
             )
             .child(
                 h_flex()
                     .items_center()
                     .gap_2()
-                    .child({
-                        let app = cx.entity();
-                        Button::new("thread-actions")
-                            .ghost()
-                            .small()
-                            .icon(IconName::EllipsisVertical)
-                            .tooltip(tr.thread_actions)
-                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                                let rename_app = app.clone();
-                                let fork_app = app.clone();
-                                let export_app = app.clone();
-                                menu.item(PopupMenuItem::new(tr.rename_chat).on_click(
-                                    move |_, window, cx| {
-                                        rename_app.update(cx, |this, cx| {
-                                            this.open_thread_dialog(
-                                                ThreadDialog::Rename,
-                                                window,
-                                                cx,
-                                            )
-                                        });
-                                    },
-                                ))
-                                .item(PopupMenuItem::new(tr.fork_chat).on_click(
-                                    move |_, window, cx| {
-                                        fork_app.update(cx, |this, cx| {
-                                            this.open_thread_dialog(ThreadDialog::Fork, window, cx)
-                                        });
-                                    },
-                                ))
-                                .item(
-                                    PopupMenuItem::new(tr.export_chat).on_click(
-                                        move |_, window, cx| {
-                                            export_app.update(cx, |this, cx| {
-                                                this.open_thread_dialog(
-                                                    ThreadDialog::Export,
-                                                    window,
-                                                    cx,
-                                                )
-                                            });
-                                        },
-                                    ),
-                                )
-                            })
-                    })
-                    .child({
-                        let app = cx.entity();
-                        let models = self.models.clone();
-                        let selected_idx = self.selected_model_idx;
-                        Button::new("model-switcher")
-                            .ghost()
-                            .small()
-                            .label(model_label)
-                            .dropdown_caret(true)
-                            .tooltip(tr.model_switcher_tooltip)
-                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                                let menu = menu.scrollable(true);
-                                if models.is_empty() {
-                                    return menu.item(PopupMenuItem::new(tr.model).disabled(true));
-                                }
-                                models.iter().enumerate().fold(menu, |menu, (idx, m)| {
-                                    let label = format!("{}  ·  {}", m.display_name, m.model);
-                                    let app = app.clone();
-                                    menu.item(
-                                        PopupMenuItem::new(label)
-                                            .checked(idx == selected_idx)
-                                            .on_click(move |_, _, cx| {
-                                                app.update(cx, |this, cx| {
-                                                    this.selected_model_idx = idx;
-                                                    cx.notify();
-                                                });
-                                            }),
-                                    )
-                                })
-                            })
-                    })
+                    .child(model_switcher)
+                    .child(div().h(px(18.)).w_px().bg(theme.border).flex_shrink_0())
                     .child(
                         Button::new("toggle-right-panel")
                             .ghost()
@@ -2153,6 +2416,11 @@ impl MortenxApp {
                                 IconName::PanelRightOpen
                             })
                             .tooltip(if self.right_panel_open {
+                                tr.hide_panel
+                            } else {
+                                tr.show_panel
+                            })
+                            .accessibility_label(if self.right_panel_open {
                                 tr.hide_panel
                             } else {
                                 tr.show_panel
@@ -2398,8 +2666,11 @@ impl MortenxApp {
                 Button::new("refresh-artifacts")
                     .ghost()
                     .xsmall()
+                    .min_w(px(28.))
+                    .min_h(px(28.))
                     .icon(IconName::RefreshCw)
                     .tooltip(tr.refresh_files)
+                    .accessibility_label(tr.refresh_files)
                     .on_click(cx.listener(|this, _, _window, cx| this.refresh_current_thread(cx))),
             );
 
@@ -2442,7 +2713,12 @@ impl MortenxApp {
                                         .child(self.status_text(&self.run_status)),
                                 ),
                         )
-                        .child(div().text_sm().text_color(theme.foreground).child(model))
+                        .child(
+                            div()
+                                .text_sm()
+                                .text_color(theme.foreground)
+                                .child(model.clone()),
+                        )
                         .when_some(self.usage, |this, usage| {
                             this.child(
                                 h_flex()
@@ -2557,24 +2833,92 @@ impl MortenxApp {
                         .child(tf(tr.timeline_count, &[&self.activity.len().to_string()])),
                 );
                 if self.activity.is_empty() {
+                    let root_display = self.root_display.clone();
+                    let empty_model = model.clone();
                     content = content.child(
                         v_flex()
-                            .p_4()
-                            .items_center()
-                            .gap_2()
+                            .gap_3()
+                            .p_3()
                             .rounded(theme.radius_lg)
+                            .bg(theme.colors.list)
                             .border_1()
                             .border_color(theme.border)
+                            .shadow_xs()
                             .child(
-                                Icon::new(IconName::ChartPie)
-                                    .small()
-                                    .text_color(theme.muted_foreground),
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Icon::new(IconName::ChartPie)
+                                            .small()
+                                            .text_color(theme.primary),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.foreground)
+                                            .child(tr.run_activity_empty),
+                                    ),
                             )
                             .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(tr.run_activity_empty),
+                                v_flex()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(tr.project_root),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_family(theme.mono_font_family.clone())
+                                            .text_color(theme.foreground)
+                                            .overflow_hidden()
+                                            .text_ellipsis()
+                                            .child(root_display),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_0p5()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(tr.model),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.foreground)
+                                            .child(empty_model),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .gap_2()
+                                    .child(
+                                        Button::new("panel-new-chat")
+                                            .outline()
+                                            .small()
+                                            .icon(IconName::Plus)
+                                            .label(tr.new_chat)
+                                            .on_click(cx.listener(|this, _, _window, cx| {
+                                                this.new_chat(cx);
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("panel-open-settings")
+                                            .ghost()
+                                            .small()
+                                            .icon(IconName::Settings)
+                                            .label(tr.nav_settings)
+                                            .on_click(cx.listener(|this, _, _window, cx| {
+                                                this.open_sidebar_view(SidebarView::Settings, cx);
+                                            })),
+                                    ),
                             ),
                     );
                 }
@@ -3780,36 +4124,7 @@ impl MortenxApp {
             tr.settings_title,
             tr.settings_subtitle,
             IconName::Settings,
-            h_flex()
-                .gap_2()
-                .child(
-                    Button::new("settings-theme")
-                        .outline()
-                        .small()
-                        .icon(if self.dark {
-                            IconName::Sun
-                        } else {
-                            IconName::Moon
-                        })
-                        .label(if self.dark {
-                            tr.light_theme
-                        } else {
-                            tr.dark_theme
-                        })
-                        .on_click(cx.listener(|this, _, window, cx| this.toggle_theme(window, cx))),
-                )
-                .child(
-                    Button::new("settings-language")
-                        .outline()
-                        .small()
-                        .icon(IconName::Globe)
-                        .label(self.lang.label())
-                        .tooltip(tr.switch_language)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.toggle_language(window, cx)),
-                        ),
-                )
-                .into_any_element(),
+            div().into_any_element(),
             cx,
         );
 
@@ -5151,13 +5466,13 @@ pub fn apply_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
         if dark {
             // Lighter silver-gray dark mode (not black): slightly darker app
             // background with lighter card surfaces floating on top.
-            let background = rgb(0x2B3038).into();
-            let sidebar = rgb(0x3C4350).into();
-            let surface = rgb(0x444C5A).into();
-            let surface_hover = rgb(0x505A6A).into();
-            let border = rgb(0x576274).into();
-            let fg = rgb(0xF2F5F9).into();
-            let fg_muted = rgb(0xC6CED9).into();
+            let background = rgb(0x2A2F37).into();
+            let sidebar = rgb(0x3B424F).into();
+            let surface = rgb(0x4A5464).into();
+            let surface_hover = rgb(0x596476).into();
+            let border = rgb(0x667389).into();
+            let fg = rgb(0xF5F8FC).into();
+            let fg_muted = rgb(0xD4DCE7).into();
             c.background = background;
             c.foreground = fg;
             c.border = border;
@@ -5173,10 +5488,10 @@ pub fn apply_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
             c.primary_active = rgb(0x6B96E8).into();
             c.primary_foreground = rgb(0x111A28).into();
             c.secondary = surface_hover;
-            c.secondary_hover = rgb(0x596273).into();
-            c.secondary_active = rgb(0x636E81).into();
+            c.secondary_hover = rgb(0x667386).into();
+            c.secondary_active = rgb(0x748197).into();
             c.secondary_foreground = fg;
-            c.muted = rgb(0x48505D).into();
+            c.muted = rgb(0x565F6E).into();
             c.muted_foreground = fg_muted;
             c.accent = rgb(0x50617E).into();
             c.accent_foreground = rgb(0xEEF4FF).into();
@@ -5184,9 +5499,9 @@ pub fn apply_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
             c.list_hover = surface_hover;
             c.list_active = rgb(0x50617E).into();
             c.list_active_border = rgb(0x90B4EA).into();
-            c.list_even = rgb(0x464E5B).into();
-            c.list_head = rgb(0x4A5361).into();
-            c.input = rgb(0x6A7586).into();
+            c.list_even = rgb(0x4E5868).into();
+            c.list_head = rgb(0x525D6E).into();
+            c.input = rgb(0x738095).into();
             c.popover = surface;
             c.popover_foreground = fg;
             c.group_box = rgb(0x48505D).into();
@@ -5202,8 +5517,8 @@ pub fn apply_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
             c.link_hover = rgb(0xBED8FF).into();
             c.link_active = rgb(0x8DB4F2).into();
             c.button = surface_hover;
-            c.button_hover = rgb(0x5A6374).into();
-            c.button_active = rgb(0x646F82).into();
+            c.button_hover = rgb(0x697689).into();
+            c.button_active = rgb(0x78859B).into();
             c.button_foreground = fg;
             c.button_primary = c.primary;
             c.button_primary_hover = c.primary_hover;
@@ -5213,7 +5528,7 @@ pub fn apply_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
             c.button_secondary_hover = c.secondary_hover;
             c.button_secondary_active = c.secondary_active;
             c.button_secondary_foreground = c.secondary_foreground;
-            c.tab_bar = rgb(0x3D444F).into();
+            c.tab_bar = rgb(0x3D4552).into();
             c.tab_active = surface_hover;
             c.tab_active_foreground = rgb(0xFFFFFF).into();
             c.tab_foreground = fg_muted;
@@ -5222,14 +5537,14 @@ pub fn apply_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
             c.status_bar = sidebar;
             c.status_bar_border = border;
             c.table = surface;
-            c.table_even = rgb(0x464E5B).into();
+            c.table_even = rgb(0x4E5868).into();
             c.table_hover = surface_hover;
             c.table_active = rgb(0x50617E).into();
-            c.table_head = rgb(0x4A5361).into();
+            c.table_head = rgb(0x525D6E).into();
             c.table_head_foreground = rgb(0xDCE3EC).into();
-            c.scrollbar = rgb(0x4C5563).into();
-            c.scrollbar_thumb = rgb(0x7F8A9B).into();
-            c.scrollbar_thumb_hover = rgb(0x9DA8B8).into();
+            c.scrollbar = rgb(0x4F5A6B).into();
+            c.scrollbar_thumb = rgb(0x8B98AC).into();
+            c.scrollbar_thumb_hover = rgb(0xAEBCD0).into();
             c.switch = rgb(0x748093).into();
             c.switch_thumb = rgb(0xF6F8FB).into();
         } else {
@@ -5480,6 +5795,7 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("new-chat").is_some());
             assert!(window.try_find("send-message").is_some());
+            assert!(window.try_find("panel-new-chat").is_some());
 
             // Localization: starts in Chinese, toggles to English and back.
             assert_eq!(window.find("nav-Skills").label(), Some("技能"));
@@ -5541,8 +5857,8 @@ mod tests {
 
             window.click("nav-Settings", cx);
             window.render_frame(cx);
-            assert!(window.try_find("settings-theme").is_some());
-            assert!(window.try_find("settings-language").is_some());
+            assert!(window.try_find("settings-theme").is_none());
+            assert!(window.try_find("settings-language").is_none());
 
             window.click("nav-Search", cx);
             window.render_frame(cx);
@@ -5560,6 +5876,15 @@ mod tests {
             window.click("nav-Chats", cx);
             window.render_frame(cx);
             assert!(window.try_find("new-chat").is_some());
+
+            // Sidebar can be folded into an icon rail and expanded again.
+            window.click("toggle-sidebar", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("nav-icon-Chats").is_none());
+            assert!(window.try_find("toggle-sidebar").is_some());
+            window.click("toggle-sidebar", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("nav-icon-Chats").is_some());
         })
         .unwrap();
 
@@ -5785,8 +6110,8 @@ mod tests {
             assert!(dark.is_dark());
             // Dark app background is slightly darker than floating card surfaces,
             // but still a lighter silver-gray rather than near-black.
-            assert_eq!(dark.colors.background, gpui_kit::rgb(0x2B3038).into());
-            assert_eq!(dark.colors.sidebar, gpui_kit::rgb(0x3C4350).into());
+            assert_eq!(dark.colors.background, gpui_kit::rgb(0x2A2F37).into());
+            assert_eq!(dark.colors.sidebar, gpui_kit::rgb(0x3B424F).into());
 
             // Switching modes again re-applies our custom palettes instead of
             // falling back to gpui-component's built-in near-black dark theme.
@@ -5798,7 +6123,7 @@ mod tests {
             apply_theme(ThemeMode::Dark, None, cx);
             assert_eq!(
                 KitTheme::global(cx).colors.background,
-                gpui_kit::rgb(0x2B3038).into()
+                gpui_kit::rgb(0x2A2F37).into()
             );
         });
     }
