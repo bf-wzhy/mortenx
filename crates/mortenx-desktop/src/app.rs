@@ -3198,9 +3198,9 @@ impl MortenxApp {
             .bg(theme.muted)
             .child(
                 Button::new("agent-tab-skills")
-                    .ghost()
                     .small()
-                    .toggled(skills_active)
+                    .when(skills_active, |b| b.primary())
+                    .when(!skills_active, |b| b.ghost())
                     .icon(IconName::BookOpen)
                     .label(tr.nav_skills)
                     .on_click(cx.listener(|this, _, _window, cx| {
@@ -3213,9 +3213,9 @@ impl MortenxApp {
             )
             .child(
                 Button::new("agent-tab-memory")
-                    .ghost()
                     .small()
-                    .toggled(!skills_active)
+                    .when(!skills_active, |b| b.primary())
+                    .when(skills_active, |b| b.ghost())
                     .icon(IconName::MemoryStick)
                     .label(tr.nav_memory)
                     .on_click(cx.listener(|this, _, _window, cx| {
@@ -5830,16 +5830,16 @@ mod tests {
             assert!(window.try_find("panel-new-chat").is_some());
 
             // Localization: starts in Chinese, toggles to English and back.
-            assert_eq!(window.find("nav-Agent").label(), Some("Agent 管理"));
+            assert_eq!(window.find("nav-Agent").label(), Some("智能体"));
             window.click("language-toggle", cx);
             window.render_frame(cx);
-            assert_eq!(window.find("nav-Agent").label(), Some("Agent Management"));
+            assert_eq!(window.find("nav-Agent").label(), Some("Agents"));
             let root = app.read(cx).root.clone();
             let prefs = std::fs::read_to_string(root.join(".mortenx/preferences.json")).unwrap();
             assert!(prefs.contains("en-US"));
             window.click("language-toggle", cx);
             window.render_frame(cx);
-            assert_eq!(window.find("nav-Agent").label(), Some("Agent 管理"));
+            assert_eq!(window.find("nav-Agent").label(), Some("智能体"));
 
             // Sidebar nav: icons share one x-axis, labels share one left edge.
             let icon_x: Vec<Pixels> = ["Chats", "Agent", "Projects", "Settings"]

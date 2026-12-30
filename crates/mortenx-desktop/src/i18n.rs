@@ -356,7 +356,7 @@ pub struct Messages {
 static EN: Messages = Messages {
     app_tagline: "agent desktop",
     nav_chats: "Chats",
-    nav_agent: "Agent Management",
+    nav_agent: "Agents",
     nav_skills: "Skills",
     nav_memory: "Memory",
     nav_projects: "Projects",
@@ -458,7 +458,7 @@ static EN: Messages = Messages {
     status_prefix: "status: {}",
     model_prefix: "Model: {}",
 
-    agent_title: "Agent Management",
+    agent_title: "Agents",
     agent_subtitle: "Reusable skills and long-term memory in one place",
     skills_title: "Skills",
     skills_subtitle: "Reusable SKILL.md workflows — activate with /skill-name in a chat",
@@ -642,7 +642,7 @@ static EN: Messages = Messages {
 static ZH_CN: Messages = Messages {
     app_tagline: "智能体桌面端",
     nav_chats: "对话",
-    nav_agent: "Agent 管理",
+    nav_agent: "智能体",
     nav_skills: "技能",
     nav_memory: "记忆",
     nav_projects: "项目",
@@ -744,7 +744,7 @@ static ZH_CN: Messages = Messages {
     status_prefix: "状态：{}",
     model_prefix: "模型：{}",
 
-    agent_title: "Agent 管理",
+    agent_title: "智能体",
     agent_subtitle: "集中管理可复用技能与长期记忆",
     skills_title: "技能",
     skills_subtitle: "可复用的 SKILL.md 工作流 — 在对话中使用 /skill-name 激活",
@@ -1013,8 +1013,8 @@ mod tests {
         let zh = messages(Lang::ZhCn);
         assert_eq!(en.new_chat, "New Chat");
         assert_eq!(zh.new_chat, "新建对话");
-        assert_eq!(en.nav_agent, "Agent Management");
-        assert_eq!(zh.nav_agent, "Agent 管理");
+        assert_eq!(en.nav_agent, "Agents");
+        assert_eq!(zh.nav_agent, "智能体");
         assert_eq!(en.nav_skills, "Skills");
         assert_eq!(zh.nav_skills, "技能");
         assert_eq!(en.send, "Send");
