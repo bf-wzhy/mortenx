@@ -76,6 +76,8 @@ pub struct Messages {
     pub nav_projects: &'static str,
     pub nav_settings: &'static str,
     pub new_chat: &'static str,
+    pub agent_required: &'static str,
+    pub start_chat_no_agent: &'static str,
     pub new_conversation: &'static str,
     pub search_chats: &'static str,
     pub composer_placeholder: &'static str,
@@ -428,7 +430,9 @@ static EN: Messages = Messages {
     nav_memory: "Memory",
     nav_projects: "Projects",
     nav_settings: "Settings",
-    new_chat: "New Chat",
+    new_chat: "Start Chat",
+    agent_required: "Select an agent first",
+    start_chat_no_agent: "No agents yet — create one in Management → Agents first",
     new_conversation: "New Conversation",
     search_chats: "Filter chats…",
     composer_placeholder: "Message mortenx…",
@@ -780,7 +784,9 @@ static ZH_CN: Messages = Messages {
     nav_memory: "记忆",
     nav_projects: "项目",
     nav_settings: "设置",
-    new_chat: "新建对话",
+    new_chat: "开始对话",
+    agent_required: "请先指定智能体",
+    start_chat_no_agent: "暂无可用智能体，请先在「管理 → 智能体」中创建",
     new_conversation: "新对话",
     search_chats: "筛选对话…",
     composer_placeholder: "给 mortenx 发消息…",
@@ -1210,8 +1216,8 @@ mod tests {
     fn translations_exist_for_key_surfaces() {
         let en = messages(Lang::En);
         let zh = messages(Lang::ZhCn);
-        assert_eq!(en.new_chat, "New Chat");
-        assert_eq!(zh.new_chat, "新建对话");
+        assert_eq!(en.new_chat, "Start Chat");
+        assert_eq!(zh.new_chat, "开始对话");
         assert_eq!(en.nav_agent, "Agents");
         assert_eq!(zh.nav_agent, "智能体");
         assert_eq!(en.nav_skills, "Skills");

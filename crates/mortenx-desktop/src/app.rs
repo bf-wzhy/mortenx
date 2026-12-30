@@ -103,6 +103,8 @@ pub struct MortenxApp {
     thread_search_query: String,
     active_thread_id: Option<String>,
     active_thread_title: String,
+    active_agent_id: Option<String>,
+    active_agent_name: Option<String>,
 
     messages: Vec<UiMessage>,
     context_messages: Vec<ContextMessage>,
@@ -384,6 +386,8 @@ impl MortenxApp {
             thread_search_query: String::new(),
             active_thread_id: None,
             active_thread_title: tr.new_conversation.to_string(),
+            active_agent_id: None,
+            active_agent_name: None,
             messages: Vec::new(),
             context_messages: Vec::new(),
             expanded_context_messages: HashSet::new(),
@@ -847,7 +851,9 @@ impl MortenxApp {
         self.thread_dialog = None;
     }
 
-    fn new_chat(&mut self, cx: &mut Context<Self>) {
+    fn start_chat_with_agent(&mut self, agent: AgentItem, cx: &mut Context<Self>) {
+        self.active_agent_id = Some(agent.id.clone());
+        self.active_agent_name = Some(agent.name.clone());
         self.reset_conversation();
         self.sidebar_view = SidebarView::Agent;
         self.agent_tab = AgentTab::Sessions;
@@ -855,6 +861,7 @@ impl MortenxApp {
         self.error_banner = None;
         self.notice_banner = None;
         self.thread_dialog = None;
+        let _ = self.commands.unbounded_send(WorkerCommand::RefreshThreads);
         cx.notify();
     }
 
@@ -1266,6 +1273,12 @@ impl MortenxApp {
         if text.is_empty() {
             return;
         }
+        if self.active_thread_id.is_none() && self.active_agent_id.is_none() {
+            self.error_banner = Some(messages(self.lang).agent_required.into());
+            self.notice_banner = None;
+            cx.notify();
+            return;
+        }
         self.composer
             .update(cx, |state, cx| state.clean(window, cx));
         self.error_banner = None;
@@ -1575,11 +1588,11 @@ impl MortenxApp {
                 }
             }
             SidebarView::Tasks => {
-                self.nav_plane = NavPlane::Data;
+                self.nav_plane = NavPlane::Control;
                 let _ = self.commands.unbounded_send(WorkerCommand::RefreshTasks);
             }
             SidebarView::Stats => {
-                self.nav_plane = NavPlane::Data;
+                self.nav_plane = NavPlane::Control;
                 let _ = self.commands.unbounded_send(WorkerCommand::RefreshStats);
             }
             SidebarView::Projects => {
@@ -1611,36 +1624,13 @@ impl MortenxApp {
         IconName,
     )> {
         match self.nav_plane {
-            NavPlane::Data => vec![
-                (
-                    SidebarView::Agent,
-                    Some(AgentTab::Sessions),
-                    "Sessions",
-                    tr.nav_start_chat,
-                    IconName::Inbox,
-                ),
-                (
-                    SidebarView::Search,
-                    None,
-                    "Search",
-                    tr.nav_search,
-                    IconName::Search,
-                ),
-                (
-                    SidebarView::Tasks,
-                    None,
-                    "Tasks",
-                    tr.nav_tasks,
-                    IconName::Calendar,
-                ),
-                (
-                    SidebarView::Stats,
-                    None,
-                    "Stats",
-                    tr.nav_stats,
-                    IconName::ChartPie,
-                ),
-            ],
+            NavPlane::Data => vec![(
+                SidebarView::Search,
+                None,
+                "Search",
+                tr.nav_search,
+                IconName::Search,
+            )],
             NavPlane::Control => vec![
                 (
                     SidebarView::Agent,
@@ -1671,6 +1661,20 @@ impl MortenxApp {
                     IconName::SquareTerminal,
                 ),
                 (
+                    SidebarView::Tasks,
+                    None,
+                    "Tasks",
+                    tr.nav_tasks,
+                    IconName::Calendar,
+                ),
+                (
+                    SidebarView::Stats,
+                    None,
+                    "Stats",
+                    tr.nav_stats,
+                    IconName::ChartPie,
+                ),
+                (
                     SidebarView::Projects,
                     None,
                     "Projects",
@@ -1687,6 +1691,60 @@ impl MortenxApp {
             ],
             NavPlane::Infrastructure => Vec::new(),
         }
+    }
+
+    fn render_start_chat_button(
+        &self,
+        id: &'static str,
+        primary: bool,
+        full_width: bool,
+        show_label: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tr = messages(self.lang);
+        let app = cx.entity();
+        let agents = self.agents.clone();
+        let current_id = self.active_agent_id.clone();
+        let mut button = Button::new(id).small().icon(IconName::Plus);
+        button = if primary {
+            button.primary()
+        } else {
+            button.outline()
+        };
+        button = if full_width { button.w_full() } else { button };
+        button = if show_label {
+            button.label(tr.new_chat)
+        } else {
+            button.tooltip(tr.new_chat).accessibility_label(tr.new_chat)
+        };
+        button
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                let menu = menu.min_w(px(220.));
+                if agents.is_empty() {
+                    return menu.item(PopupMenuItem::new(tr.start_chat_no_agent).disabled(true));
+                }
+                agents.iter().fold(menu, |menu, agent| {
+                    let agent = agent.clone();
+                    let app = app.clone();
+                    let checked = current_id.as_deref() == Some(agent.id.as_str());
+                    let icon = if agent.is_proxy() {
+                        IconName::Network
+                    } else {
+                        IconName::Bot
+                    };
+                    menu.item(
+                        PopupMenuItem::new(agent.name.clone())
+                            .icon(Icon::new(icon).xsmall())
+                            .checked(checked)
+                            .on_click(move |_, _, cx| {
+                                app.update(cx, |this, cx| {
+                                    this.start_chat_with_agent(agent.clone(), cx);
+                                });
+                            }),
+                    )
+                })
+            })
+            .into_any_element()
     }
 
     fn render_plane_dropdown(
@@ -1916,38 +1974,13 @@ impl MortenxApp {
 
         if self.is_chat_view() {
             sidebar = sidebar.child(
-                div().px_3().pb_2().child(
-                    Button::new("new-chat")
-                        .primary()
-                        .w_full()
-                        .icon(IconName::Plus)
-                        .label(tr.new_chat)
-                        .on_click(cx.listener(|this, _, _window, cx| this.new_chat(cx))),
-                ),
-            );
-            sidebar = sidebar.child(
-                div().px_3().pb_2().child(
-                    Input::new(&self.thread_search)
-                        .small()
-                        .cleanable(true)
-                        .prefix(
-                            Icon::new(IconName::Search)
-                                .small()
-                                .text_color(theme.muted_foreground),
-                        ),
-                ),
+                div()
+                    .px_3()
+                    .pb_2()
+                    .child(self.render_start_chat_button("new-chat", true, true, true, cx)),
             );
 
-            let query = self.thread_search_query.trim().to_lowercase();
-            let threads: Vec<ThreadSummary> = self
-                .threads
-                .iter()
-                .filter(|t| {
-                    let title = display_thread_title(&t.title, tr).to_lowercase();
-                    query.is_empty() || title.contains(&query)
-                })
-                .cloned()
-                .collect();
+            let threads: Vec<ThreadSummary> = self.threads.clone();
             let active_id = self.active_thread_id.clone();
             let running_id = if self.is_running {
                 self.active_thread_id.clone()
@@ -1967,11 +2000,7 @@ impl MortenxApp {
                         .py_4()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(if query.is_empty() {
-                            tr.no_conversations
-                        } else {
-                            tr.no_matching_conversations
-                        }),
+                        .child(tr.no_conversations),
                 );
             }
             for thread in threads {
@@ -2362,15 +2391,7 @@ impl MortenxApp {
         }
 
         rail = rail
-            .child(
-                Button::new("new-chat")
-                    .primary()
-                    .small()
-                    .icon(IconName::Plus)
-                    .tooltip(tr.new_chat)
-                    .accessibility_label(tr.new_chat)
-                    .on_click(cx.listener(|this, _, _window, cx| this.new_chat(cx))),
-            )
+            .child(self.render_start_chat_button("new-chat", true, false, false, cx))
             .child(div().flex_1())
             .child(
                 Button::new("language-toggle")
@@ -3609,16 +3630,13 @@ impl MortenxApp {
                             .child(
                                 h_flex()
                                     .gap_2()
-                                    .child(
-                                        Button::new("panel-new-chat")
-                                            .outline()
-                                            .small()
-                                            .icon(IconName::Plus)
-                                            .label(tr.new_chat)
-                                            .on_click(cx.listener(|this, _, _window, cx| {
-                                                this.new_chat(cx);
-                                            })),
-                                    )
+                                    .child(self.render_start_chat_button(
+                                        "panel-new-chat",
+                                        false,
+                                        false,
+                                        true,
+                                        cx,
+                                    ))
                                     .child(
                                         Button::new("panel-open-settings")
                                             .ghost()
@@ -7823,13 +7841,13 @@ mod tests {
             assert!(window.try_find("plane-data").is_none());
             assert!(window.try_find("plane-control").is_none());
             assert!(window.try_find("plane-infrastructure").is_none());
-            assert!(window.try_find("nav-Sessions").is_some());
             assert!(window.try_find("nav-Search").is_some());
-            assert!(window.try_find("nav-Tasks").is_some());
-            assert!(window.try_find("nav-Stats").is_some());
+            assert!(window.try_find("nav-Sessions").is_none());
+            assert!(window.try_find("nav-Tasks").is_none());
+            assert!(window.try_find("nav-Stats").is_none());
             assert!(window.try_find("nav-Agents").is_none());
 
-            let nav_keys = ["Sessions", "Search", "Tasks", "Stats"];
+            let nav_keys = ["Search"];
             let icon_x: Vec<Pixels> = nav_keys
                 .iter()
                 .map(|l| {
@@ -7856,7 +7874,7 @@ mod tests {
                 text_x[0] > icon_x[0],
                 "labels must sit to the right of icons"
             );
-            let nav_left = window.find("nav-Sessions").bounds().origin.x;
+            let nav_left = window.find("nav-Search").bounds().origin.x;
             assert!(
                 icon_x[0] > nav_left,
                 "icons must be left-aligned inside padded nav row"
@@ -7868,14 +7886,14 @@ mod tests {
             });
             window.render_frame(cx);
             assert!(window.try_find("infra-empty").is_some());
-            assert!(window.try_find("nav-Sessions").is_none());
+            assert!(window.try_find("nav-Search").is_none());
             assert!(window.try_find("nav-Agents").is_none());
 
             app.update(cx, |this, cx| this.switch_plane(NavPlane::Data, cx));
             window.render_frame(cx);
             assert!(window.try_find("new-chat").is_some());
             assert!(window.try_find("send-message").is_some());
-            assert!(window.try_find("nav-Sessions").is_some());
+            assert!(window.try_find("nav-Search").is_some());
 
             app.update(cx, |this, cx| this.switch_plane(NavPlane::Control, cx));
             window.render_frame(cx);
@@ -7883,9 +7901,11 @@ mod tests {
             assert!(window.try_find("nav-Skills").is_some());
             assert!(window.try_find("nav-Memory").is_some());
             assert!(window.try_find("nav-Mcp").is_some());
+            assert!(window.try_find("nav-Tasks").is_some());
+            assert!(window.try_find("nav-Stats").is_some());
             assert!(window.try_find("nav-Projects").is_some());
             assert!(window.try_find("nav-Settings").is_some());
-            assert!(window.try_find("nav-Sessions").is_none());
+            assert!(window.try_find("nav-Search").is_none());
 
             // Sidebar Agents entry opens the multi-agent management page directly.
             window.click("nav-Agents", cx);
@@ -7948,12 +7968,6 @@ mod tests {
             assert!(window.try_find("settings-theme").is_none());
             assert!(window.try_find("settings-language").is_none());
 
-            app.update(cx, |this, cx| this.switch_plane(NavPlane::Data, cx));
-            window.render_frame(cx);
-            window.click("nav-Search", cx);
-            window.render_frame(cx);
-            assert!(window.try_find("global-search-input").is_some());
-
             window.click("nav-Tasks", cx);
             window.render_frame(cx);
             assert!(window.try_find("refresh-tasks").is_some());
@@ -7963,7 +7977,13 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("refresh-stats").is_some());
 
-            window.click("nav-Sessions", cx);
+            app.update(cx, |this, cx| this.switch_plane(NavPlane::Data, cx));
+            window.render_frame(cx);
+            window.click("nav-Search", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("global-search-input").is_some());
+
+            app.update(cx, |this, cx| this.switch_plane(NavPlane::Data, cx));
             window.render_frame(cx);
             assert!(window.try_find("new-chat").is_some());
             assert!(window.try_find("send-message").is_some());
@@ -7977,17 +7997,19 @@ mod tests {
             // Sidebar can be folded into an icon rail and expanded again.
             window.click("toggle-sidebar", cx);
             window.render_frame(cx);
-            assert!(window.try_find("nav-icon-Sessions").is_none());
+            assert!(window.try_find("nav-icon-Search").is_none());
             assert!(window.try_find("toggle-sidebar").is_some());
             window.click("toggle-sidebar", cx);
             window.render_frame(cx);
-            assert!(window.try_find("nav-icon-Sessions").is_some());
+            assert!(window.try_find("nav-icon-Search").is_some());
         })
         .unwrap();
 
         // Fill composer programmatically then click Send; the UI emits a worker command.
         cx.update_window(AnyWindowHandle::from(handle), |_, window, cx| {
             app.update(cx, |app, cx| {
+                app.active_agent_id = Some("agent_test".into());
+                app.active_agent_name = Some("Test Agent".into());
                 app.composer
                     .update(cx, |state, cx| state.set_value("hello ui", window, cx));
             });
@@ -8376,7 +8398,7 @@ mod tests {
         cx.update_window(AnyWindowHandle::from(handle), |_, window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("plane-switcher").is_some());
-            assert!(window.try_find("nav-Sessions").is_some());
+            assert!(window.try_find("nav-Search").is_some());
             window.click("plane-switcher", cx);
             window.render_frame(cx);
             window.render_frame(cx);
@@ -8384,9 +8406,117 @@ mod tests {
             window.click(2usize, cx);
             window.render_frame(cx);
             assert!(window.try_find("infra-empty").is_some());
-            assert!(window.try_find("nav-Sessions").is_none());
+            assert!(window.try_find("nav-Search").is_none());
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn start_chat_requires_agent_selection(cx: &mut TestAppContext) {
+        use crate::types::AgentItem;
+        use futures::channel::mpsc;
+
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join(".mortenx")).unwrap();
+        std::fs::write(
+            dir.path().join(".mortenx/preferences.json"),
+            r#"{"language":"zh-CN"}"#,
+        )
+        .unwrap();
+        let cfg = default_desktop_config();
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded::<WorkerCommand>();
+        let (evt_tx, evt_rx) = mpsc::unbounded::<crate::bridge::WorkerEvent>();
+        let bridge = Bridge {
+            commands: cmd_tx,
+            events: evt_rx,
+        };
+        let root = dir.path().to_path_buf();
+        let (handle, app) = open_window(cx, Some(size(px(1280.), px(820.))), move |window, cx| {
+            cx.new(|cx| MortenxApp::new(cfg, root, bridge, window, cx))
+        });
+
+        // Sending as a new conversation without an agent is blocked.
+        cx.update_window(AnyWindowHandle::from(handle), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("new-chat").is_some());
+            app.update(cx, |app, cx| {
+                app.composer
+                    .update(cx, |s, cx| s.set_value("hello", window, cx));
+            });
+            window.render_frame(cx);
+            window.click("send-message", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let blocked = cx.update(|cx| app.read(cx).error_banner.clone());
+        assert_eq!(blocked.as_deref(), Some("请先指定智能体"));
+        assert!(cmd_rx.try_recv().is_err());
+
+        // Once agents exist, Start Chat dropdown selects one and unblocks sending.
+        evt_tx
+            .unbounded_send(WorkerEvent::Agents {
+                agents: vec![AgentItem {
+                    id: "agent_demo".into(),
+                    name: "Demo Agent".into(),
+                    description: "demo".into(),
+                    kind: "managed".into(),
+                    model: "mock".into(),
+                    system_prompt: String::new(),
+                    max_turns: 50,
+                    endpoint: String::new(),
+                    remote_agent: String::new(),
+                    api_key: String::new(),
+                    created_at: "2026-01-01T00:00:00Z".into(),
+                    updated_at: "2026-01-01T00:00:00Z".into(),
+                }],
+            })
+            .unwrap();
+        cx.run_until_parked();
+
+        cx.update_window(AnyWindowHandle::from(handle), |_, window, cx| {
+            window.click("new-chat", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find("popup-menu").is_some());
+            window.click(0usize, cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let selected = cx.update(|cx| {
+            let app = app.read(cx);
+            (
+                app.active_agent_id.clone(),
+                app.active_agent_name.clone(),
+                app.error_banner.clone(),
+            )
+        });
+        assert_eq!(selected.0.as_deref(), Some("agent_demo"));
+        assert_eq!(selected.1.as_deref(), Some("Demo Agent"));
+        assert!(selected.2.is_none());
+
+        cx.update_window(AnyWindowHandle::from(handle), |_, window, cx| {
+            app.update(cx, |app, cx| {
+                app.composer
+                    .update(cx, |s, cx| s.set_value("hello", window, cx));
+            });
+            window.render_frame(cx);
+            window.click("send-message", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let mut sent = false;
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            if matches!(cmd, WorkerCommand::SendMessage { .. }) {
+                sent = true;
+            }
+        }
+        assert!(
+            sent,
+            "send-message should emit SendMessage after agent selection"
+        );
     }
 
     #[gpui_kit::test]
