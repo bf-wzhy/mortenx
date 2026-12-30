@@ -97,6 +97,7 @@ pub struct MortenxApp {
     messages: Vec<UiMessage>,
     context_messages: Vec<ContextMessage>,
     expanded_context_messages: HashSet<String>,
+    expanded_chat_messages: HashSet<String>,
     message_scroll: ScrollHandle,
     composer: Entity<TextareaState>,
 
@@ -344,6 +345,7 @@ impl MortenxApp {
             messages: Vec::new(),
             context_messages: Vec::new(),
             expanded_context_messages: HashSet::new(),
+            expanded_chat_messages: HashSet::new(),
             message_scroll: ScrollHandle::default(),
             composer,
             is_running: false,
@@ -468,6 +470,7 @@ impl MortenxApp {
                 }
                 self.context_messages.clear();
                 self.expanded_context_messages.clear();
+                self.expanded_chat_messages.clear();
                 self.active_thread_title = thread.title.clone();
                 self.artifacts = artifacts;
                 if let Some(existing) = self.threads.iter_mut().find(|t| t.id == thread.id) {
@@ -768,6 +771,7 @@ impl MortenxApp {
         self.messages.clear();
         self.context_messages.clear();
         self.expanded_context_messages.clear();
+        self.expanded_chat_messages.clear();
         self.is_running = false;
         self.active_run_id = None;
         self.run_status = "idle".into();
@@ -1994,9 +1998,169 @@ impl MortenxApp {
     fn render_message(&self, msg: UiMessage, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let tr = messages(self.lang);
-        let id = SharedString::from(format!("msg-{}", msg.id));
+        let collapsible = match msg.role.as_str() {
+            "assistant" => !msg.tool_calls.is_empty(),
+            "tool" => true,
+            _ => false,
+        };
+        let expanded = self.expanded_chat_messages.contains(&msg.id);
+        if collapsible && !expanded {
+            let toggle_id = msg.id.clone();
+            let (title_text, preview_text, icon, icon_color, title_color, border) =
+                if msg.role == "assistant" {
+                    let names = msg
+                        .tool_calls
+                        .iter()
+                        .map(|c| c.name.clone())
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    let tool_summary = tf(
+                        tr.chat_tool_calls_summary,
+                        &[&msg.tool_calls.len().to_string(), &names],
+                    );
+                    let preview = if msg.content.trim().is_empty() {
+                        tool_summary
+                    } else {
+                        format!("{} · {}", single_line_preview(&msg.content), tool_summary)
+                    };
+                    (
+                        tr.chat_intermediate.to_string(),
+                        preview,
+                        IconName::Bot,
+                        theme.primary,
+                        theme.foreground,
+                        theme.border,
+                    )
+                } else {
+                    let name = msg.tool_name.clone().unwrap_or_else(|| "tool".into());
+                    let title = if msg.is_error {
+                        tf(tr.tool_error, &[&name])
+                    } else {
+                        tf(tr.tool_result, &[&name])
+                    };
+                    let preview = if msg.content.trim().is_empty() {
+                        tr.context_empty_content.to_string()
+                    } else {
+                        single_line_preview(&msg.content)
+                    };
+                    let color = if msg.is_error {
+                        theme.danger
+                    } else {
+                        theme.muted_foreground
+                    };
+                    let border = if msg.is_error {
+                        theme.danger
+                    } else {
+                        theme.border
+                    };
+                    (
+                        title,
+                        preview,
+                        if msg.is_error {
+                            IconName::CircleAlert
+                        } else {
+                            IconName::SquareTerminal
+                        },
+                        color,
+                        color,
+                        border,
+                    )
+                };
+            let avatar = if msg.role == "assistant" {
+                div()
+                    .size(px(28.))
+                    .rounded_full()
+                    .bg(theme.secondary)
+                    .border_1()
+                    .border_color(theme.border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(Icon::new(IconName::Bot).small().text_color(theme.primary))
+            } else {
+                div().size(px(28.)).flex_shrink_0()
+            };
+            return h_flex()
+                .w_full()
+                .items_start()
+                .gap_3()
+                .child(avatar)
+                .child(
+                    v_flex()
+                        .id(SharedString::from(format!("msg-{}", msg.id)))
+                        .test_support()
+                        .flex_1()
+                        .min_w_0()
+                        .gap_1()
+                        .px_3()
+                        .py_2()
+                        .rounded(theme.radius)
+                        .bg(theme.colors.list)
+                        .border_1()
+                        .border_color(border)
+                        .cursor_pointer()
+                        .hover(|this| this.bg(theme.list_hover))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                            this.expanded_chat_messages.insert(toggle_id.clone());
+                            cx.notify();
+                        }))
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .min_w_0()
+                                        .child(Icon::new(icon).xsmall().text_color(icon_color))
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(title_color)
+                                                .text_ellipsis()
+                                                .child(title_text),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .flex_shrink_0()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.primary)
+                                                .child(tr.context_expand),
+                                        )
+                                        .child(
+                                            Icon::new(IconName::ChevronDown)
+                                                .xsmall()
+                                                .text_color(theme.primary),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(preview_text),
+                        ),
+                )
+                .into_any_element();
+        }
+        let id = SharedString::from(format!("md-{}", msg.id));
         match msg.role.as_str() {
             "user" => h_flex()
+                .id(SharedString::from(format!("msg-{}", msg.id)))
+                .test_support()
                 .w_full()
                 .justify_end()
                 .child(
@@ -2061,11 +2225,8 @@ impl MortenxApp {
                 if !msg.content.trim().is_empty() {
                     content = content.child(
                         div().w_full().min_w_0().text_color(theme.foreground).child(
-                            TextView::markdown(
-                                SharedString::from(format!("md-{id}")),
-                                msg.content.clone(),
-                            )
-                            .text_color(theme.foreground),
+                            TextView::markdown(id.to_string(), msg.content.clone())
+                                .text_color(theme.foreground),
                         ),
                     );
                 } else if msg.tool_calls.is_empty() {
@@ -2076,7 +2237,35 @@ impl MortenxApp {
                             .child(tr.empty_response),
                     );
                 }
+                if collapsible {
+                    let toggle_id = msg.id.clone();
+                    content = content.child(
+                        h_flex()
+                            .id(SharedString::from(format!("msg-collapse-{}", msg.id)))
+                            .test_support()
+                            .items_center()
+                            .gap_1()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.expanded_chat_messages.remove(&toggle_id);
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.primary)
+                                    .child(tr.context_collapse),
+                            )
+                            .child(
+                                Icon::new(IconName::ChevronUp)
+                                    .xsmall()
+                                    .text_color(theme.primary),
+                            ),
+                    );
+                }
                 h_flex()
+                    .id(SharedString::from(format!("msg-{}", msg.id)))
+                    .test_support()
                     .w_full()
                     .items_start()
                     .gap_3()
@@ -2108,58 +2297,87 @@ impl MortenxApp {
                 } else {
                     theme.muted_foreground
                 };
-                h_flex()
-                    .w_full()
-                    .items_start()
-                    .gap_3()
-                    .child(div().w(px(28.)).flex_shrink_0())
+                let mut card = v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap_1()
+                    .px_3()
+                    .py_2()
+                    .rounded(theme.radius)
+                    .bg(theme.colors.list)
+                    .border_1()
+                    .border_color(border)
                     .child(
-                        v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .gap_1()
-                            .px_3()
-                            .py_2()
-                            .rounded(theme.radius)
-                            .bg(theme.colors.list)
-                            .border_1()
-                            .border_color(border)
+                        h_flex()
+                            .items_center()
+                            .gap_2()
                             .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        Icon::new(if msg.is_error {
-                                            IconName::CircleAlert
-                                        } else {
-                                            IconName::SquareTerminal
-                                        })
-                                        .xsmall()
-                                        .text_color(title_color),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(title_color)
-                                            .child(if msg.is_error {
-                                                tf(tr.tool_error, &[&name])
-                                            } else {
-                                                tf(tr.tool_result, &[&name])
-                                            }),
-                                    ),
+                                Icon::new(if msg.is_error {
+                                    IconName::CircleAlert
+                                } else {
+                                    IconName::SquareTerminal
+                                })
+                                .xsmall()
+                                .text_color(title_color),
                             )
                             .child(
                                 div()
                                     .text_xs()
-                                    .font_family(theme.mono_font_family.clone())
-                                    .text_color(theme.foreground)
-                                    .child(content),
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(title_color)
+                                    .child(if msg.is_error {
+                                        tf(tr.tool_error, &[&name])
+                                    } else {
+                                        tf(tr.tool_result, &[&name])
+                                    }),
                             ),
                     )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.foreground)
+                            .child(content),
+                    );
+                if collapsible {
+                    let toggle_id = msg.id.clone();
+                    card = card.child(
+                        h_flex()
+                            .id(SharedString::from(format!("msg-collapse-{}", msg.id)))
+                            .test_support()
+                            .items_center()
+                            .gap_1()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.expanded_chat_messages.remove(&toggle_id);
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.primary)
+                                    .child(tr.context_collapse),
+                            )
+                            .child(
+                                Icon::new(IconName::ChevronUp)
+                                    .xsmall()
+                                    .text_color(theme.primary),
+                            ),
+                    );
+                }
+                h_flex()
+                    .id(SharedString::from(format!("msg-{}", msg.id)))
+                    .test_support()
+                    .w_full()
+                    .items_start()
+                    .gap_3()
+                    .child(div().w(px(28.)).flex_shrink_0())
+                    .child(card)
                     .into_any_element()
             }
             _ => h_flex()
+                .id(SharedString::from(format!("msg-{}", msg.id)))
+                .test_support()
                 .w_full()
                 .child(
                     div()
@@ -6408,6 +6626,10 @@ pub fn apply_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
     });
 }
 
+fn single_line_preview(content: &str) -> String {
+    content.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 fn context_preview_needs_expand(content: &str) -> bool {
     if content.contains('\n') || content.contains('\r') {
         return true;
@@ -6528,7 +6750,9 @@ mod tests {
 
     #[gpui_kit::test]
     fn app_renders_navigates_and_streams_ui(cx: &mut TestAppContext) {
-        use crate::types::{models_from_config, ProjectItem, ThreadSummary, UiMessage, UsageInfo};
+        use crate::types::{
+            models_from_config, ProjectItem, ThreadSummary, UiMessage, UiToolCall, UsageInfo,
+        };
         use futures::channel::mpsc;
 
         cx.update(gpui_kit::init);
@@ -6734,7 +6958,20 @@ mod tests {
             created_at: "2026-01-01T00:00:00.000Z".into(),
         };
         let user_msg = UiMessage::user("hello ui");
+        let mut intermediate = UiMessage::user("[mock] calling read_file");
+        intermediate.id = "assistant_step".into();
+        intermediate.role = "assistant".into();
+        intermediate.tool_calls = vec![UiToolCall {
+            id: "call_1".into(),
+            name: "read_file".into(),
+            arguments: "{\"path\":\"a.txt\"}".into(),
+        }];
+        let mut tool_msg = UiMessage::user("file content result\nsecond line");
+        tool_msg.id = "tool_step".into();
+        tool_msg.role = "tool".into();
+        tool_msg.tool_name = Some("read_file".into());
         let mut assistant = UiMessage::user("[mock] hello ui");
+        assistant.id = "assistant_final".into();
         assistant.role = "assistant".into();
         let usage = UsageInfo {
             input_tokens: 12,
@@ -6811,7 +7048,12 @@ mod tests {
             },
             WorkerEvent::Transcript {
                 thread_id: thread.id.clone(),
-                messages: vec![user_msg.clone(), assistant.clone()],
+                messages: vec![
+                    user_msg.clone(),
+                    intermediate.clone(),
+                    tool_msg.clone(),
+                    assistant.clone(),
+                ],
             },
             WorkerEvent::Title {
                 thread_id: thread.id.clone(),
@@ -6862,6 +7104,44 @@ mod tests {
             assert!(window.try_find("tab-files").is_some());
             assert!(window.try_find("tab-context").is_some());
             assert!(window.try_find("toggle-right-panel").is_some());
+
+            // Historical intermediate assistant/tool messages collapse by default;
+            // user question and final answer stay expanded.
+            assert!(window.try_find("msg-assistant_final").is_some());
+            assert!(window.try_find("msg-collapse-assistant_final").is_none());
+            assert!(window.try_find("msg-assistant_step").is_some());
+            assert!(window.try_find("msg-tool_step").is_some());
+            assert!(!app
+                .read(cx)
+                .expanded_chat_messages
+                .contains("assistant_step"));
+            assert!(!app.read(cx).expanded_chat_messages.contains("tool_step"));
+
+            let collapsed_tool_height = window.find("msg-tool_step").bounds().size.height;
+            window.click("msg-tool_step", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).expanded_chat_messages.contains("tool_step"));
+            let expanded_tool_height = window.find("msg-tool_step").bounds().size.height;
+            assert!(expanded_tool_height > collapsed_tool_height);
+            window.click("msg-collapse-tool_step", cx);
+            window.render_frame(cx);
+            assert!(!app.read(cx).expanded_chat_messages.contains("tool_step"));
+
+            let collapsed_step_height = window.find("msg-assistant_step").bounds().size.height;
+            window.click("msg-assistant_step", cx);
+            window.render_frame(cx);
+            assert!(app
+                .read(cx)
+                .expanded_chat_messages
+                .contains("assistant_step"));
+            let expanded_step_height = window.find("msg-assistant_step").bounds().size.height;
+            assert!(expanded_step_height > collapsed_step_height);
+            window.click("msg-collapse-assistant_step", cx);
+            window.render_frame(cx);
+            assert!(!app
+                .read(cx)
+                .expanded_chat_messages
+                .contains("assistant_step"));
 
             // Context tab shows all role categories and messages newest-first.
             window.click("tab-context", cx);
