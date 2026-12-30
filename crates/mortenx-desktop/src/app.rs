@@ -4380,7 +4380,7 @@ impl MortenxApp {
                                     .text_xs()
                                     .font_family(theme.mono_font_family.clone())
                                     .text_color(theme.foreground)
-                                    .child(format!("~{tokens} tok")),
+                                    .child(format!("~{tokens} tokens")),
                             )
                             .child(
                                 div()
