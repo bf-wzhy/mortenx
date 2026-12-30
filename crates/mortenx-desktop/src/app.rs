@@ -1689,6 +1689,66 @@ impl MortenxApp {
         }
     }
 
+    fn render_plane_dropdown(
+        &self,
+        id: &'static str,
+        icon_only: bool,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let tr = messages(self.lang);
+        let current = self.nav_plane;
+        let (icon, label) = match current {
+            NavPlane::Data => (IconName::Inbox, tr.plane_data),
+            NavPlane::Control => (IconName::Cpu, tr.plane_control),
+            NavPlane::Infrastructure => (IconName::HardDrive, tr.plane_infrastructure),
+        };
+        let app = cx.entity();
+        Button::new(id)
+            .ghost()
+            .xsmall()
+            .icon(icon)
+            .when(!icon_only, |this| this.label(label).dropdown_caret(true))
+            .tooltip(tr.plane_switch)
+            .accessibility_label(tr.plane_switch)
+            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                let data_app = app.clone();
+                let control_app = app.clone();
+                let infra_app = app.clone();
+                menu.min_w(px(150.))
+                    .item(
+                        PopupMenuItem::new(tr.plane_data)
+                            .icon(Icon::new(IconName::Inbox).xsmall())
+                            .checked(current == NavPlane::Data)
+                            .on_click(move |_, _, cx| {
+                                data_app.update(cx, |this, cx| {
+                                    this.switch_plane(NavPlane::Data, cx);
+                                });
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(tr.plane_control)
+                            .icon(Icon::new(IconName::Cpu).xsmall())
+                            .checked(current == NavPlane::Control)
+                            .on_click(move |_, _, cx| {
+                                control_app.update(cx, |this, cx| {
+                                    this.switch_plane(NavPlane::Control, cx);
+                                });
+                            }),
+                    )
+                    .item(
+                        PopupMenuItem::new(tr.plane_infrastructure)
+                            .icon(Icon::new(IconName::HardDrive).xsmall())
+                            .checked(current == NavPlane::Infrastructure)
+                            .on_click(move |_, _, cx| {
+                                infra_app.update(cx, |this, cx| {
+                                    this.switch_plane(NavPlane::Infrastructure, cx);
+                                });
+                            }),
+                    )
+            })
+            .into_any_element()
+    }
+
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if !self.sidebar_open {
             return self.render_sidebar_rail(cx);
@@ -1789,6 +1849,7 @@ impl MortenxApp {
             .overflow_hidden()
             .text_color(theme.sidebar_foreground);
 
+        let plane_dropdown = self.render_plane_dropdown("plane-switcher", false, cx);
         // Brand header
         sidebar = sidebar.child(
             h_flex()
@@ -1836,53 +1897,21 @@ impl MortenxApp {
                         ),
                 )
                 .child(
-                    Button::new("toggle-sidebar")
-                        .ghost()
-                        .xsmall()
-                        .icon(IconName::PanelLeftClose)
-                        .tooltip(tr.collapse_sidebar)
-                        .accessibility_label(tr.collapse_sidebar)
-                        .on_click(cx.listener(|this, _, _window, cx| {
-                            this.sidebar_open = false;
-                            cx.notify();
-                        })),
+                    h_flex().items_center().gap_1().child(plane_dropdown).child(
+                        Button::new("toggle-sidebar")
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::PanelLeftClose)
+                            .tooltip(tr.collapse_sidebar)
+                            .accessibility_label(tr.collapse_sidebar)
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.sidebar_open = false;
+                                cx.notify();
+                            })),
+                    ),
                 ),
         );
 
-        let plane_options = [
-            (NavPlane::Data, "plane-data", tr.plane_data),
-            (NavPlane::Control, "plane-control", tr.plane_control),
-            (
-                NavPlane::Infrastructure,
-                "plane-infrastructure",
-                tr.plane_infrastructure,
-            ),
-        ];
-        let mut plane_switcher = h_flex()
-            .gap_1()
-            .p_0p5()
-            .mx_3()
-            .mb_2()
-            .rounded(theme.radius)
-            .bg(theme.muted);
-        for (plane, id, label) in plane_options {
-            plane_switcher = plane_switcher.child(
-                div().flex_1().child(
-                    Button::new(id)
-                        .w_full()
-                        .xsmall()
-                        .when(self.nav_plane == plane, |b| b.primary())
-                        .when(self.nav_plane != plane, |b| b.ghost())
-                        .label(label)
-                        .tooltip(label)
-                        .accessibility_label(label)
-                        .on_click(cx.listener(move |this, _, _window, cx| {
-                            this.switch_plane(plane, cx);
-                        })),
-                ),
-            );
-        }
-        sidebar = sidebar.child(plane_switcher);
         sidebar = sidebar.child(nav).child(div().my_2());
 
         if self.is_chat_view() {
@@ -2265,6 +2294,7 @@ impl MortenxApp {
         let theme = cx.theme().clone();
         let tr = messages(self.lang);
         let nav_items = self.nav_items_for_plane(tr);
+        let plane_dropdown = self.render_plane_dropdown("plane-switcher", true, cx);
 
         let mut rail = v_flex()
             .w(px(68.))
@@ -2294,6 +2324,7 @@ impl MortenxApp {
                             .text_color(theme.primary_foreground),
                     ),
             )
+            .child(plane_dropdown)
             .child(
                 Button::new("toggle-sidebar")
                     .ghost()
@@ -2306,36 +2337,6 @@ impl MortenxApp {
                         cx.notify();
                     })),
             );
-
-        let plane_options = [
-            (NavPlane::Data, "plane-data", tr.plane_data, IconName::Inbox),
-            (
-                NavPlane::Control,
-                "plane-control",
-                tr.plane_control,
-                IconName::Cpu,
-            ),
-            (
-                NavPlane::Infrastructure,
-                "plane-infrastructure",
-                tr.plane_infrastructure,
-                IconName::HardDrive,
-            ),
-        ];
-        for (plane, id, label, icon) in plane_options {
-            rail = rail.child(
-                Button::new(id)
-                    .ghost()
-                    .small()
-                    .toggled(self.nav_plane == plane)
-                    .icon(icon)
-                    .tooltip(label)
-                    .accessibility_label(label)
-                    .on_click(cx.listener(move |this, _, _window, cx| {
-                        this.switch_plane(plane, cx);
-                    })),
-            );
-        }
 
         for (view, tab, key, label, icon) in nav_items {
             let selected = match tab {
@@ -7719,7 +7720,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{apply_theme, MortenxApp};
+    use super::{apply_theme, MortenxApp, NavPlane};
     use crate::bridge::{Bridge, WorkerCommand, WorkerEvent};
     use crate::types::default_desktop_config;
     use gpui_kit::base::Root;
@@ -7817,10 +7818,11 @@ mod tests {
             window.render_frame(cx);
             assert_eq!(window.find("nav-Search").label(), Some("全局搜索"));
 
-            // Default plane is Data; Data plane nav aligns icons and labels.
-            assert!(window.try_find("plane-data").is_some());
-            assert!(window.try_find("plane-control").is_some());
-            assert!(window.try_find("plane-infrastructure").is_some());
+            // Default plane is Chat; plane switcher is a dropdown in the brand header.
+            assert!(window.try_find("plane-switcher").is_some());
+            assert!(window.try_find("plane-data").is_none());
+            assert!(window.try_find("plane-control").is_none());
+            assert!(window.try_find("plane-infrastructure").is_none());
             assert!(window.try_find("nav-Sessions").is_some());
             assert!(window.try_find("nav-Search").is_some());
             assert!(window.try_find("nav-Tasks").is_some());
@@ -7860,20 +7862,22 @@ mod tests {
                 "icons must be left-aligned inside padded nav row"
             );
 
-            // Infrastructure plane is intentionally empty; Data/Control switch views.
-            window.click("plane-infrastructure", cx);
+            // Connections plane is intentionally empty; Data/Management switch views.
+            app.update(cx, |this, cx| {
+                this.switch_plane(NavPlane::Infrastructure, cx)
+            });
             window.render_frame(cx);
             assert!(window.try_find("infra-empty").is_some());
             assert!(window.try_find("nav-Sessions").is_none());
             assert!(window.try_find("nav-Agents").is_none());
 
-            window.click("plane-data", cx);
+            app.update(cx, |this, cx| this.switch_plane(NavPlane::Data, cx));
             window.render_frame(cx);
             assert!(window.try_find("new-chat").is_some());
             assert!(window.try_find("send-message").is_some());
             assert!(window.try_find("nav-Sessions").is_some());
 
-            window.click("plane-control", cx);
+            app.update(cx, |this, cx| this.switch_plane(NavPlane::Control, cx));
             window.render_frame(cx);
             assert!(window.try_find("nav-Agents").is_some());
             assert!(window.try_find("nav-Skills").is_some());
@@ -7944,7 +7948,7 @@ mod tests {
             assert!(window.try_find("settings-theme").is_none());
             assert!(window.try_find("settings-language").is_none());
 
-            window.click("plane-data", cx);
+            app.update(cx, |this, cx| this.switch_plane(NavPlane::Data, cx));
             window.render_frame(cx);
             window.click("nav-Search", cx);
             window.render_frame(cx);
@@ -8349,6 +8353,40 @@ mod tests {
             !saw_select,
             "delete click must not also select the deleted thread"
         );
+    }
+
+    #[gpui_kit::test]
+    fn plane_dropdown_switches_views(cx: &mut TestAppContext) {
+        use futures::channel::mpsc;
+
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let cfg = default_desktop_config();
+        let (cmd_tx, _cmd_rx) = mpsc::unbounded::<WorkerCommand>();
+        let (_evt_tx, evt_rx) = mpsc::unbounded::<crate::bridge::WorkerEvent>();
+        let bridge = Bridge {
+            commands: cmd_tx,
+            events: evt_rx,
+        };
+        let root = dir.path().to_path_buf();
+        let (handle, _app) = open_window(cx, Some(size(px(1280.), px(820.))), move |window, cx| {
+            cx.new(|cx| MortenxApp::new(cfg, root, bridge, window, cx))
+        });
+
+        cx.update_window(AnyWindowHandle::from(handle), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("plane-switcher").is_some());
+            assert!(window.try_find("nav-Sessions").is_some());
+            window.click("plane-switcher", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find("popup-menu").is_some());
+            window.click(2usize, cx);
+            window.render_frame(cx);
+            assert!(window.try_find("infra-empty").is_some());
+            assert!(window.try_find("nav-Sessions").is_none());
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
