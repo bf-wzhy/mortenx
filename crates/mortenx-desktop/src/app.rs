@@ -66,6 +66,7 @@ enum ThreadDialog {
 enum RightTab {
     Activity,
     Files,
+    Agent,
 }
 
 /// Root GPUI view.
@@ -2621,6 +2622,70 @@ impl MortenxApp {
             .into_any_element()
     }
 
+    fn agent_resource_row(
+        &self,
+        id: &'static str,
+        icon: IconName,
+        label: &'static str,
+        count: String,
+        tab: AgentTab,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        h_flex()
+            .id(id)
+            .test_support()
+            .w_full()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .py_2()
+            .rounded(theme.radius)
+            .bg(theme.colors.list)
+            .border_1()
+            .border_color(theme.border)
+            .cursor_pointer()
+            .hover(|this| this.bg(theme.list_hover))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                this.sidebar_view = SidebarView::Agent;
+                this.agent_tab = tab;
+                match tab {
+                    AgentTab::Skills => {
+                        this.commands
+                            .unbounded_send(WorkerCommand::RefreshSkills)
+                            .ok();
+                    }
+                    AgentTab::Memory => {
+                        this.commands
+                            .unbounded_send(WorkerCommand::RefreshMemory)
+                            .ok();
+                    }
+                    AgentTab::Mcp | AgentTab::Sessions => {}
+                }
+                cx.notify();
+            }))
+            .child(Icon::new(icon).small().text_color(theme.primary))
+            .child(
+                div()
+                    .flex_1()
+                    .text_sm()
+                    .text_color(theme.foreground)
+                    .child(label),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(count),
+            )
+            .child(
+                Icon::new(IconName::ChevronRight)
+                    .xsmall()
+                    .text_color(theme.muted_foreground),
+            )
+            .into_any_element()
+    }
+
     fn render_right_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let tr = messages(self.lang);
@@ -2656,6 +2721,17 @@ impl MortenxApp {
                                 this.right_tab = RightTab::Files;
                                 cx.notify();
                             })),
+                    )
+                    .child(
+                        Button::new("tab-agent")
+                            .small()
+                            .ghost()
+                            .toggled(self.right_tab == RightTab::Agent)
+                            .label(tr.agent_panel_tab)
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.right_tab = RightTab::Agent;
+                                cx.notify();
+                            })),
                     ),
             )
             .child(
@@ -2665,9 +2741,29 @@ impl MortenxApp {
                     .min_w(px(28.))
                     .min_h(px(28.))
                     .icon(IconName::RefreshCw)
-                    .tooltip(tr.refresh_files)
-                    .accessibility_label(tr.refresh_files)
-                    .on_click(cx.listener(|this, _, _window, cx| this.refresh_current_thread(cx))),
+                    .tooltip(if self.right_tab == RightTab::Agent {
+                        tr.refresh_agent
+                    } else {
+                        tr.refresh_files
+                    })
+                    .accessibility_label(if self.right_tab == RightTab::Agent {
+                        tr.refresh_agent
+                    } else {
+                        tr.refresh_files
+                    })
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        if this.right_tab == RightTab::Agent {
+                            this.commands
+                                .unbounded_send(WorkerCommand::RefreshSkills)
+                                .ok();
+                            this.commands
+                                .unbounded_send(WorkerCommand::RefreshMemory)
+                                .ok();
+                            cx.notify();
+                        } else {
+                            this.refresh_current_thread(cx);
+                        }
+                    })),
             );
 
         let body: AnyElement = match self.right_tab {
@@ -3096,6 +3192,124 @@ impl MortenxApp {
                     .child(content)
                     .into_any_element()
             }
+            RightTab::Agent => {
+                let mut content = v_flex().gap_3().p_3();
+                let model_label = self
+                    .selected_model()
+                    .map(|m| format!("{} ({})", m.display_name, m.model))
+                    .unwrap_or_default();
+                let agent_info = tf(
+                    tr.agent_info,
+                    &[
+                        &self.config.agent.name,
+                        &self.config.agent.max_turns.to_string(),
+                    ],
+                );
+                content = content.child(
+                    v_flex()
+                        .gap_2()
+                        .p_3()
+                        .rounded(theme.radius_lg)
+                        .bg(theme.colors.list)
+                        .border_1()
+                        .border_color(theme.border)
+                        .shadow_xs()
+                        .child(
+                            h_flex()
+                                .items_center()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .size(px(30.))
+                                        .rounded(theme.radius)
+                                        .bg(theme.primary.opacity(0.12))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .child(
+                                            Icon::new(IconName::Bot)
+                                                .small()
+                                                .text_color(theme.primary),
+                                        ),
+                                )
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.foreground)
+                                        .child(tr.agent),
+                                ),
+                        )
+                        .child(
+                            v_flex()
+                                .gap_0p5()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(agent_info),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(model_label),
+                                ),
+                        ),
+                );
+
+                let enabled_mcp = self.config.mcp.servers.iter().filter(|s| s.enabled).count();
+                let total_mcp = self.config.mcp.servers.len();
+                let mut resources = v_flex()
+                    .gap_2()
+                    .p_3()
+                    .rounded(theme.radius_lg)
+                    .bg(theme.colors.list)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_xs()
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
+                            .child(tr.agent_resources),
+                    );
+                resources = resources
+                    .child(self.agent_resource_row(
+                        "panel-agent-skills",
+                        IconName::BookOpen,
+                        tr.nav_skills,
+                        self.skills.len().to_string(),
+                        AgentTab::Skills,
+                        cx,
+                    ))
+                    .child(self.agent_resource_row(
+                        "panel-agent-memory",
+                        IconName::MemoryStick,
+                        tr.nav_memory,
+                        self.memories.len().to_string(),
+                        AgentTab::Memory,
+                        cx,
+                    ))
+                    .child(self.agent_resource_row(
+                        "panel-agent-mcp",
+                        IconName::SquareTerminal,
+                        "MCP",
+                        format!("{enabled_mcp}/{total_mcp}"),
+                        AgentTab::Mcp,
+                        cx,
+                    ));
+                content = content.child(resources);
+
+                div()
+                    .id("agent-panel-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(content)
+                    .into_any_element()
+            }
         };
 
         v_flex()
@@ -3269,13 +3483,7 @@ impl MortenxApp {
         );
 
         if active == AgentTab::Sessions {
-            return v_flex()
-                .flex_1()
-                .min_w_0()
-                .h_full()
-                .child(header)
-                .child(self.render_chat(cx))
-                .into_any_element();
+            return self.render_chat(cx);
         }
 
         let mut actions = h_flex().items_center().gap_2();
@@ -6047,15 +6255,22 @@ mod tests {
 
             window.click("nav-Agent", cx);
             window.render_frame(cx);
-            assert!(window.try_find("agent-tab-skills").is_some());
-            assert!(window.try_find("agent-tab-memory").is_some());
-            assert!(window.try_find("agent-tab-mcp").is_some());
-            assert!(window.try_find("agent-tab-sessions").is_some());
+            assert!(window.try_find("tab-agent").is_some());
+            assert!(window.try_find("agent-tab-skills").is_none());
 
-            window.click("agent-tab-skills", cx);
+            window.click("tab-agent", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("panel-agent-skills").is_some());
+            assert!(window.try_find("panel-agent-memory").is_some());
+            assert!(window.try_find("panel-agent-mcp").is_some());
+
+            window.click("panel-agent-skills", cx);
             window.render_frame(cx);
             assert!(window.try_find("new-skill").is_some());
             assert!(window.try_find("refresh-skills").is_some());
+            assert!(window.try_find("agent-tab-memory").is_some());
+            assert!(window.try_find("agent-tab-mcp").is_some());
+            assert!(window.try_find("agent-tab-sessions").is_some());
 
             window.click("agent-tab-memory", cx);
             window.render_frame(cx);
