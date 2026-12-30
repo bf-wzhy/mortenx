@@ -43,10 +43,15 @@ enum SidebarView {
     Search,
     Tasks,
     Stats,
-    Skills,
-    Memory,
+    Agent,
     Projects,
     Settings,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AgentTab {
+    Skills,
+    Memory,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,6 +107,7 @@ pub struct MortenxApp {
     artifacts: Vec<ArtifactInfo>,
     artifact_preview: Option<(String, String)>,
 
+    agent_tab: AgentTab,
     skills: Vec<SkillInfo>,
     skill_name: Entity<InputState>,
     skill_desc: Entity<InputState>,
@@ -343,6 +349,7 @@ impl MortenxApp {
             right_tab: RightTab::Activity,
             artifacts: Vec::new(),
             artifact_preview: None,
+            agent_tab: AgentTab::Skills,
             skills: Vec::new(),
             skill_name,
             skill_desc,
@@ -1224,9 +1231,8 @@ impl MortenxApp {
             let _ = self.commands.unbounded_send(WorkerCommand::RefreshTasks);
         } else if view == SidebarView::Stats {
             let _ = self.commands.unbounded_send(WorkerCommand::RefreshStats);
-        } else if view == SidebarView::Skills {
+        } else if view == SidebarView::Agent {
             let _ = self.commands.unbounded_send(WorkerCommand::RefreshSkills);
-        } else if view == SidebarView::Memory {
             let _ = self.commands.unbounded_send(WorkerCommand::RefreshMemory);
         } else if view == SidebarView::Projects {
             let _ = self.commands.unbounded_send(WorkerCommand::RefreshProjects);
@@ -1240,7 +1246,7 @@ impl MortenxApp {
         }
         let theme = cx.theme().clone();
         let tr = messages(self.lang);
-        let nav_items: [(SidebarView, &str, &str, IconName); 8] = [
+        let nav_items: [(SidebarView, &str, &str, IconName); 7] = [
             (SidebarView::Chats, "Chats", tr.nav_chats, IconName::Inbox),
             (
                 SidebarView::Search,
@@ -1260,18 +1266,7 @@ impl MortenxApp {
                 tr.nav_stats,
                 IconName::ChartPie,
             ),
-            (
-                SidebarView::Skills,
-                "Skills",
-                tr.nav_skills,
-                IconName::BookOpen,
-            ),
-            (
-                SidebarView::Memory,
-                "Memory",
-                tr.nav_memory,
-                IconName::MemoryStick,
-            ),
+            (SidebarView::Agent, "Agent", tr.nav_agent, IconName::Bot),
             (
                 SidebarView::Projects,
                 "Projects",
@@ -1724,8 +1719,7 @@ impl MortenxApp {
                         SidebarView::Search => tr.sidebar_desc_search,
                         SidebarView::Tasks => tr.sidebar_desc_tasks,
                         SidebarView::Stats => tr.sidebar_desc_stats,
-                        SidebarView::Skills => tr.sidebar_desc_skills,
-                        SidebarView::Memory => tr.sidebar_desc_memory,
+                        SidebarView::Agent => tr.sidebar_desc_agent,
                         SidebarView::Projects => tr.sidebar_desc_projects,
                         SidebarView::Settings => tr.sidebar_desc_settings,
                     }),
@@ -1811,7 +1805,7 @@ impl MortenxApp {
     fn render_sidebar_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let tr = messages(self.lang);
-        let nav_items: [(SidebarView, &str, &str, IconName); 8] = [
+        let nav_items: [(SidebarView, &str, &str, IconName); 7] = [
             (SidebarView::Chats, "Chats", tr.nav_chats, IconName::Inbox),
             (
                 SidebarView::Search,
@@ -1831,18 +1825,7 @@ impl MortenxApp {
                 tr.nav_stats,
                 IconName::ChartPie,
             ),
-            (
-                SidebarView::Skills,
-                "Skills",
-                tr.nav_skills,
-                IconName::BookOpen,
-            ),
-            (
-                SidebarView::Memory,
-                "Memory",
-                tr.nav_memory,
-                IconName::MemoryStick,
-            ),
+            (SidebarView::Agent, "Agent", tr.nav_agent, IconName::Bot),
             (
                 SidebarView::Projects,
                 "Projects",
@@ -3195,21 +3178,65 @@ impl MortenxApp {
             .into_any_element()
     }
 
-    fn render_skills_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_agent_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let tr = messages(self.lang);
+        let skills_active = self.agent_tab == AgentTab::Skills;
         let header = self.page_header(
-            tr.skills_title,
-            tr.skills_subtitle,
-            IconName::BookOpen,
-            h_flex()
-                .gap_2()
+            tr.agent_title,
+            tr.agent_subtitle,
+            IconName::Bot,
+            div().into_any_element(),
+            cx,
+        );
+
+        let tabs = h_flex()
+            .items_center()
+            .gap_1()
+            .p_0p5()
+            .rounded(theme.radius)
+            .bg(theme.muted)
+            .child(
+                Button::new("agent-tab-skills")
+                    .ghost()
+                    .small()
+                    .toggled(skills_active)
+                    .icon(IconName::BookOpen)
+                    .label(tr.nav_skills)
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.agent_tab = AgentTab::Skills;
+                        this.commands
+                            .unbounded_send(WorkerCommand::RefreshSkills)
+                            .ok();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("agent-tab-memory")
+                    .ghost()
+                    .small()
+                    .toggled(!skills_active)
+                    .icon(IconName::MemoryStick)
+                    .label(tr.nav_memory)
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.agent_tab = AgentTab::Memory;
+                        this.commands
+                            .unbounded_send(WorkerCommand::RefreshMemory)
+                            .ok();
+                        cx.notify();
+                    })),
+            );
+
+        let mut actions = h_flex().items_center().gap_2();
+        if skills_active {
+            actions = actions
                 .child(
                     Button::new("refresh-skills")
                         .ghost()
                         .small()
                         .icon(IconName::RefreshCw)
                         .tooltip(tr.refresh_skills)
+                        .accessibility_label(tr.refresh_skills)
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.commands
                                 .unbounded_send(WorkerCommand::RefreshSkills)
@@ -3227,12 +3254,68 @@ impl MortenxApp {
                             this.show_skill_form = !this.show_skill_form;
                             cx.notify();
                         })),
-                )
-                .into_any_element(),
-            cx,
-        );
+                );
+        } else {
+            actions = actions.child(
+                Button::new("refresh-memory")
+                    .ghost()
+                    .small()
+                    .icon(IconName::RefreshCw)
+                    .tooltip(tr.refresh_memories)
+                    .accessibility_label(tr.refresh_memories)
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.memory_query_text.clear();
+                        this.commands
+                            .unbounded_send(WorkerCommand::RefreshMemory)
+                            .ok();
+                        cx.notify();
+                    })),
+            );
+        }
 
-        let mut body = v_flex().w_full().max_w(px(1040.)).gap_3().p_6();
+        let toolbar = h_flex()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .gap_3()
+            .child(tabs)
+            .child(actions);
+
+        let body = match self.agent_tab {
+            AgentTab::Skills => self.render_skills_body(cx),
+            AgentTab::Memory => self.render_memory_body(cx),
+        };
+
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(header)
+            .child(
+                div()
+                    .id("agent-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(
+                        h_flex().w_full().justify_center().child(
+                            v_flex()
+                                .w_full()
+                                .max_w(px(1040.))
+                                .gap_3()
+                                .p_6()
+                                .child(toolbar)
+                                .child(body),
+                        ),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_skills_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let mut body = v_flex().w_full().gap_3();
         if self.show_skill_form {
             let form =
                 v_flex()
@@ -3460,50 +3543,13 @@ impl MortenxApp {
             );
         }
 
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(header)
-            .child(
-                div()
-                    .id("skills-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .child(h_flex().w_full().justify_center().child(body)),
-            )
-            .into_any_element()
+        body.into_any_element()
     }
 
-    fn render_memory_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_memory_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let tr = messages(self.lang);
-        let header = self.page_header(
-            tr.memory_title,
-            tr.memory_subtitle,
-            IconName::MemoryStick,
-            h_flex()
-                .gap_2()
-                .child(
-                    Button::new("refresh-memory")
-                        .ghost()
-                        .small()
-                        .icon(IconName::RefreshCw)
-                        .tooltip(tr.refresh_memories)
-                        .on_click(cx.listener(|this, _, _window, cx| {
-                            this.memory_query_text.clear();
-                            this.commands
-                                .unbounded_send(WorkerCommand::RefreshMemory)
-                                .ok();
-                            cx.notify();
-                        })),
-                )
-                .into_any_element(),
-            cx,
-        );
-
-        let mut body = v_flex().w_full().max_w(px(1040.)).gap_3().p_6();
+        let mut body = v_flex().w_full().gap_3();
         let add_form = v_flex()
             .gap_2()
             .p_4()
@@ -3635,20 +3681,7 @@ impl MortenxApp {
             }
         }
 
-        v_flex()
-            .flex_1()
-            .min_w_0()
-            .h_full()
-            .child(header)
-            .child(
-                div()
-                    .id("memory-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .child(h_flex().w_full().justify_center().child(body)),
-            )
-            .into_any_element()
+        body.into_any_element()
     }
 
     fn render_projects_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -5298,8 +5331,7 @@ impl MortenxApp {
             SidebarView::Search => self.render_search_view(cx),
             SidebarView::Tasks => self.render_tasks_view(cx),
             SidebarView::Stats => self.render_stats_view(cx),
-            SidebarView::Skills => self.render_skills_view(cx),
-            SidebarView::Memory => self.render_memory_view(cx),
+            SidebarView::Agent => self.render_agent_view(cx),
             SidebarView::Projects => self.render_projects_view(cx),
             SidebarView::Settings => self.render_settings_view(cx),
             SidebarView::Chats => self.render_chat(cx),
@@ -5798,26 +5830,26 @@ mod tests {
             assert!(window.try_find("panel-new-chat").is_some());
 
             // Localization: starts in Chinese, toggles to English and back.
-            assert_eq!(window.find("nav-Skills").label(), Some("技能"));
+            assert_eq!(window.find("nav-Agent").label(), Some("Agent 管理"));
             window.click("language-toggle", cx);
             window.render_frame(cx);
-            assert_eq!(window.find("nav-Skills").label(), Some("Skills"));
+            assert_eq!(window.find("nav-Agent").label(), Some("Agent Management"));
             let root = app.read(cx).root.clone();
             let prefs = std::fs::read_to_string(root.join(".mortenx/preferences.json")).unwrap();
             assert!(prefs.contains("en-US"));
             window.click("language-toggle", cx);
             window.render_frame(cx);
-            assert_eq!(window.find("nav-Skills").label(), Some("技能"));
+            assert_eq!(window.find("nav-Agent").label(), Some("Agent 管理"));
 
             // Sidebar nav: icons share one x-axis, labels share one left edge.
-            let icon_x: Vec<Pixels> = ["Chats", "Skills", "Memory", "Projects", "Settings"]
+            let icon_x: Vec<Pixels> = ["Chats", "Agent", "Projects", "Settings"]
                 .iter()
                 .map(|l| {
                     let id = format!("nav-icon-{l}");
                     window.find(id).bounds().origin.x
                 })
                 .collect();
-            let text_x: Vec<Pixels> = ["Chats", "Skills", "Memory", "Projects", "Settings"]
+            let text_x: Vec<Pixels> = ["Chats", "Agent", "Projects", "Settings"]
                 .iter()
                 .map(|l| {
                     let id = format!("nav-text-{l}");
@@ -5842,14 +5874,22 @@ mod tests {
                 "icons must be left-aligned inside padded nav row"
             );
 
-            window.click("nav-Skills", cx);
+            window.click("nav-Agent", cx);
             window.render_frame(cx);
             assert!(window.try_find("new-skill").is_some());
             assert!(window.try_find("refresh-skills").is_some());
+            assert!(window.try_find("agent-tab-skills").is_some());
+            assert!(window.try_find("agent-tab-memory").is_some());
 
-            window.click("nav-Memory", cx);
+            window.click("agent-tab-memory", cx);
             window.render_frame(cx);
             assert!(window.try_find("add-memory").is_some());
+            assert!(window.try_find("refresh-memory").is_some());
+            assert!(window.try_find("new-skill").is_none());
+
+            window.click("agent-tab-skills", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("new-skill").is_some());
 
             window.click("nav-Projects", cx);
             window.render_frame(cx);

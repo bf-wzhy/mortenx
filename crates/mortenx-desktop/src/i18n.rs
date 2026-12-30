@@ -70,6 +70,7 @@ impl Lang {
 pub struct Messages {
     pub app_tagline: &'static str,
     pub nav_chats: &'static str,
+    pub nav_agent: &'static str,
     pub nav_skills: &'static str,
     pub nav_memory: &'static str,
     pub nav_projects: &'static str,
@@ -95,6 +96,7 @@ pub struct Messages {
     pub move_to_project: &'static str,
     pub no_project: &'static str,
     pub project_current_badge: &'static str,
+    pub sidebar_desc_agent: &'static str,
     pub sidebar_desc_skills: &'static str,
     pub sidebar_desc_memory: &'static str,
     pub sidebar_desc_projects: &'static str,
@@ -170,6 +172,8 @@ pub struct Messages {
     pub status_prefix: &'static str,
     pub model_prefix: &'static str,
 
+    pub agent_title: &'static str,
+    pub agent_subtitle: &'static str,
     pub skills_title: &'static str,
     pub skills_subtitle: &'static str,
     pub refresh_skills: &'static str,
@@ -352,6 +356,7 @@ pub struct Messages {
 static EN: Messages = Messages {
     app_tagline: "agent desktop",
     nav_chats: "Chats",
+    nav_agent: "Agent Management",
     nav_skills: "Skills",
     nav_memory: "Memory",
     nav_projects: "Projects",
@@ -377,6 +382,7 @@ static EN: Messages = Messages {
     move_to_project: "Move to project",
     no_project: "No project",
     project_current_badge: "current",
+    sidebar_desc_agent: "Manage reusable skills and long-term memory for agents.",
     sidebar_desc_skills: "Extend mortenx with reusable SKILL.md workflows.",
     sidebar_desc_memory: "Long-term notes injected into future conversations.",
     sidebar_desc_projects: "Group threads and documents around a workspace.",
@@ -452,6 +458,8 @@ static EN: Messages = Messages {
     status_prefix: "status: {}",
     model_prefix: "Model: {}",
 
+    agent_title: "Agent Management",
+    agent_subtitle: "Reusable skills and long-term memory in one place",
     skills_title: "Skills",
     skills_subtitle: "Reusable SKILL.md workflows — activate with /skill-name in a chat",
     refresh_skills: "Refresh skills",
@@ -634,6 +642,7 @@ static EN: Messages = Messages {
 static ZH_CN: Messages = Messages {
     app_tagline: "智能体桌面端",
     nav_chats: "对话",
+    nav_agent: "Agent 管理",
     nav_skills: "技能",
     nav_memory: "记忆",
     nav_projects: "项目",
@@ -659,6 +668,7 @@ static ZH_CN: Messages = Messages {
     move_to_project: "移入项目",
     no_project: "未加入项目",
     project_current_badge: "当前",
+    sidebar_desc_agent: "统一管理智能体的可复用技能与长期记忆。",
     sidebar_desc_skills: "使用可复用的 SKILL.md 工作流扩展 mortenx。",
     sidebar_desc_memory: "长期记忆，会在后续对话中自动注入。",
     sidebar_desc_projects: "围绕工作区组织对话与文档。",
@@ -734,6 +744,8 @@ static ZH_CN: Messages = Messages {
     status_prefix: "状态：{}",
     model_prefix: "模型：{}",
 
+    agent_title: "Agent 管理",
+    agent_subtitle: "集中管理可复用技能与长期记忆",
     skills_title: "技能",
     skills_subtitle: "可复用的 SKILL.md 工作流 — 在对话中使用 /skill-name 激活",
     refresh_skills: "刷新技能",
@@ -1001,6 +1013,8 @@ mod tests {
         let zh = messages(Lang::ZhCn);
         assert_eq!(en.new_chat, "New Chat");
         assert_eq!(zh.new_chat, "新建对话");
+        assert_eq!(en.nav_agent, "Agent Management");
+        assert_eq!(zh.nav_agent, "Agent 管理");
         assert_eq!(en.nav_skills, "Skills");
         assert_eq!(zh.nav_skills, "技能");
         assert_eq!(en.send, "Send");
