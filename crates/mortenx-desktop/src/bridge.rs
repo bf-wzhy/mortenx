@@ -185,6 +185,11 @@ pub enum WorkerEvent {
         thread_id: String,
         messages: Vec<UiMessage>,
     },
+    /// Full model context projection (includes system/hidden messages).
+    Context {
+        thread_id: String,
+        messages: Vec<ContextMessage>,
+    },
     /// Incremental assistant text delta for live token streaming.
     TranscriptDelta {
         thread_id: String,
@@ -504,6 +509,19 @@ impl Worker {
         }
     }
 
+    fn load_context_messages(&self, thread_id: &str) -> Vec<ContextMessage> {
+        match self.manager.store().latest_checkpoint(thread_id) {
+            Ok(Some(cp)) => cp
+                .state
+                .get("messages")
+                .cloned()
+                .and_then(|v| serde_json::from_value::<Vec<Message>>(v).ok())
+                .map(|msgs| context_messages_from_core(&msgs))
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        }
+    }
+
     fn load_stats(&self) {
         match self.manager.store().stats() {
             Ok(value) => self.emit(WorkerEvent::Stats {
@@ -678,6 +696,11 @@ impl Worker {
                             thread: self.thread_summary(&thread),
                             messages,
                             artifacts,
+                        });
+                        let context = self.load_context_messages(&thread_id);
+                        self.emit(WorkerEvent::Context {
+                            thread_id: thread_id.clone(),
+                            messages: context,
                         });
                     }
                     Err(e) => self.emit(WorkerEvent::Error {
@@ -1005,6 +1028,12 @@ impl Worker {
             messages: self.load_messages(&thread_id),
             artifacts: self.list_artifacts(&thread_id),
         });
+        let mut context = self.load_context_messages(&thread_id);
+        context.push(ContextMessage::from_core(&Message::user(text.clone())));
+        self.emit(WorkerEvent::Context {
+            thread_id: thread_id.clone(),
+            messages: context,
+        });
 
         let mut messages = self.load_messages(&thread_id);
         messages.push(UiMessage::user(text.clone()));
@@ -1074,6 +1103,11 @@ impl Worker {
                 }
             }
         }
+        let context = self.load_context_messages(&thread_id);
+        self.emit(WorkerEvent::Context {
+            thread_id: thread_id.clone(),
+            messages: context,
+        });
         self.load_threads();
         let _ = last_usage;
         self.load_artifacts(&thread_id);
@@ -1112,16 +1146,21 @@ fn handle_stream_frame(
             false
         }
         "values" => {
-            let messages = frame
+            let raw = frame
                 .data
                 .get("messages")
                 .cloned()
                 .and_then(|v| serde_json::from_value::<Vec<Message>>(v).ok())
-                .map(|msgs| ui_messages_from_core(&msgs))
                 .unwrap_or_default();
+            let messages = ui_messages_from_core(&raw);
+            let context = context_messages_from_core(&raw);
             worker.emit(WorkerEvent::Transcript {
                 thread_id: thread_id.to_string(),
                 messages,
+            });
+            worker.emit(WorkerEvent::Context {
+                thread_id: thread_id.to_string(),
+                messages: context,
             });
             false
         }
@@ -1608,6 +1647,15 @@ default_model: "mock"
             assert_eq!(thread.title, "hello desktop");
             assert_eq!(messages.len(), 2);
             assert!(messages[1].content.contains("[mock] hello desktop"));
+        }
+        let context = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Context { .. })).await;
+        if let WorkerEvent::Context { messages, .. } = context {
+            assert!(messages.iter().any(|m| m.role == "system"));
+            assert!(messages.iter().any(|m| m.role == "user"));
+            assert!(messages
+                .iter()
+                .any(|m| m.role == "assistant" && m.content.contains("[mock] hello desktop")));
+            assert!(messages.iter().all(|m| m.tokens > 0));
         }
     }
 

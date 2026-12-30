@@ -88,6 +88,83 @@ pub fn ui_messages_from_core(messages: &[Message]) -> Vec<UiMessage> {
     messages.iter().filter_map(UiMessage::from_core).collect()
 }
 
+/// Full context message projection for the right-panel Context tab.
+/// Unlike [`UiMessage`], system and hidden messages are preserved because they
+/// are part of what the model receives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ContextMessage {
+    pub id: String,
+    pub role: String,
+    pub content: String,
+    pub created_at: Option<String>,
+    pub hidden: bool,
+    pub bytes: usize,
+    pub tokens: usize,
+}
+
+fn estimate_text_tokens(text: &str) -> usize {
+    let mut ascii = 0usize;
+    let mut non_ascii = 0usize;
+    for ch in text.chars() {
+        if ch.is_ascii() {
+            ascii += 1;
+        } else {
+            non_ascii += 1;
+        }
+    }
+    (ascii / 4) + (non_ascii * 2 / 3) + 4
+}
+
+impl ContextMessage {
+    pub fn from_core(message: &Message) -> Self {
+        let mut content = message.text();
+        for call in &message.tool_calls {
+            if !content.is_empty() {
+                content.push('\n');
+            }
+            let args = serde_json::to_string(&call.arguments)
+                .unwrap_or_else(|_| call.arguments.to_string());
+            content.push_str(&format!("→ {}({})", call.name, args));
+        }
+        let bytes = content.len();
+        let tokens = message.estimated_tokens();
+        Self {
+            id: message
+                .id
+                .clone()
+                .unwrap_or_else(|| mortenx_core::new_id("ctx_msg")),
+            role: message.role.as_str().to_string(),
+            content,
+            created_at: message.created_at.clone(),
+            hidden: message.hidden,
+            bytes,
+            tokens,
+        }
+    }
+
+    pub fn streaming_assistant(delta: &str) -> Self {
+        Self {
+            id: "streaming-assistant".into(),
+            role: "assistant".into(),
+            content: delta.to_string(),
+            created_at: Some(mortenx_core::now_rfc3339()),
+            hidden: false,
+            bytes: delta.len(),
+            tokens: estimate_text_tokens(delta),
+        }
+    }
+
+    pub fn append_delta(&mut self, delta: &str) {
+        self.content.push_str(delta);
+        self.bytes = self.content.len();
+        self.tokens = estimate_text_tokens(&self.content);
+    }
+}
+
+pub fn context_messages_from_core(messages: &[Message]) -> Vec<ContextMessage> {
+    messages.iter().map(ContextMessage::from_core).collect()
+}
+
 /// Sidebar thread summary.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ThreadSummary {

@@ -66,6 +66,7 @@ enum ThreadDialog {
 enum RightTab {
     Activity,
     Files,
+    Context,
     Agent,
 }
 
@@ -90,6 +91,7 @@ pub struct MortenxApp {
     active_thread_title: String,
 
     messages: Vec<UiMessage>,
+    context_messages: Vec<ContextMessage>,
     message_scroll: ScrollHandle,
     composer: Entity<TextareaState>,
 
@@ -335,6 +337,7 @@ impl MortenxApp {
             active_thread_id: None,
             active_thread_title: tr.new_conversation.to_string(),
             messages: Vec::new(),
+            context_messages: Vec::new(),
             message_scroll: ScrollHandle::default(),
             composer,
             is_running: false,
@@ -457,6 +460,7 @@ impl MortenxApp {
                 } else if !self.is_running {
                     self.messages = messages;
                 }
+                self.context_messages.clear();
                 self.active_thread_title = thread.title.clone();
                 self.artifacts = artifacts;
                 if let Some(existing) = self.threads.iter_mut().find(|t| t.id == thread.id) {
@@ -546,6 +550,16 @@ impl MortenxApp {
                     self.message_scroll.scroll_to_bottom();
                 }
             }
+            WorkerEvent::Context {
+                thread_id,
+                messages,
+            } => {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str())
+                    || self.active_thread_id.is_none()
+                {
+                    self.context_messages = messages;
+                }
+            }
             WorkerEvent::TranscriptDelta { thread_id, delta } => {
                 if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
                     match self.messages.last_mut() {
@@ -556,8 +570,20 @@ impl MortenxApp {
                         }
                         _ => {
                             let mut msg = UiMessage::streaming_assistant();
-                            msg.content = delta;
+                            msg.content = delta.clone();
                             self.messages.push(msg);
+                        }
+                    }
+                    let delta_for_context = delta;
+                    match self.context_messages.last_mut() {
+                        Some(last)
+                            if last.role == "assistant" && last.id == "streaming-assistant" =>
+                        {
+                            last.append_delta(&delta_for_context);
+                        }
+                        _ => {
+                            self.context_messages
+                                .push(ContextMessage::streaming_assistant(&delta_for_context));
                         }
                     }
                     self.message_scroll.scroll_to_bottom();
@@ -733,6 +759,7 @@ impl MortenxApp {
         self.active_thread_id = None;
         self.active_thread_title = default_title;
         self.messages.clear();
+        self.context_messages.clear();
         self.is_running = false;
         self.active_run_id = None;
         self.run_status = "idle".into();
@@ -2723,6 +2750,22 @@ impl MortenxApp {
                             })),
                     )
                     .child(
+                        Button::new("tab-context")
+                            .small()
+                            .ghost()
+                            .toggled(self.right_tab == RightTab::Context)
+                            .label(tr.context_tab)
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.right_tab = RightTab::Context;
+                                if let Some(thread_id) = this.active_thread_id.clone() {
+                                    this.commands
+                                        .unbounded_send(WorkerCommand::SelectThread { thread_id })
+                                        .ok();
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .child(
                         Button::new("tab-agent")
                             .small()
                             .ghost()
@@ -2741,18 +2784,18 @@ impl MortenxApp {
                     .min_w(px(28.))
                     .min_h(px(28.))
                     .icon(IconName::RefreshCw)
-                    .tooltip(if self.right_tab == RightTab::Agent {
-                        tr.refresh_agent
-                    } else {
-                        tr.refresh_files
+                    .tooltip(match self.right_tab {
+                        RightTab::Agent => tr.refresh_agent,
+                        RightTab::Context => tr.refresh_context,
+                        _ => tr.refresh_files,
                     })
-                    .accessibility_label(if self.right_tab == RightTab::Agent {
-                        tr.refresh_agent
-                    } else {
-                        tr.refresh_files
+                    .accessibility_label(match self.right_tab {
+                        RightTab::Agent => tr.refresh_agent,
+                        RightTab::Context => tr.refresh_context,
+                        _ => tr.refresh_files,
                     })
-                    .on_click(cx.listener(|this, _, _window, cx| {
-                        if this.right_tab == RightTab::Agent {
+                    .on_click(cx.listener(|this, _, _window, cx| match this.right_tab {
+                        RightTab::Agent => {
                             this.commands
                                 .unbounded_send(WorkerCommand::RefreshSkills)
                                 .ok();
@@ -2760,9 +2803,16 @@ impl MortenxApp {
                                 .unbounded_send(WorkerCommand::RefreshMemory)
                                 .ok();
                             cx.notify();
-                        } else {
-                            this.refresh_current_thread(cx);
                         }
+                        RightTab::Context => {
+                            if let Some(thread_id) = this.active_thread_id.clone() {
+                                this.commands
+                                    .unbounded_send(WorkerCommand::SelectThread { thread_id })
+                                    .ok();
+                            }
+                            cx.notify();
+                        }
+                        _ => this.refresh_current_thread(cx),
                     })),
             );
 
@@ -3186,6 +3236,260 @@ impl MortenxApp {
                 }
                 div()
                     .id("files-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(content)
+                    .into_any_element()
+            }
+            RightTab::Context => {
+                let mut content = v_flex().gap_3().p_3();
+                let total_bytes: usize = self.context_messages.iter().map(|m| m.bytes).sum();
+                let total_tokens: usize = self.context_messages.iter().map(|m| m.tokens).sum();
+                let role_color = |role: &str| match role {
+                    "system" => theme.warning,
+                    "assistant" => theme.success,
+                    "user" => theme.primary,
+                    _ => theme.info,
+                };
+                let summary_text = tf(
+                    tr.context_summary,
+                    &[
+                        &self.context_messages.len().to_string(),
+                        &format_size(total_bytes as u64),
+                    ],
+                );
+                let mut summary_card = v_flex()
+                    .gap_2()
+                    .p_3()
+                    .rounded(theme.radius_lg)
+                    .bg(theme.colors.list)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_xs()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.muted_foreground)
+                                    .child(tr.context_total),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(summary_text),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .items_end()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xl()
+                                    .font_weight(FontWeight::BOLD)
+                                    .text_color(theme.foreground)
+                                    .child(format!("~{total_tokens}")),
+                            )
+                            .child(
+                                div()
+                                    .pb_0p5()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child("tokens"),
+                            ),
+                    );
+                let max_tokens = self.config.summarization.max_context_tokens;
+                if max_tokens > 0 {
+                    let ratio = (total_tokens as f32 / max_tokens as f32).clamp(0., 1.);
+                    let bar_color = if ratio >= 0.9 {
+                        theme.danger
+                    } else if ratio >= 0.7 {
+                        theme.warning
+                    } else {
+                        theme.primary
+                    };
+                    summary_card = summary_card
+                        .child(
+                            div()
+                                .w_full()
+                                .h(px(6.))
+                                .rounded_full()
+                                .bg(theme.muted)
+                                .child(
+                                    div()
+                                        .h_full()
+                                        .rounded_full()
+                                        .bg(bar_color)
+                                        .w(relative(ratio)),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(tf(tr.context_limit, &[&max_tokens.to_string()])),
+                        );
+                }
+                content = content.child(summary_card);
+
+                let mut role_cards: Vec<AnyElement> = Vec::new();
+                for role in ["system", "assistant", "user", "tool"] {
+                    let role_msgs = self.context_messages.iter().filter(|m| m.role == role);
+                    let count = role_msgs.clone().count();
+                    let tokens: usize = role_msgs.clone().map(|m| m.tokens).sum();
+                    let bytes: usize = role_msgs.clone().map(|m| m.bytes).sum();
+                    let color = role_color(role);
+                    role_cards.push(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_1()
+                            .p_2()
+                            .rounded(theme.radius)
+                            .bg(theme.colors.list)
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .justify_between()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(color)
+                                            .child(role),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(count.to_string()),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_color(theme.foreground)
+                                    .child(format!("~{tokens} tok")),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format_size(bytes as u64)),
+                            )
+                            .into_any_element(),
+                    );
+                }
+                let mut cards = role_cards.into_iter();
+                let row1: Vec<AnyElement> = cards.by_ref().take(2).collect();
+                let row2: Vec<AnyElement> = cards.collect();
+                content = content.child(
+                    v_flex()
+                        .gap_2()
+                        .child(h_flex().gap_2().children(row1))
+                        .child(h_flex().gap_2().children(row2)),
+                );
+
+                if self.context_messages.is_empty() {
+                    content = content.child(self.empty_state(
+                        IconName::FileText,
+                        tr.context_empty,
+                        tr.context_empty_detail,
+                        cx,
+                    ));
+                } else {
+                    let mut ordered: Vec<(usize, &ContextMessage)> =
+                        self.context_messages.iter().enumerate().collect();
+                    ordered.sort_by(|(ia, a), (ib, b)| {
+                        let ta = a.created_at.as_deref().unwrap_or("");
+                        let tb = b.created_at.as_deref().unwrap_or("");
+                        tb.cmp(ta).then_with(|| ib.cmp(ia))
+                    });
+                    for (_, msg) in ordered {
+                        let color = role_color(&msg.role);
+                        let content_text = if msg.content.trim().is_empty() {
+                            tr.context_empty_content.to_string()
+                        } else {
+                            truncate_chars(&msg.content, 700)
+                        };
+                        let size_label = tf(
+                            tr.context_msg_size,
+                            &[&msg.tokens.to_string(), &format_size(msg.bytes as u64)],
+                        );
+                        let mut head = h_flex().items_center().gap_1().child(
+                            div()
+                                .text_xs()
+                                .px_1p5()
+                                .py_0p5()
+                                .rounded(theme.radius)
+                                .bg(color.opacity(0.12))
+                                .text_color(color)
+                                .child(msg.role.clone()),
+                        );
+                        if msg.hidden {
+                            head = head.child(
+                                div()
+                                    .text_xs()
+                                    .px_1p5()
+                                    .py_0p5()
+                                    .rounded(theme.radius)
+                                    .bg(theme.muted)
+                                    .text_color(theme.muted_foreground)
+                                    .child(tr.context_hidden),
+                            );
+                        }
+                        if let Some(ts) = &msg.created_at {
+                            if !ts.is_empty() {
+                                head = head.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(short_time(ts)),
+                                );
+                            }
+                        }
+                        content = content.child(
+                            v_flex()
+                                .id(SharedString::from(format!("context-msg-{}", msg.id)))
+                                .test_support()
+                                .gap_1()
+                                .p_2()
+                                .rounded(theme.radius)
+                                .bg(theme.colors.list)
+                                .border_1()
+                                .border_color(theme.border)
+                                .child(head)
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_family(theme.mono_font_family.clone())
+                                        .text_color(theme.muted_foreground)
+                                        .child(size_label),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.foreground)
+                                        .child(content_text),
+                                ),
+                        );
+                    }
+                }
+
+                div()
+                    .id("context-scroll")
+                    .test_support()
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scrollbar()
@@ -6377,6 +6681,47 @@ mod tests {
                 messages: vec![],
                 artifacts: vec![],
             },
+            WorkerEvent::Context {
+                thread_id: thread.id.clone(),
+                messages: vec![
+                    crate::types::ContextMessage {
+                        id: "ctx_sys".into(),
+                        role: "system".into(),
+                        content: "system prompt".into(),
+                        created_at: Some("2026-01-01T00:00:00Z".into()),
+                        hidden: false,
+                        bytes: 13,
+                        tokens: 8,
+                    },
+                    crate::types::ContextMessage {
+                        id: "ctx_old".into(),
+                        role: "user".into(),
+                        content: "hello ui".into(),
+                        created_at: Some("2026-01-01T00:01:00Z".into()),
+                        hidden: false,
+                        bytes: 8,
+                        tokens: 6,
+                    },
+                    crate::types::ContextMessage {
+                        id: "ctx_new".into(),
+                        role: "assistant".into(),
+                        content: "[mock] hello ui".into(),
+                        created_at: Some("2026-01-01T00:02:00Z".into()),
+                        hidden: false,
+                        bytes: 16,
+                        tokens: 10,
+                    },
+                    crate::types::ContextMessage {
+                        id: "ctx_tool".into(),
+                        role: "tool".into(),
+                        content: "tool result".into(),
+                        created_at: Some("2026-01-01T00:01:30Z".into()),
+                        hidden: false,
+                        bytes: 11,
+                        tokens: 7,
+                    },
+                ],
+            },
             WorkerEvent::Transcript {
                 thread_id: thread.id.clone(),
                 messages: vec![user_msg.clone()],
@@ -6437,7 +6782,21 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("send-message").is_some());
             assert!(window.try_find("tab-files").is_some());
+            assert!(window.try_find("tab-context").is_some());
             assert!(window.try_find("toggle-right-panel").is_some());
+
+            // Context tab shows all role categories and messages newest-first.
+            window.click("tab-context", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("context-msg-ctx_sys").is_some());
+            assert!(window.try_find("context-msg-ctx_old").is_some());
+            assert!(window.try_find("context-msg-ctx_new").is_some());
+            assert!(window.try_find("context-msg-ctx_tool").is_some());
+            let y_new = window.find("context-msg-ctx_new").bounds().origin.y;
+            let y_tool = window.find("context-msg-ctx_tool").bounds().origin.y;
+            let y_old = window.find("context-msg-ctx_old").bounds().origin.y;
+            assert!(y_new < y_tool, "newest message should be first");
+            assert!(y_tool < y_old, "messages should be time-descending");
 
             // Thread actions are folded into a dropdown menu.
             assert!(window.try_find("thread-actions").is_some());
