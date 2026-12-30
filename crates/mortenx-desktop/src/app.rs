@@ -6247,7 +6247,7 @@ impl MortenxApp {
                 theme.success
             };
 
-            let mut overview =
+            let overview =
                 v_flex()
                     .gap_2()
                     .p_4()
