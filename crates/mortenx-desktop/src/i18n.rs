@@ -299,6 +299,7 @@ pub struct Messages {
     pub project_add_thread: &'static str,
     pub project_remove_thread: &'static str,
     pub project_select_hint: &'static str,
+    pub project_instructions: &'static str,
 
     pub nav_search: &'static str,
     pub nav_tasks: &'static str,
@@ -662,6 +663,7 @@ static EN: Messages = Messages {
     project_add_thread: "Add",
     project_remove_thread: "Remove",
     project_select_hint: "Select a project on the left to view shared files and agents",
+    project_instructions: "Instructions",
 
     nav_search: "Search",
     nav_tasks: "Tasks",
@@ -1025,6 +1027,7 @@ static ZH_CN: Messages = Messages {
     project_add_thread: "加入",
     project_remove_thread: "移出",
     project_select_hint: "从左侧选择项目查看共享文件与智能体",
+    project_instructions: "项目说明",
 
     nav_search: "搜索",
     nav_tasks: "定时任务",
