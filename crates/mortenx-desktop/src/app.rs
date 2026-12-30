@@ -294,11 +294,20 @@ impl MortenxApp {
         let search_sub = cx.subscribe_in(
             &thread_search,
             window,
-            |this: &mut Self, _, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
-                    this.thread_search_query = this.thread_search.read(cx).value().to_string();
+            |this: &mut Self, _, event: &InputEvent, _, cx| match event {
+                InputEvent::PressEnter { .. } => {
+                    this.thread_search_query =
+                        this.thread_search.read(cx).value().trim().to_string();
                     cx.notify();
                 }
+                InputEvent::Change => {
+                    let value = this.thread_search.read(cx).value();
+                    if value.trim().is_empty() && !this.thread_search_query.is_empty() {
+                        this.thread_search_query.clear();
+                        cx.notify();
+                    }
+                }
+                _ => {}
             },
         );
         let composer_sub = cx.subscribe_in(
@@ -1078,8 +1087,11 @@ impl MortenxApp {
                 self.nav_plane = NavPlane::Data;
                 let _ = self.commands.unbounded_send(WorkerCommand::RefreshThreads);
             }
+            self.sidebar_open = true;
             self.sidebar_search_open = true;
             self.error_banner = None;
+            let focus = self.thread_search.read(cx).focus_handle(cx);
+            focus.focus(window, cx);
         }
         cx.notify();
     }
@@ -1838,6 +1850,46 @@ impl MortenxApp {
 
         let mut nav = v_flex().gap_1().px_2();
         for (view, tab, key, label, icon) in nav_items {
+            if view == SidebarView::Search
+                && self.nav_plane == NavPlane::Data
+                && self.sidebar_search_open
+            {
+                nav = nav.child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_1()
+                        .px_2()
+                        .py_1()
+                        .rounded(theme.radius)
+                        .bg(theme.sidebar_accent)
+                        .child(
+                            div().flex_1().min_w_0().child(
+                                Input::new(&self.thread_search)
+                                    .id("thread-search-input")
+                                    .small()
+                                    .cleanable(true)
+                                    .prefix(
+                                        Icon::new(IconName::Search)
+                                            .small()
+                                            .text_color(theme.muted_foreground),
+                                    ),
+                            ),
+                        )
+                        .child(
+                            Button::new("close-sidebar-search")
+                                .ghost()
+                                .xsmall()
+                                .icon(IconName::Close)
+                                .tooltip(tr.cancel)
+                                .accessibility_label(tr.cancel)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.toggle_sidebar_search(window, cx);
+                                })),
+                        ),
+                );
+                continue;
+            }
             let selected = if view == SidebarView::Search && self.nav_plane == NavPlane::Data {
                 self.sidebar_search_open
             } else {
@@ -2006,22 +2058,6 @@ impl MortenxApp {
                     .pb_2()
                     .child(self.render_start_chat_button("new-chat", true, true, true, cx)),
             );
-            if self.sidebar_search_open {
-                sidebar = sidebar.child(
-                    div().px_3().pb_2().child(
-                        Input::new(&self.thread_search)
-                            .id("thread-search-input")
-                            .small()
-                            .cleanable(true)
-                            .prefix(
-                                Icon::new(IconName::Search)
-                                    .small()
-                                    .text_color(theme.muted_foreground),
-                            ),
-                    ),
-                );
-            }
-
             let query = self.thread_search_query.trim().to_lowercase();
             let threads: Vec<ThreadSummary> = self
                 .threads
@@ -8045,7 +8081,7 @@ mod tests {
             assert!(window.try_find("thread-search-input").is_some());
             assert!(window.try_find("global-search-input").is_none());
             assert!(window.try_find("send-message").is_some());
-            window.click("nav-Search", cx);
+            window.click("close-sidebar-search", cx);
             window.render_frame(cx);
             assert!(window.try_find("thread-search-input").is_none());
 
