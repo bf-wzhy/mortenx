@@ -3175,7 +3175,10 @@ impl MortenxApp {
                     .border_color(theme.border)
                     .shadow_xs()
                     .cursor_pointer()
-                    .hover(|this| this.bg(theme.list_hover))
+                    .hover(|this| {
+                        this.bg(theme.list_hover)
+                            .border_color(theme.primary.opacity(0.45))
+                    })
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                         let text = text_owned.clone();
                         this.composer
