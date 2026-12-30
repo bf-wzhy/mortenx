@@ -1870,13 +1870,12 @@ impl MortenxApp {
                     .id("plane-menu-content")
                     .test_support()
                     .w(width)
-                    .p_1()
-                    .gap_1()
+                    .p_0p5()
+                    .gap_0p5()
                     .rounded(theme.radius)
                     .bg(theme.popover)
                     .border_1()
-                    .border_color(theme.border)
-                    .shadow_sm();
+                    .border_color(theme.border);
                 let options = [
                     (NavPlane::Data, "plane-option-data", tr.plane_data),
                     (NavPlane::Control, "plane-option-control", tr.plane_control),
@@ -1896,8 +1895,8 @@ impl MortenxApp {
                             .w_full()
                             .items_center()
                             .gap_1()
-                            .px_1()
-                            .py_1p5()
+                            .px_1p5()
+                            .py_0p5()
                             .rounded(theme.radius)
                             .when(selected, |this| this.bg(theme.list_active))
                             .hover(|this| this.bg(theme.list_hover))
@@ -1911,7 +1910,7 @@ impl MortenxApp {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_sm()
+                                    .text_xs()
                                     .text_color(theme.foreground)
                                     .text_ellipsis()
                                     .child(item_label),
