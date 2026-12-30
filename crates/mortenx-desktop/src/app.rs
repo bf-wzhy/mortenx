@@ -6179,31 +6179,31 @@ impl MortenxApp {
             body = body.child(form);
         }
 
-        let selected_project = self
-            .active_project_id
-            .as_ref()
-            .and_then(|id| self.projects.iter().find(|p| &p.id == id).cloned());
-        if let Some(project) = selected_project {
-            let pid = project.id.clone();
-            let trashed = project.trashed_at.is_some();
-            let archived = project.status == "archived";
-            let status_label = if trashed {
-                tr.project_trashed.to_string()
-            } else if archived {
-                tr.project_archived.to_string()
-            } else {
-                tr.project_active.to_string()
-            };
-            let status_color = if trashed {
-                theme.danger
-            } else if archived {
-                theme.warning
-            } else {
-                theme.success
-            };
+        if !show_form {
+            let selected_project = self
+                .active_project_id
+                .as_ref()
+                .and_then(|id| self.projects.iter().find(|p| &p.id == id).cloned());
+            if let Some(project) = selected_project {
+                let pid = project.id.clone();
+                let trashed = project.trashed_at.is_some();
+                let archived = project.status == "archived";
+                let status_label = if trashed {
+                    tr.project_trashed.to_string()
+                } else if archived {
+                    tr.project_archived.to_string()
+                } else {
+                    tr.project_active.to_string()
+                };
+                let status_color = if trashed {
+                    theme.danger
+                } else if archived {
+                    theme.warning
+                } else {
+                    theme.success
+                };
 
-            let overview =
-                v_flex()
+                let overview = v_flex()
                     .gap_2()
                     .p_4()
                     .rounded(theme.radius_lg)
@@ -6349,62 +6349,61 @@ impl MortenxApp {
                             .text_color(theme.muted_foreground)
                             .child(tf(tr.updated_at, &[&short_time(&project.updated_at)])),
                     );
-            body = body.child(overview);
+                body = body.child(overview);
 
-            // Shared data area files
-            let pid_pick = pid.clone();
-            let mut shared = v_flex()
-                .gap_2()
-                .p_4()
-                .rounded(theme.radius_lg)
-                .bg(theme.colors.list)
-                .border_1()
-                .border_color(theme.border)
-                .shadow_xs()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.foreground)
-                                .child(tr.project_shared_files),
-                        )
-                        .child(
-                            Button::new(SharedString::from(format!("project-upload-{}", pid)))
-                                .primary()
-                                .small()
-                                .icon(IconName::Plus)
-                                .label(tr.project_upload)
-                                .on_click(cx.listener(move |this, _, _window, cx| {
-                                    this.commands
-                                        .unbounded_send(WorkerCommand::PickProjectFile {
-                                            project_id: pid_pick.clone(),
-                                        })
-                                        .ok();
-                                    cx.notify();
-                                })),
-                        ),
-                );
-            let uploads = self.project_uploads.get(&pid).cloned().unwrap_or_default();
-            if uploads.is_empty() {
-                shared = shared.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(tr.project_no_shared_files),
-                );
-            } else {
-                for upload in uploads {
-                    let pid_del = pid.clone();
-                    let uid = upload.id.clone();
-                    let upload_id_key = upload.id.clone();
-                    shared =
-                        shared.child(
+                // Shared data area files
+                let pid_pick = pid.clone();
+                let mut shared = v_flex()
+                    .gap_2()
+                    .p_4()
+                    .rounded(theme.radius_lg)
+                    .bg(theme.colors.list)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_xs()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .child(tr.project_shared_files),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("project-upload-{}", pid)))
+                                    .primary()
+                                    .small()
+                                    .icon(IconName::Plus)
+                                    .label(tr.project_upload)
+                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                        this.commands
+                                            .unbounded_send(WorkerCommand::PickProjectFile {
+                                                project_id: pid_pick.clone(),
+                                            })
+                                            .ok();
+                                        cx.notify();
+                                    })),
+                            ),
+                    );
+                let uploads = self.project_uploads.get(&pid).cloned().unwrap_or_default();
+                if uploads.is_empty() {
+                    shared = shared.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(tr.project_no_shared_files),
+                    );
+                } else {
+                    for upload in uploads {
+                        let pid_del = pid.clone();
+                        let uid = upload.id.clone();
+                        let upload_id_key = upload.id.clone();
+                        shared = shared.child(
                             h_flex()
                                 .id(SharedString::from(format!(
                                     "project-upload-row-{}",
@@ -6460,131 +6459,132 @@ impl MortenxApp {
                                     })),
                                 ),
                         );
+                    }
                 }
-            }
-            body = body.child(shared);
+                body = body.child(shared);
 
-            // Project agents
-            let project_agent_ids = project.agent_ids.clone();
-            let project_agents: Vec<AgentItem> = self
-                .agents
-                .iter()
-                .filter(|a| project_agent_ids.contains(&a.id))
-                .cloned()
-                .collect();
-            let available_agents: Vec<AgentItem> = self
-                .agents
-                .iter()
-                .filter(|a| !project_agent_ids.contains(&a.id))
-                .cloned()
-                .collect();
-            let app = cx.entity();
-            let add_width = self.dropdown_width("project-agent-add");
-            let width_prepaint = add_width.clone();
-            let pid_for_add = pid.clone();
-            let add_dropdown =
-                Button::new(SharedString::from(format!("project-agent-add-{}", pid)))
-                    .outline()
-                    .small()
-                    .icon(IconName::Plus)
-                    .label(tr.project_add_agent)
-                    .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-                        let width = add_width.get();
-                        let menu = if width > px(0.) {
-                            menu.min_w(width).max_w(width)
-                        } else {
-                            menu.min_w(px(180.))
-                        };
-                        if available_agents.is_empty() {
-                            return menu.item(
-                                PopupMenuItem::new(tr.project_all_agents_added).disabled(true),
-                            );
-                        }
-                        available_agents.iter().fold(menu, |menu, agent| {
-                            let agent = agent.clone();
-                            let app = app.clone();
-                            let pid = pid_for_add.clone();
-                            let icon = if agent.is_proxy() {
-                                IconName::Network
+                // Project agents
+                let project_agent_ids = project.agent_ids.clone();
+                let project_agents: Vec<AgentItem> = self
+                    .agents
+                    .iter()
+                    .filter(|a| project_agent_ids.contains(&a.id))
+                    .cloned()
+                    .collect();
+                let available_agents: Vec<AgentItem> = self
+                    .agents
+                    .iter()
+                    .filter(|a| !project_agent_ids.contains(&a.id))
+                    .cloned()
+                    .collect();
+                let app = cx.entity();
+                let add_width = self.dropdown_width("project-agent-add");
+                let width_prepaint = add_width.clone();
+                let pid_for_add = pid.clone();
+                let add_dropdown =
+                    Button::new(SharedString::from(format!("project-agent-add-{}", pid)))
+                        .outline()
+                        .small()
+                        .icon(IconName::Plus)
+                        .label(tr.project_add_agent)
+                        .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                            let width = add_width.get();
+                            let menu = if width > px(0.) {
+                                menu.min_w(width).max_w(width)
                             } else {
-                                IconName::Bot
+                                menu.min_w(px(180.))
                             };
-                            let label = display_agent_name(&agent, tr);
-                            menu.item(
-                                PopupMenuItem::new(label)
-                                    .icon(Icon::new(icon).xsmall())
-                                    .on_click(move |_, _, cx| {
-                                        let aid = agent.id.clone();
-                                        app.update(cx, |this, cx| {
-                                            this.commands
-                                                .unbounded_send(WorkerCommand::AddProjectAgent {
-                                                    project_id: pid.clone(),
-                                                    agent_id: aid.clone(),
-                                                })
-                                                .ok();
-                                            cx.notify();
-                                        });
-                                    }),
+                            if available_agents.is_empty() {
+                                return menu.item(
+                                    PopupMenuItem::new(tr.project_all_agents_added).disabled(true),
+                                );
+                            }
+                            available_agents.iter().fold(menu, |menu, agent| {
+                                let agent = agent.clone();
+                                let app = app.clone();
+                                let pid = pid_for_add.clone();
+                                let icon = if agent.is_proxy() {
+                                    IconName::Network
+                                } else {
+                                    IconName::Bot
+                                };
+                                let label = display_agent_name(&agent, tr);
+                                menu.item(
+                                    PopupMenuItem::new(label)
+                                        .icon(Icon::new(icon).xsmall())
+                                        .on_click(move |_, _, cx| {
+                                            let aid = agent.id.clone();
+                                            app.update(cx, |this, cx| {
+                                                this.commands
+                                                    .unbounded_send(
+                                                        WorkerCommand::AddProjectAgent {
+                                                            project_id: pid.clone(),
+                                                            agent_id: aid.clone(),
+                                                        },
+                                                    )
+                                                    .ok();
+                                                cx.notify();
+                                            });
+                                        }),
+                                )
+                            })
+                        });
+                let add_control = div()
+                    .on_prepaint(move |bounds, _, _| width_prepaint.set(bounds.size.width))
+                    .child(add_dropdown)
+                    .into_any_element();
+                let mut agents_card = v_flex()
+                    .gap_2()
+                    .p_4()
+                    .rounded(theme.radius_lg)
+                    .bg(theme.colors.list)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_xs()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .child(tr.project_agents),
                             )
-                        })
-                    });
-            let add_control = div()
-                .on_prepaint(move |bounds, _, _| width_prepaint.set(bounds.size.width))
-                .child(add_dropdown)
-                .into_any_element();
-            let mut agents_card = v_flex()
-                .gap_2()
-                .p_4()
-                .rounded(theme.radius_lg)
-                .bg(theme.colors.list)
-                .border_1()
-                .border_color(theme.border)
-                .shadow_xs()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.foreground)
-                                .child(tr.project_agents),
-                        )
-                        .child(add_control),
-                );
-            if project_agents.is_empty() {
-                agents_card = agents_card.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(tr.project_no_agents),
-                );
-            } else {
-                for agent in project_agents {
-                    let pid_remove = pid.clone();
-                    let aid_remove = agent.id.clone();
-                    let is_proxy = agent.is_proxy();
-                    let accent = if is_proxy {
-                        theme.warning
-                    } else {
-                        theme.primary
-                    };
-                    let icon = if is_proxy {
-                        IconName::Network
-                    } else {
-                        IconName::Bot
-                    };
-                    let kind_label = if is_proxy {
-                        tr.agent_proxy_label
-                    } else {
-                        tr.agent_managed_label
-                    };
-                    let desc = display_agent_desc(&agent, tr);
-                    agents_card =
-                        agents_card.child(
+                            .child(add_control),
+                    );
+                if project_agents.is_empty() {
+                    agents_card = agents_card.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(tr.project_no_agents),
+                    );
+                } else {
+                    for agent in project_agents {
+                        let pid_remove = pid.clone();
+                        let aid_remove = agent.id.clone();
+                        let is_proxy = agent.is_proxy();
+                        let accent = if is_proxy {
+                            theme.warning
+                        } else {
+                            theme.primary
+                        };
+                        let icon = if is_proxy {
+                            IconName::Network
+                        } else {
+                            IconName::Bot
+                        };
+                        let kind_label = if is_proxy {
+                            tr.agent_proxy_label
+                        } else {
+                            tr.agent_managed_label
+                        };
+                        let desc = display_agent_desc(&agent, tr);
+                        agents_card = agents_card.child(
                             h_flex()
                                 .id(SharedString::from(format!(
                                     "project-agent-row-{}-{}",
@@ -6656,45 +6656,44 @@ impl MortenxApp {
                                     })),
                                 ),
                         );
+                    }
                 }
-            }
-            body = body.child(agents_card);
+                body = body.child(agents_card);
 
-            // Project threads
-            let mut threads_card = v_flex()
-                .gap_2()
-                .p_4()
-                .rounded(theme.radius_lg)
-                .bg(theme.colors.list)
-                .border_1()
-                .border_color(theme.border)
-                .shadow_xs()
-                .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.foreground)
-                        .child(tr.project_threads),
-                );
-            let threads: Vec<ThreadSummary> = self
-                .threads
-                .iter()
-                .filter(|t| t.project_id.as_deref() == Some(pid.as_str()))
-                .cloned()
-                .collect();
-            if threads.is_empty() {
-                threads_card = threads_card.child(
-                    div()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(tr.no_conversations),
-                );
-            } else {
-                for t in threads {
-                    let tid = t.id.clone();
-                    let title = display_thread_title(&t.title, tr).to_string();
-                    threads_card =
-                        threads_card.child(
+                // Project threads
+                let mut threads_card = v_flex()
+                    .gap_2()
+                    .p_4()
+                    .rounded(theme.radius_lg)
+                    .bg(theme.colors.list)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_xs()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(tr.project_threads),
+                    );
+                let threads: Vec<ThreadSummary> = self
+                    .threads
+                    .iter()
+                    .filter(|t| t.project_id.as_deref() == Some(pid.as_str()))
+                    .cloned()
+                    .collect();
+                if threads.is_empty() {
+                    threads_card = threads_card.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(tr.no_conversations),
+                    );
+                } else {
+                    for t in threads {
+                        let tid = t.id.clone();
+                        let title = display_thread_title(&t.title, tr).to_string();
+                        threads_card = threads_card.child(
                             h_flex()
                                 .w_full()
                                 .items_center()
@@ -6725,16 +6724,17 @@ impl MortenxApp {
                                     })),
                                 ),
                         );
+                    }
                 }
+                body = body.child(threads_card);
+            } else if !self.projects.is_empty() {
+                body = body.child(self.empty_state(
+                    IconName::Folder,
+                    tr.project_select_hint,
+                    tr.projects_subtitle,
+                    cx,
+                ));
             }
-            body = body.child(threads_card);
-        } else if !self.projects.is_empty() {
-            body = body.child(self.empty_state(
-                IconName::Folder,
-                tr.project_select_hint,
-                tr.projects_subtitle,
-                cx,
-            ));
         }
 
         v_flex()
@@ -9122,6 +9122,13 @@ mod tests {
                 ))
                 .is_some());
             assert!(window.try_find("project-agent-add-proj_ui_test").is_some());
+            window.click("new-project", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("create-project").is_some());
+            assert!(window.try_find("project-upload-proj_ui_test").is_none());
+            window.click("cancel-project", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("project-upload-proj_ui_test").is_some());
             app.update(cx, |this, cx| this.switch_plane(NavPlane::Data, cx));
             window.render_frame(cx);
         })
