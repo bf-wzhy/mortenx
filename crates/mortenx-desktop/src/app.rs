@@ -49,6 +49,7 @@ enum SidebarView {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum AgentTab {
+    Agents,
     Skills,
     Memory,
     Mcp,
@@ -118,6 +119,18 @@ pub struct MortenxApp {
     artifact_preview: Option<(String, String)>,
 
     agent_tab: AgentTab,
+    agents: Vec<AgentItem>,
+    show_agent_form: bool,
+    editing_agent_id: Option<String>,
+    agent_form_kind: String,
+    agent_name_input: Entity<InputState>,
+    agent_desc_input: Entity<InputState>,
+    agent_model_input: Entity<InputState>,
+    agent_system_prompt_input: Entity<TextareaState>,
+    agent_max_turns_input: Entity<InputState>,
+    agent_endpoint_input: Entity<InputState>,
+    agent_remote_agent_input: Entity<InputState>,
+    agent_api_key_input: Entity<InputState>,
     skills: Vec<SkillInfo>,
     skill_name: Entity<InputState>,
     skill_desc: Entity<InputState>,
@@ -246,6 +259,25 @@ impl MortenxApp {
             cx.new(|cx| InputState::new(window, cx).placeholder(tr.fork_max_placeholder));
         let export_path_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr.export_path_placeholder));
+        let agent_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.agent_name_placeholder));
+        let agent_desc_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.agent_description_placeholder));
+        let agent_model_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.agent_model_placeholder));
+        let agent_system_prompt_input = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(tr.agent_system_prompt_placeholder)
+                .auto_grow(3, 8)
+        });
+        let agent_max_turns_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.agent_max_turns_placeholder));
+        let agent_endpoint_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.agent_endpoint_placeholder));
+        let agent_remote_agent_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.agent_remote_agent_placeholder));
+        let agent_api_key_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.agent_api_key_placeholder));
 
         let search_sub = cx.subscribe_in(
             &thread_search,
@@ -363,6 +395,18 @@ impl MortenxApp {
             artifacts: Vec::new(),
             artifact_preview: None,
             agent_tab: AgentTab::Sessions,
+            agents: Vec::new(),
+            show_agent_form: false,
+            editing_agent_id: None,
+            agent_form_kind: "managed".into(),
+            agent_name_input,
+            agent_desc_input,
+            agent_model_input,
+            agent_system_prompt_input,
+            agent_max_turns_input,
+            agent_endpoint_input,
+            agent_remote_agent_input,
+            agent_api_key_input,
             skills: Vec::new(),
             skill_name,
             skill_desc,
@@ -722,6 +766,9 @@ impl MortenxApp {
                     Some(_) => {}
                 }
             }
+            WorkerEvent::Agents { agents } => {
+                self.agents = agents;
+            }
             WorkerEvent::Projects { projects } => {
                 self.projects = projects.clone();
                 for project in &projects {
@@ -806,6 +853,192 @@ impl MortenxApp {
         self.agent_tab = AgentTab::Sessions;
         self.commands
             .unbounded_send(WorkerCommand::SelectThread { thread_id })
+            .ok();
+        cx.notify();
+    }
+
+    fn clear_agent_form_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let empty = "";
+        self.agent_name_input
+            .update(cx, |s, cx| s.set_value(empty, window, cx));
+        self.agent_desc_input
+            .update(cx, |s, cx| s.set_value(empty, window, cx));
+        self.agent_model_input
+            .update(cx, |s, cx| s.set_value(empty, window, cx));
+        self.agent_system_prompt_input
+            .update(cx, |s, cx| s.set_value(empty, window, cx));
+        self.agent_max_turns_input
+            .update(cx, |s, cx| s.set_value(empty, window, cx));
+        self.agent_endpoint_input
+            .update(cx, |s, cx| s.set_value(empty, window, cx));
+        self.agent_remote_agent_input
+            .update(cx, |s, cx| s.set_value(empty, window, cx));
+        self.agent_api_key_input
+            .update(cx, |s, cx| s.set_value(empty, window, cx));
+    }
+
+    fn open_agent_create(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing_agent_id = None;
+        self.agent_form_kind = kind.to_string();
+        self.clear_agent_form_inputs(window, cx);
+        self.show_agent_form = true;
+        self.error_banner = None;
+        self.notice_banner = None;
+        cx.notify();
+    }
+
+    fn open_agent_edit(&mut self, agent: AgentItem, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing_agent_id = Some(agent.id.clone());
+        self.agent_form_kind = if agent.is_proxy() {
+            "proxy".into()
+        } else {
+            "managed".into()
+        };
+        let set_input = |input: &Entity<InputState>,
+                         value: String,
+                         window: &mut Window,
+                         cx: &mut Context<Self>| {
+            input.update(cx, |s, cx| s.set_value(value, window, cx));
+        };
+        set_input(&self.agent_name_input, agent.name.clone(), window, cx);
+        set_input(
+            &self.agent_desc_input,
+            agent.description.clone(),
+            window,
+            cx,
+        );
+        set_input(&self.agent_model_input, agent.model.clone(), window, cx);
+        self.agent_system_prompt_input.update(cx, |s, cx| {
+            s.set_value(agent.system_prompt.clone(), window, cx)
+        });
+        set_input(
+            &self.agent_max_turns_input,
+            agent.max_turns.to_string(),
+            window,
+            cx,
+        );
+        set_input(
+            &self.agent_endpoint_input,
+            agent.endpoint.clone(),
+            window,
+            cx,
+        );
+        set_input(
+            &self.agent_remote_agent_input,
+            agent.remote_agent.clone(),
+            window,
+            cx,
+        );
+        set_input(&self.agent_api_key_input, agent.api_key.clone(), window, cx);
+        self.show_agent_form = true;
+        self.error_banner = None;
+        self.notice_banner = None;
+        cx.notify();
+    }
+
+    fn cancel_agent_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_agent_form = false;
+        self.editing_agent_id = None;
+        self.clear_agent_form_inputs(window, cx);
+        cx.notify();
+    }
+
+    fn submit_agent_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tr = messages(self.lang);
+        let name = self.agent_name_input.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            self.error_banner = Some(tr.agent_name_required.into());
+            self.notice_banner = None;
+            cx.notify();
+            return;
+        }
+        let description = self.agent_desc_input.read(cx).value().trim().to_string();
+        let kind = self.agent_form_kind.clone();
+        let is_proxy = kind == "proxy";
+        let endpoint = self
+            .agent_endpoint_input
+            .read(cx)
+            .value()
+            .trim()
+            .to_string();
+        if is_proxy && endpoint.is_empty() {
+            self.error_banner = Some(tr.agent_endpoint_required.into());
+            self.notice_banner = None;
+            cx.notify();
+            return;
+        }
+        let config = if is_proxy {
+            let remote_agent = self
+                .agent_remote_agent_input
+                .read(cx)
+                .value()
+                .trim()
+                .to_string();
+            let api_key = self.agent_api_key_input.read(cx).value().trim().to_string();
+            serde_json::json!({
+                "endpoint": endpoint,
+                "remote_agent": remote_agent,
+                "api_key": api_key,
+            })
+        } else {
+            let model = self.agent_model_input.read(cx).value().trim().to_string();
+            let system_prompt = self
+                .agent_system_prompt_input
+                .read(cx)
+                .value()
+                .trim()
+                .to_string();
+            let max_turns = self
+                .agent_max_turns_input
+                .read(cx)
+                .value()
+                .trim()
+                .parse::<u32>()
+                .unwrap_or(50)
+                .clamp(1, 1000);
+            serde_json::json!({
+                "model": model,
+                "system_prompt": system_prompt,
+                "max_turns": max_turns,
+            })
+        };
+        if let Some(id) = self.editing_agent_id.clone() {
+            self.commands
+                .unbounded_send(WorkerCommand::UpdateAgent {
+                    id,
+                    name,
+                    description,
+                    kind,
+                    config,
+                })
+                .ok();
+        } else {
+            self.commands
+                .unbounded_send(WorkerCommand::CreateAgent {
+                    name,
+                    description,
+                    kind,
+                    config,
+                })
+                .ok();
+        }
+        self.show_agent_form = false;
+        self.editing_agent_id = None;
+        self.clear_agent_form_inputs(window, cx);
+        self.error_banner = None;
+        self.notice_banner = None;
+        cx.notify();
+    }
+
+    fn delete_agent(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.editing_agent_id.as_deref() == Some(id.as_str()) {
+            self.show_agent_form = false;
+            self.editing_agent_id = None;
+        }
+        self.error_banner = None;
+        self.notice_banner = None;
+        self.commands
+            .unbounded_send(WorkerCommand::DeleteAgent { id })
             .ok();
         cx.notify();
     }
@@ -1275,6 +1508,9 @@ impl MortenxApp {
         self.error_banner = None;
         if view == SidebarView::Agent {
             match self.agent_tab {
+                AgentTab::Agents => {
+                    let _ = self.commands.unbounded_send(WorkerCommand::RefreshAgents);
+                }
                 AgentTab::Skills => {
                     let _ = self.commands.unbounded_send(WorkerCommand::RefreshSkills);
                 }
@@ -2862,6 +3098,11 @@ impl MortenxApp {
                 this.sidebar_view = SidebarView::Agent;
                 this.agent_tab = tab;
                 match tab {
+                    AgentTab::Agents => {
+                        this.commands
+                            .unbounded_send(WorkerCommand::RefreshAgents)
+                            .ok();
+                    }
                     AgentTab::Skills => {
                         this.commands
                             .unbounded_send(WorkerCommand::RefreshSkills)
@@ -3816,6 +4057,14 @@ impl MortenxApp {
                     );
                 resources = resources
                     .child(self.agent_resource_row(
+                        "panel-agent-agents",
+                        IconName::Bot,
+                        tr.agent_tab_agents,
+                        self.agents.len().to_string(),
+                        AgentTab::Agents,
+                        cx,
+                    ))
+                    .child(self.agent_resource_row(
                         "panel-agent-skills",
                         IconName::BookOpen,
                         tr.nav_skills,
@@ -3956,6 +4205,21 @@ impl MortenxApp {
             .rounded(theme.radius)
             .bg(theme.muted)
             .child(
+                Button::new("agent-tab-agents")
+                    .small()
+                    .when(active == AgentTab::Agents, |b| b.primary())
+                    .when(active != AgentTab::Agents, |b| b.ghost())
+                    .icon(IconName::Bot)
+                    .label(tr.agent_tab_agents)
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.agent_tab = AgentTab::Agents;
+                        this.commands
+                            .unbounded_send(WorkerCommand::RefreshAgents)
+                            .ok();
+                        cx.notify();
+                    })),
+            )
+            .child(
                 Button::new("agent-tab-skills")
                     .small()
                     .when(active == AgentTab::Skills, |b| b.primary())
@@ -4027,6 +4291,34 @@ impl MortenxApp {
 
         let mut actions = h_flex().items_center().gap_2();
         let has_actions = match active {
+            AgentTab::Agents => {
+                actions = actions
+                    .child(
+                        Button::new("refresh-agents")
+                            .ghost()
+                            .small()
+                            .icon(IconName::RefreshCw)
+                            .tooltip(tr.agent_refresh)
+                            .accessibility_label(tr.agent_refresh)
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.commands
+                                    .unbounded_send(WorkerCommand::RefreshAgents)
+                                    .ok();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("new-agent")
+                            .primary()
+                            .small()
+                            .icon(IconName::Plus)
+                            .label(tr.agent_new)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_agent_create("managed", window, cx);
+                            })),
+                    );
+                true
+            }
             AgentTab::Skills => {
                 actions = actions
                     .child(
@@ -4079,6 +4371,7 @@ impl MortenxApp {
         };
 
         let body = match active {
+            AgentTab::Agents => self.render_agents_body(cx),
             AgentTab::Skills => self.render_skills_body(cx),
             AgentTab::Memory => self.render_memory_body(cx),
             AgentTab::Mcp => self.render_mcp_body(cx),
@@ -4111,6 +4404,579 @@ impl MortenxApp {
                     ),
             )
             .into_any_element()
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn agent_type_option(
+        &self,
+        id: &'static str,
+        kind: &'static str,
+        label: &'static str,
+        desc: &'static str,
+        selected: bool,
+        color: Hsla,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let icon = if kind == "proxy" {
+            IconName::Network
+        } else {
+            IconName::Bot
+        };
+        h_flex()
+            .id(id)
+            .test_support()
+            .flex_1()
+            .min_w_0()
+            .items_start()
+            .gap_2()
+            .p_3()
+            .rounded(theme.radius_lg)
+            .bg(if selected {
+                color.opacity(0.12)
+            } else {
+                theme.colors.list
+            })
+            .border_1()
+            .border_color(if selected { color } else { theme.border })
+            .cursor_pointer()
+            .hover(|this| this.bg(theme.list_hover))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                this.agent_form_kind = kind.to_string();
+                this.error_banner = None;
+                cx.notify();
+            }))
+            .child(
+                div()
+                    .size(px(30.))
+                    .rounded(theme.radius)
+                    .bg(color.opacity(0.15))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .flex_shrink_0()
+                    .child(Icon::new(icon).small().text_color(color)),
+            )
+            .child(
+                v_flex()
+                    .gap_0p5()
+                    .min_w_0()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(label),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(desc),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_agents_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let mut body = v_flex().w_full().gap_3();
+        if let Some(banner) = self.render_banner(cx) {
+            body = body.child(banner);
+        }
+
+        if self.show_agent_form {
+            let is_proxy = self.agent_form_kind == "proxy";
+            let editing = self.editing_agent_id.is_some();
+            let accent = if is_proxy {
+                theme.warning
+            } else {
+                theme.primary
+            };
+            let icon = if is_proxy {
+                IconName::Network
+            } else {
+                IconName::Bot
+            };
+            let kind_label = if is_proxy {
+                tr.agent_proxy_label
+            } else {
+                tr.agent_managed_label
+            };
+            let kind_desc = if is_proxy {
+                tr.agent_proxy_desc
+            } else {
+                tr.agent_managed_desc
+            };
+            let mut form = v_flex()
+                .id(if is_proxy {
+                    "agent-form-proxy"
+                } else {
+                    "agent-form-managed"
+                })
+                .test_support()
+                .w_full()
+                .gap_3()
+                .p_4()
+                .rounded(theme.radius_lg)
+                .bg(accent.opacity(0.05))
+                .border_1()
+                .border_color(accent)
+                .shadow_xs()
+                .child(
+                    h_flex()
+                        .items_start()
+                        .justify_between()
+                        .gap_3()
+                        .child(
+                            h_flex()
+                                .items_start()
+                                .gap_2()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .size(px(34.))
+                                        .rounded(theme.radius)
+                                        .bg(accent.opacity(0.15))
+                                        .flex()
+                                        .items_center()
+                                        .justify_center()
+                                        .flex_shrink_0()
+                                        .child(Icon::new(icon).small().text_color(accent)),
+                                )
+                                .child(
+                                    v_flex()
+                                        .gap_0p5()
+                                        .min_w_0()
+                                        .child(
+                                            h_flex()
+                                                .items_center()
+                                                .gap_2()
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(theme.foreground)
+                                                        .child(if editing {
+                                                            tr.agent_form_edit
+                                                        } else {
+                                                            tr.agent_form_new
+                                                        }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .px_2()
+                                                        .py_0p5()
+                                                        .rounded_full()
+                                                        .bg(accent.opacity(0.15))
+                                                        .text_color(accent)
+                                                        .child(kind_label),
+                                                ),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(kind_desc),
+                                        ),
+                                ),
+                        )
+                        .child(
+                            Button::new("cancel-agent-form")
+                                .ghost()
+                                .small()
+                                .label(tr.cancel)
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.cancel_agent_form(window, cx);
+                                })),
+                        ),
+                );
+
+            if !editing {
+                form = form.child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(tr.agent_type),
+                        )
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .gap_2()
+                                .child(self.agent_type_option(
+                                    "agent-type-managed",
+                                    "managed",
+                                    tr.agent_managed_label,
+                                    tr.agent_managed_desc,
+                                    !is_proxy,
+                                    theme.primary,
+                                    cx,
+                                ))
+                                .child(self.agent_type_option(
+                                    "agent-type-proxy",
+                                    "proxy",
+                                    tr.agent_proxy_label,
+                                    tr.agent_proxy_desc,
+                                    is_proxy,
+                                    theme.warning,
+                                    cx,
+                                )),
+                        ),
+                );
+            }
+
+            form = form
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(tr.agent_name),
+                        )
+                        .child(
+                            Input::new(&self.agent_name_input)
+                                .id("agent-name-input")
+                                .small(),
+                        ),
+                )
+                .child(
+                    v_flex()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(tr.agent_description),
+                        )
+                        .child(
+                            Input::new(&self.agent_desc_input)
+                                .id("agent-description-input")
+                                .small(),
+                        ),
+                );
+
+            if is_proxy {
+                form = form
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(tr.agent_endpoint),
+                            )
+                            .child(
+                                Input::new(&self.agent_endpoint_input)
+                                    .id("agent-endpoint-input")
+                                    .small(),
+                            ),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_3()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(tr.agent_remote_agent),
+                                    )
+                                    .child(
+                                        Input::new(&self.agent_remote_agent_input)
+                                            .id("agent-remote-agent-input")
+                                            .small(),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(tr.agent_api_key),
+                                    )
+                                    .child(
+                                        Input::new(&self.agent_api_key_input)
+                                            .id("agent-api-key-input")
+                                            .small(),
+                                    ),
+                            ),
+                    );
+            } else {
+                form = form
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_3()
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(tr.model),
+                                    )
+                                    .child(
+                                        Input::new(&self.agent_model_input)
+                                            .id("agent-model-input")
+                                            .small(),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .w(px(160.))
+                                    .flex_shrink_0()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(tr.agent_max_turns),
+                                    )
+                                    .child(
+                                        Input::new(&self.agent_max_turns_input)
+                                            .id("agent-max-turns-input")
+                                            .small(),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(tr.agent_system_prompt),
+                            )
+                            .child(
+                                Textarea::new(&self.agent_system_prompt_input)
+                                    .accessibility_id("agent-system-prompt-input")
+                                    .appearance(true)
+                                    .bordered(true)
+                                    .w_full(),
+                            ),
+                    );
+            }
+
+            form = form.child(
+                h_flex().justify_end().child(
+                    Button::new("submit-agent")
+                        .primary()
+                        .small()
+                        .icon(IconName::Check)
+                        .label(if editing { tr.save } else { tr.create })
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.submit_agent_form(window, cx)),
+                        ),
+                ),
+            );
+            body = body.child(form);
+        }
+
+        if self.agents.is_empty() {
+            body = body.child(self.empty_state(
+                IconName::Bot,
+                tr.agents_empty,
+                tr.agents_empty_detail,
+                cx,
+            ));
+        } else {
+            for agent in self.agents.clone() {
+                let is_proxy = agent.is_proxy();
+                let accent = if is_proxy {
+                    theme.warning
+                } else {
+                    theme.primary
+                };
+                let icon = if is_proxy {
+                    IconName::Network
+                } else {
+                    IconName::Bot
+                };
+                let kind_label = if is_proxy {
+                    tr.agent_proxy_label
+                } else {
+                    tr.agent_managed_label
+                };
+                let delete_id = agent.id.clone();
+                let agent_for_edit = agent.clone();
+                let mut card = v_flex()
+                    .id(SharedString::from(format!("agent-row-{}", agent.id)))
+                    .test_support()
+                    .w_full()
+                    .gap_2()
+                    .p_3()
+                    .rounded(theme.radius_lg)
+                    .bg(theme.colors.list)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_xs()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_start()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .size(px(34.))
+                                    .rounded(theme.radius)
+                                    .bg(accent.opacity(0.12))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .child(Icon::new(icon).small().text_color(accent)),
+                            )
+                            .child(
+                                v_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .gap_1()
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(theme.foreground)
+                                                    .text_ellipsis()
+                                                    .child(agent.name.clone()),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .px_2()
+                                                    .py_0p5()
+                                                    .rounded_full()
+                                                    .bg(accent.opacity(0.12))
+                                                    .text_color(accent)
+                                                    .child(kind_label),
+                                            ),
+                                    )
+                                    .child({
+                                        let updated =
+                                            tf(tr.updated_at, &[&short_time(&agent.updated_at)]);
+                                        let description = agent.description.trim();
+                                        div().text_xs().text_color(theme.muted_foreground).child(
+                                            if description.is_empty() {
+                                                updated
+                                            } else {
+                                                format!("{description} · {updated}")
+                                            },
+                                        )
+                                    }),
+                            )
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "edit-agent-{}",
+                                            agent.id
+                                        )))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Replace)
+                                        .tooltip(tr.agent_edit)
+                                        .accessibility_label(tr.agent_edit)
+                                        .on_click(
+                                            cx.listener(move |this, _, window, cx| {
+                                                this.open_agent_edit(
+                                                    agent_for_edit.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "delete-agent-{}",
+                                            agent.id
+                                        )))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Delete)
+                                        .tooltip(tr.agent_delete)
+                                        .accessibility_label(tr.agent_delete)
+                                        .on_click(
+                                            cx.listener(move |this, _, _window, cx| {
+                                                this.delete_agent(delete_id.clone(), cx);
+                                            }),
+                                        ),
+                                    ),
+                            ),
+                    );
+                let detail_line = if is_proxy {
+                    let endpoint = if agent.endpoint.trim().is_empty() {
+                        "-".to_string()
+                    } else {
+                        agent.endpoint.clone()
+                    };
+                    let remote = if agent.remote_agent.trim().is_empty() {
+                        "-".to_string()
+                    } else {
+                        agent.remote_agent.clone()
+                    };
+                    let key_state = if agent.api_key.trim().is_empty() {
+                        tr.not_set
+                    } else {
+                        tr.configured
+                    };
+                    format!(
+                        "{}: {} · {}: {} · {}: {}",
+                        tr.agent_endpoint,
+                        endpoint,
+                        tr.agent_remote_agent,
+                        remote,
+                        tr.agent_api_key,
+                        key_state
+                    )
+                } else {
+                    let model = if agent.model.trim().is_empty() {
+                        "-".to_string()
+                    } else {
+                        agent.model.clone()
+                    };
+                    format!(
+                        "{}: {} · {}: {}",
+                        tr.model, model, tr.agent_max_turns, agent.max_turns
+                    )
+                };
+                card = card.child(
+                    div()
+                        .text_xs()
+                        .font_family(theme.mono_font_family.clone())
+                        .text_color(theme.muted_foreground)
+                        .child(detail_line),
+                );
+                body = body.child(card);
+            }
+        }
+        body.into_any_element()
     }
 
     fn render_mcp_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -6749,6 +7615,7 @@ mod tests {
                 items: vec![],
                 query: None,
             },
+            WorkerEvent::Agents { agents: vec![] },
             WorkerEvent::Projects { projects: vec![] },
         ] {
             evt_tx.unbounded_send(event).unwrap();
@@ -6816,11 +7683,36 @@ mod tests {
 
             window.click("tab-agent", cx);
             window.render_frame(cx);
+            assert!(window.try_find("panel-agent-agents").is_some());
             assert!(window.try_find("panel-agent-skills").is_some());
             assert!(window.try_find("panel-agent-memory").is_some());
             assert!(window.try_find("panel-agent-mcp").is_some());
 
-            window.click("panel-agent-skills", cx);
+            window.click("panel-agent-agents", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("new-agent").is_some());
+            assert!(window.try_find("refresh-agents").is_some());
+            assert!(window.try_find("agent-tab-agents").is_some());
+            assert!(window.try_find("agent-tab-skills").is_some());
+
+            // Managed and Proxy creation forms use different fields/styles.
+            window.click("new-agent", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("agent-form-managed").is_some());
+            assert!(window.try_find("agent-model-input").is_some());
+            assert!(window.try_find("agent-max-turns-input").is_some());
+            assert!(window.try_find("agent-endpoint-input").is_none());
+            window.click("agent-type-proxy", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("agent-form-proxy").is_some());
+            assert!(window.try_find("agent-endpoint-input").is_some());
+            assert!(window.try_find("agent-api-key-input").is_some());
+            assert!(window.try_find("agent-model-input").is_none());
+            window.click("cancel-agent-form", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("agent-form-proxy").is_none());
+
+            window.click("agent-tab-skills", cx);
             window.render_frame(cx);
             assert!(window.try_find("new-skill").is_some());
             assert!(window.try_find("refresh-skills").is_some());

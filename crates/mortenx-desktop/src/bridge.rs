@@ -93,6 +93,23 @@ pub enum WorkerCommand {
     DeleteMemory {
         id: String,
     },
+    RefreshAgents,
+    CreateAgent {
+        name: String,
+        description: String,
+        kind: String,
+        config: Value,
+    },
+    UpdateAgent {
+        id: String,
+        name: String,
+        description: String,
+        kind: String,
+        config: Value,
+    },
+    DeleteAgent {
+        id: String,
+    },
     RefreshProjects,
     CreateProject {
         name: String,
@@ -239,6 +256,9 @@ pub enum WorkerEvent {
         items: Vec<MemoryItem>,
         query: Option<String>,
     },
+    Agents {
+        agents: Vec<AgentItem>,
+    },
     Projects {
         projects: Vec<ProjectItem>,
     },
@@ -371,6 +391,17 @@ impl Worker {
         match self.manager.store().list_projects(true, true) {
             Ok(projects) => self.emit(WorkerEvent::Projects {
                 projects: projects.iter().map(ProjectItem::from).collect(),
+            }),
+            Err(e) => self.emit(WorkerEvent::Error {
+                message: e.to_string(),
+            }),
+        }
+    }
+
+    fn load_agents(&self) {
+        match self.manager.store().list_agents() {
+            Ok(agents) => self.emit(WorkerEvent::Agents {
+                agents: agents.iter().map(AgentItem::from).collect(),
             }),
             Err(e) => self.emit(WorkerEvent::Error {
                 message: e.to_string(),
@@ -914,6 +945,46 @@ impl Worker {
                     }),
                 }
             }
+            WorkerCommand::RefreshAgents => self.load_agents(),
+            WorkerCommand::CreateAgent {
+                name,
+                description,
+                kind,
+                config,
+            } => match self
+                .manager
+                .store()
+                .create_agent(&name, &description, &kind, config)
+            {
+                Ok(_) => self.load_agents(),
+                Err(e) => self.emit(WorkerEvent::Error {
+                    message: e.to_string(),
+                }),
+            },
+            WorkerCommand::UpdateAgent {
+                id,
+                name,
+                description,
+                kind,
+                config,
+            } => match self.manager.store().update_agent(
+                &id,
+                Some(&name),
+                Some(&description),
+                Some(&kind),
+                Some(config),
+            ) {
+                Ok(_) => self.load_agents(),
+                Err(e) => self.emit(WorkerEvent::Error {
+                    message: e.to_string(),
+                }),
+            },
+            WorkerCommand::DeleteAgent { id } => match self.manager.store().delete_agent(&id) {
+                Ok(()) => self.load_agents(),
+                Err(e) => self.emit(WorkerEvent::Error {
+                    message: e.to_string(),
+                }),
+            },
             WorkerCommand::RefreshProjects => self.load_projects(),
             WorkerCommand::CreateProject { name, description } => {
                 match self.manager.store().create_project(&name, &description, "") {
@@ -1416,6 +1487,7 @@ async fn worker_main(
     worker.load_skills();
     worker.load_memory(None);
     worker.load_projects();
+    worker.load_agents();
     let _scheduler = if config.scheduler.enabled {
         Some(mortenx_runtime::spawn_scheduler(worker.manager.clone()))
     } else {
@@ -1852,6 +1924,60 @@ default_model: "mock"
         if let WorkerEvent::Error { message } = ev {
             assert!(!message.is_empty());
         }
+    }
+
+    #[tokio::test]
+    async fn bridge_manages_agents_crud() {
+        let dir = tempfile::tempdir().unwrap();
+        let Bridge {
+            commands,
+            mut events,
+        } = Bridge::spawn(mock_config(), dir.path().to_path_buf());
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Ready { .. })).await;
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Agents { .. })).await;
+
+        let _ = commands.unbounded_send(WorkerCommand::CreateAgent {
+            name: "Local Helper".into(),
+            description: "managed".into(),
+            kind: "managed".into(),
+            config: json!({"model": "mock", "max_turns": 12}),
+        });
+        let ev = wait_for(
+            &mut events,
+            |ev| matches!(ev, WorkerEvent::Agents { agents } if agents.len() == 1),
+        )
+        .await;
+        let created_id = if let WorkerEvent::Agents { agents } = ev {
+            assert_eq!(agents[0].kind, "managed");
+            assert_eq!(agents[0].model, "mock");
+            agents[0].id.clone()
+        } else {
+            unreachable!()
+        };
+
+        let _ = commands.unbounded_send(WorkerCommand::UpdateAgent {
+            id: created_id.clone(),
+            name: "Remote Proxy".into(),
+            description: "proxy".into(),
+            kind: "proxy".into(),
+            config: json!({"endpoint": "https://example.com/agent"}),
+        });
+        let ev = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::Agents { agents }
+                if agents.iter().any(|a| a.name == "Remote Proxy"))
+        })
+        .await;
+        if let WorkerEvent::Agents { agents } = ev {
+            assert!(agents[0].is_proxy());
+            assert_eq!(agents[0].endpoint, "https://example.com/agent");
+        }
+
+        let _ = commands.unbounded_send(WorkerCommand::DeleteAgent { id: created_id });
+        let _ = wait_for(
+            &mut events,
+            |ev| matches!(ev, WorkerEvent::Agents { agents } if agents.is_empty()),
+        )
+        .await;
     }
 
     #[tokio::test]

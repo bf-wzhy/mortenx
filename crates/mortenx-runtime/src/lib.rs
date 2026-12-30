@@ -15,7 +15,7 @@ pub use manager::{
 pub use paths::RuntimePaths;
 pub use scheduler::{next_run_after, parse_interval_secs, run_scheduler_tick, spawn_scheduler};
 pub use store::{
-    CheckpointRecord, NewScheduledTask, NewThread, Project, ProjectDocument, ProjectUpload,
-    RunRecord, ScheduledTask, SqliteStore, ThreadRecord, UploadRecord,
+    AgentRecord, CheckpointRecord, NewScheduledTask, NewThread, Project, ProjectDocument,
+    ProjectUpload, RunRecord, ScheduledTask, SqliteStore, ThreadRecord, UploadRecord,
 };
 pub use threads::{fork_thread, search_threads};

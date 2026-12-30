@@ -71,6 +71,15 @@ CREATE TABLE IF NOT EXISTS projects (
     updated_at TEXT NOT NULL,
     trashed_at TEXT
 );
+CREATE TABLE IF NOT EXISTS agents (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    kind TEXT NOT NULL,
+    config_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
 CREATE TABLE IF NOT EXISTS project_documents (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,
@@ -165,6 +174,18 @@ pub struct CheckpointRecord {
     pub step: i64,
     pub state: Value,
     pub created_at: String,
+}
+
+/// Agent configuration record (managed or proxy agent).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AgentRecord {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub kind: String,
+    pub config: Value,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
 /// Project record.
@@ -820,6 +841,134 @@ impl SqliteStore {
             out.push(r.map_err(|e| MortenxError::Storage(e.to_string()))?);
         }
         Ok(out)
+    }
+
+    // ------------------------- Agents -------------------------
+
+    fn validate_agent(kind: &str, name: &str) -> Result<()> {
+        if name.trim().is_empty() {
+            return Err(MortenxError::InvalidInput(
+                "agent name must not be empty".into(),
+            ));
+        }
+        if !matches!(kind, "managed" | "proxy") {
+            return Err(MortenxError::InvalidInput(
+                "agent kind must be managed or proxy".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub fn create_agent(
+        &self,
+        name: &str,
+        description: &str,
+        kind: &str,
+        config: Value,
+    ) -> Result<AgentRecord> {
+        let name = name.trim();
+        Self::validate_agent(kind, name)?;
+        let now = now_rfc3339();
+        let record = AgentRecord {
+            id: new_id("agent"),
+            name: name.to_string(),
+            description: description.to_string(),
+            kind: kind.to_string(),
+            config,
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        let config_json = serde_json::to_string(&record.config)
+            .map_err(|e| MortenxError::Internal(e.to_string()))?;
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO agents (id, name, description, kind, config_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                record.id,
+                record.name,
+                record.description,
+                record.kind,
+                config_json,
+                record.created_at,
+                record.updated_at
+            ],
+        )
+        .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        Ok(record)
+    }
+
+    pub fn get_agent(&self, id: &str) -> Result<AgentRecord> {
+        let conn = self.conn.lock();
+        let row = conn
+            .query_row(
+                "SELECT id, name, description, kind, config_json, created_at, updated_at
+                 FROM agents WHERE id = ?1",
+                params![id],
+                row_to_agent,
+            )
+            .optional()
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        row.ok_or_else(|| MortenxError::NotFound(format!("agent `{id}`")))
+    }
+
+    pub fn list_agents(&self) -> Result<Vec<AgentRecord>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, description, kind, config_json, created_at, updated_at
+                 FROM agents ORDER BY updated_at DESC, created_at DESC",
+            )
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map([], row_to_agent)
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| MortenxError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn update_agent(
+        &self,
+        id: &str,
+        name: Option<&str>,
+        description: Option<&str>,
+        kind: Option<&str>,
+        config: Option<Value>,
+    ) -> Result<AgentRecord> {
+        let existing = self.get_agent(id)?;
+        let name = name.map(|s| s.trim().to_string()).unwrap_or(existing.name);
+        let kind = kind.map(String::from).unwrap_or(existing.kind);
+        Self::validate_agent(&kind, &name)?;
+        let description = description
+            .map(String::from)
+            .unwrap_or(existing.description);
+        let config = config.unwrap_or(existing.config);
+        let config_json =
+            serde_json::to_string(&config).map_err(|e| MortenxError::Internal(e.to_string()))?;
+        let now = now_rfc3339();
+        {
+            let conn = self.conn.lock();
+            conn.execute(
+                "UPDATE agents SET name = ?2, description = ?3, kind = ?4, config_json = ?5, updated_at = ?6 WHERE id = ?1",
+                params![id, name, description, kind, config_json, now],
+            )
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        }
+        self.get_agent(id)
+    }
+
+    pub fn delete_agent(&self, id: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        let changed = conn
+            .execute("DELETE FROM agents WHERE id = ?1", params![id])
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        if changed == 0 {
+            return Err(MortenxError::NotFound(format!("agent `{id}`")));
+        }
+        Ok(())
     }
 
     // ------------------------- Projects -------------------------
@@ -1723,6 +1872,19 @@ fn row_to_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
     })
 }
 
+fn row_to_agent(row: &rusqlite::Row<'_>) -> rusqlite::Result<AgentRecord> {
+    let config_str: String = row.get(4)?;
+    Ok(AgentRecord {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        description: row.get(2)?,
+        kind: row.get(3)?,
+        config: serde_json::from_str(&config_str).unwrap_or(Value::Null),
+        created_at: row.get(5)?,
+        updated_at: row.get(6)?,
+    })
+}
+
 fn row_to_document(row: &rusqlite::Row<'_>) -> rusqlite::Result<ProjectDocument> {
     Ok(ProjectDocument {
         id: row.get(0)?,
@@ -1941,6 +2103,50 @@ mod tests {
         store.trash_project(&p.id).unwrap();
         store.purge_project(&p.id).unwrap();
         assert!(store.get_project(&p.id).is_err());
+    }
+
+    #[test]
+    fn agents_crud_roundtrip() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let managed = store
+            .create_agent(
+                "Local Helper",
+                "Managed agent",
+                "managed",
+                serde_json::json!({"model": "mock", "max_turns": 20}),
+            )
+            .unwrap();
+        let proxy = store
+            .create_agent(
+                "Remote Reviewer",
+                "Proxy agent",
+                "proxy",
+                serde_json::json!({"endpoint": "https://example.com/agent"}),
+            )
+            .unwrap();
+        assert_eq!(store.list_agents().unwrap().len(), 2);
+        assert_eq!(store.get_agent(&managed.id).unwrap().kind, "managed");
+        let updated = store
+            .update_agent(
+                &proxy.id,
+                Some("Remote Reviewer v2"),
+                Some("Updated proxy"),
+                Some("proxy"),
+                Some(serde_json::json!({"endpoint": "https://example.com/v2"})),
+            )
+            .unwrap();
+        assert_eq!(updated.name, "Remote Reviewer v2");
+        assert_eq!(updated.config["endpoint"], "https://example.com/v2");
+        assert!(store
+            .create_agent("Bad", "", "unknown", serde_json::json!({}))
+            .is_err());
+        assert!(store
+            .create_agent("", "", "managed", serde_json::json!({}))
+            .is_err());
+        store.delete_agent(&managed.id).unwrap();
+        assert!(store.get_agent(&managed.id).is_err());
+        assert_eq!(store.list_agents().unwrap().len(), 1);
+        assert!(store.delete_agent(&managed.id).is_err());
     }
 
     #[test]

@@ -242,6 +242,59 @@ impl From<&mortenx_harness::MemoryEntry> for MemoryItem {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AgentItem {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub kind: String,
+    pub model: String,
+    pub system_prompt: String,
+    pub max_turns: u32,
+    pub endpoint: String,
+    pub remote_agent: String,
+    pub api_key: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+impl AgentItem {
+    pub fn is_proxy(&self) -> bool {
+        self.kind == "proxy"
+    }
+}
+
+impl From<&mortenx_runtime::AgentRecord> for AgentItem {
+    fn from(a: &mortenx_runtime::AgentRecord) -> Self {
+        let text = |key: &str| {
+            a.config
+                .get(key)
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        let max_turns = a
+            .config
+            .get("max_turns")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(50) as u32;
+        Self {
+            id: a.id.clone(),
+            name: a.name.clone(),
+            description: a.description.clone(),
+            kind: a.kind.clone(),
+            model: text("model"),
+            system_prompt: text("system_prompt"),
+            max_turns,
+            endpoint: text("endpoint"),
+            remote_agent: text("remote_agent"),
+            api_key: text("api_key"),
+            created_at: a.created_at.clone(),
+            updated_at: a.updated_at.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectItem {
     pub id: String,
     pub name: String,
