@@ -2019,12 +2019,12 @@ impl MortenxApp {
                         &[&msg.tool_calls.len().to_string(), &names],
                     );
                     let preview = if msg.content.trim().is_empty() {
-                        tool_summary
+                        String::new()
                     } else {
-                        format!("{} · {}", single_line_preview(&msg.content), tool_summary)
+                        single_line_preview(&msg.content)
                     };
                     (
-                        tr.chat_intermediate.to_string(),
+                        tool_summary,
                         preview,
                         IconName::Bot,
                         theme.primary,
@@ -2039,7 +2039,7 @@ impl MortenxApp {
                         tf(tr.tool_result, &[&name])
                     };
                     let preview = if msg.content.trim().is_empty() {
-                        tr.context_empty_content.to_string()
+                        String::new()
                     } else {
                         single_line_preview(&msg.content)
                     };
@@ -2142,17 +2142,19 @@ impl MortenxApp {
                                         ),
                                 ),
                         )
-                        .child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .whitespace_nowrap()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .child(preview_text),
-                        ),
+                        .when(!preview_text.is_empty(), |this| {
+                            this.child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child(preview_text),
+                            )
+                        }),
                 )
                 .into_any_element();
         }
