@@ -3436,7 +3436,7 @@ impl MortenxApp {
                                 .text_color(theme.foreground)
                                 .child(tr.context_empty_content)
                         } else if is_long && !expanded {
-                            let single_line = msg.content.replace('\n', " ").replace('\r', " ");
+                            let single_line = msg.content.replace(['\n', '\r'], " ");
                             div()
                                 .w_full()
                                 .min_w_0()
