@@ -70,8 +70,9 @@ enum RightTab {
     Agent,
 }
 
-/// Context messages longer than this many characters are collapsed by default.
-const CONTEXT_MESSAGE_COLLAPSED_CHARS: usize = 300;
+/// Rough one-line display width (CJK chars ≈ 1 unit, ASCII ≈ 0.5) for context
+/// message previews in the narrow right panel. Longer previews collapse.
+const CONTEXT_MESSAGE_COLLAPSED_UNITS: f32 = 26.0;
 
 /// Root GPUI view.
 pub struct MortenxApp {
@@ -3425,14 +3426,33 @@ impl MortenxApp {
                     });
                     for (_, msg) in ordered {
                         let color = role_color(&msg.role);
-                        let is_long = msg.content.chars().count() > CONTEXT_MESSAGE_COLLAPSED_CHARS;
+                        let is_long = context_preview_needs_expand(&msg.content);
                         let expanded = is_long && self.expanded_context_messages.contains(&msg.id);
-                        let content_text = if msg.content.trim().is_empty() {
-                            tr.context_empty_content.to_string()
+                        let content_element = if msg.content.trim().is_empty() {
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(theme.foreground)
+                                .child(tr.context_empty_content)
                         } else if is_long && !expanded {
-                            truncate_chars(&msg.content, CONTEXT_MESSAGE_COLLAPSED_CHARS)
+                            let single_line = msg.content.replace('\n', " ").replace('\r', " ");
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(theme.foreground)
+                                .whitespace_nowrap()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .child(single_line)
                         } else {
-                            msg.content.clone()
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(theme.foreground)
+                                .child(msg.content.clone())
                         };
                         let size_label = tf(
                             tr.context_msg_size,
@@ -3487,12 +3507,7 @@ impl MortenxApp {
                                     .text_color(theme.muted_foreground)
                                     .child(size_label),
                             )
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.foreground)
-                                    .child(content_text),
-                            );
+                            .child(content_element);
                         if is_long {
                             let toggle_id = msg.id.clone();
                             card = card
@@ -6391,6 +6406,17 @@ pub fn apply_theme(mode: ThemeMode, window: Option<&mut Window>, cx: &mut App) {
             c.switch_thumb = rgb(0xFFFFFF).into();
         }
     });
+}
+
+fn context_preview_needs_expand(content: &str) -> bool {
+    if content.contains('\n') || content.contains('\r') {
+        return true;
+    }
+    let units: f32 = content
+        .chars()
+        .map(|ch| if ch.is_ascii() { 0.5 } else { 1.0 })
+        .sum();
+    units > CONTEXT_MESSAGE_COLLAPSED_UNITS
 }
 
 fn truncate_chars(s: &str, max: usize) -> String {
