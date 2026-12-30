@@ -253,6 +253,7 @@ pub struct AgentItem {
     pub endpoint: String,
     pub remote_agent: String,
     pub api_key: String,
+    pub is_builtin: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -288,6 +289,11 @@ impl From<&mortenx_runtime::AgentRecord> for AgentItem {
             endpoint: text("endpoint"),
             remote_agent: text("remote_agent"),
             api_key: text("api_key"),
+            is_builtin: a.id == mortenx_runtime::BUILTIN_AGENT_ID
+                || a.config
+                    .get("builtin")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false),
             created_at: a.created_at.clone(),
             updated_at: a.updated_at.clone(),
         }

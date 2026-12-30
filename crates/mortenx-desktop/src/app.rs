@@ -803,6 +803,20 @@ impl MortenxApp {
             }
             WorkerEvent::Agents { agents } => {
                 self.agents = agents;
+                let active_valid = self
+                    .active_agent_id
+                    .as_ref()
+                    .is_some_and(|id| self.agents.iter().any(|a| &a.id == id));
+                if !active_valid {
+                    if let Some(default) = self.agents.iter().find(|a| a.is_builtin) {
+                        self.active_agent_id = Some(default.id.clone());
+                        self.active_agent_name =
+                            Some(display_agent_name(default, messages(self.lang)));
+                    } else {
+                        self.active_agent_id = None;
+                        self.active_agent_name = None;
+                    }
+                }
             }
             WorkerEvent::Projects { projects } => {
                 self.projects = projects.clone();
@@ -873,7 +887,7 @@ impl MortenxApp {
 
     fn start_chat_with_agent(&mut self, agent: AgentItem, cx: &mut Context<Self>) {
         self.active_agent_id = Some(agent.id.clone());
-        self.active_agent_name = Some(agent.name.clone());
+        self.active_agent_name = Some(display_agent_name(&agent, messages(self.lang)));
         self.reset_conversation();
         self.sidebar_view = SidebarView::Agent;
         self.agent_tab = AgentTab::Sessions;
@@ -1772,8 +1786,9 @@ impl MortenxApp {
                     } else {
                         IconName::Bot
                     };
+                    let label = display_agent_name(&agent, tr);
                     menu.item(
-                        PopupMenuItem::new(agent.name.clone())
+                        PopupMenuItem::new(label)
                             .icon(Icon::new(icon).xsmall())
                             .checked(checked)
                             .on_click(move |_, _, cx| {
@@ -5213,7 +5228,7 @@ impl MortenxApp {
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(theme.foreground)
                                                     .text_ellipsis()
-                                                    .child(agent.name.clone()),
+                                                    .child(display_agent_name(&agent, tr)),
                                             )
                                             .child(
                                                 div()
@@ -5224,12 +5239,25 @@ impl MortenxApp {
                                                     .bg(accent.opacity(0.12))
                                                     .text_color(accent)
                                                     .child(kind_label),
-                                            ),
+                                            )
+                                            .when(agent.is_builtin, |this| {
+                                                this.child(
+                                                    div()
+                                                        .text_xs()
+                                                        .px_2()
+                                                        .py_0p5()
+                                                        .rounded_full()
+                                                        .bg(theme.primary.opacity(0.15))
+                                                        .text_color(theme.primary)
+                                                        .child(tr.default_badge),
+                                                )
+                                            }),
                                     )
                                     .child({
                                         let updated =
                                             tf(tr.updated_at, &[&short_time(&agent.updated_at)]);
-                                        let description = agent.description.trim();
+                                        let description = display_agent_desc(&agent, tr);
+                                        let description = description.trim();
                                         div().text_xs().text_color(theme.muted_foreground).child(
                                             if description.is_empty() {
                                                 updated
@@ -5239,47 +5267,45 @@ impl MortenxApp {
                                         )
                                     }),
                             )
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .child(
-                                        Button::new(SharedString::from(format!(
-                                            "edit-agent-{}",
-                                            agent.id
-                                        )))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::Replace)
-                                        .tooltip(tr.agent_edit)
-                                        .accessibility_label(tr.agent_edit)
-                                        .on_click(
-                                            cx.listener(move |this, _, window, cx| {
+                            .when(!agent.is_builtin, |this| {
+                                this.child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "edit-agent-{}",
+                                                agent.id
+                                            )))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Replace)
+                                            .tooltip(tr.agent_edit)
+                                            .accessibility_label(tr.agent_edit)
+                                            .on_click(cx.listener(move |this, _, window, cx| {
                                                 this.open_agent_edit(
                                                     agent_for_edit.clone(),
                                                     window,
                                                     cx,
                                                 );
-                                            }),
-                                        ),
-                                    )
-                                    .child(
-                                        Button::new(SharedString::from(format!(
-                                            "delete-agent-{}",
-                                            agent.id
-                                        )))
-                                        .ghost()
-                                        .xsmall()
-                                        .icon(IconName::Delete)
-                                        .tooltip(tr.agent_delete)
-                                        .accessibility_label(tr.agent_delete)
-                                        .on_click(
-                                            cx.listener(move |this, _, _window, cx| {
+                                            })),
+                                        )
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "delete-agent-{}",
+                                                agent.id
+                                            )))
+                                            .ghost()
+                                            .xsmall()
+                                            .icon(IconName::Delete)
+                                            .tooltip(tr.agent_delete)
+                                            .accessibility_label(tr.agent_delete)
+                                            .on_click(cx.listener(move |this, _, _window, cx| {
                                                 this.delete_agent(delete_id.clone(), cx);
-                                            }),
+                                            })),
                                         ),
-                                    ),
-                            ),
+                                )
+                            }),
                     );
                 let detail_line = if is_proxy {
                     let endpoint = if agent.endpoint.trim().is_empty() {
@@ -7534,6 +7560,22 @@ fn is_default_title(title: &str) -> bool {
     title == "New Conversation" || title == "新对话"
 }
 
+fn display_agent_name(agent: &AgentItem, tr: &Messages) -> String {
+    if agent.is_builtin {
+        tr.builtin_agent_name.to_string()
+    } else {
+        agent.name.clone()
+    }
+}
+
+fn display_agent_desc(agent: &AgentItem, tr: &Messages) -> String {
+    if agent.is_builtin {
+        tr.builtin_agent_desc.to_string()
+    } else {
+        agent.description.clone()
+    }
+}
+
 fn display_thread_title(title: &str, tr: &Messages) -> String {
     if title.trim().is_empty() || is_default_title(title) {
         tr.new_conversation.to_string()
@@ -7967,7 +8009,23 @@ mod tests {
                 items: vec![],
                 query: None,
             },
-            WorkerEvent::Agents { agents: vec![] },
+            WorkerEvent::Agents {
+                agents: vec![crate::types::AgentItem {
+                    id: mortenx_runtime::BUILTIN_AGENT_ID.into(),
+                    name: "Default Agent".into(),
+                    description: "Built-in default agent used for new chats".into(),
+                    kind: "managed".into(),
+                    model: String::new(),
+                    system_prompt: String::new(),
+                    max_turns: 50,
+                    endpoint: String::new(),
+                    remote_agent: String::new(),
+                    api_key: String::new(),
+                    is_builtin: true,
+                    created_at: "2026-01-01T00:00:00Z".into(),
+                    updated_at: "2026-01-01T00:00:00Z".into(),
+                }],
+            },
             WorkerEvent::Projects { projects: vec![] },
         ] {
             evt_tx.unbounded_send(event).unwrap();
@@ -7975,6 +8033,10 @@ mod tests {
         cx.run_until_parked();
         let models_loaded = cx.update(|cx| !app.read(cx).models.is_empty());
         assert!(models_loaded);
+        assert_eq!(
+            cx.update(|cx| app.read(cx).active_agent_id.clone()),
+            Some(mortenx_runtime::BUILTIN_AGENT_ID.to_string())
+        );
 
         cx.update_window(AnyWindowHandle::from(handle), |_, window, cx| {
             window.render_frame(cx);
@@ -8076,6 +8138,15 @@ mod tests {
             assert!(window.try_find("agent-tab-memory").is_some());
             assert!(window.try_find("agent-tab-mcp").is_some());
             assert!(window.try_find("agent-tab-sessions").is_some());
+            assert!(window
+                .try_find(format!("agent-row-{}", mortenx_runtime::BUILTIN_AGENT_ID))
+                .is_some());
+            assert!(window
+                .try_find(format!(
+                    "delete-agent-{}",
+                    mortenx_runtime::BUILTIN_AGENT_ID
+                ))
+                .is_none());
 
             // Managed and Proxy creation forms use different fields/styles.
             window.click("new-agent", cx);
@@ -8635,6 +8706,7 @@ mod tests {
                     endpoint: String::new(),
                     remote_agent: String::new(),
                     api_key: String::new(),
+                    is_builtin: false,
                     created_at: "2026-01-01T00:00:00Z".into(),
                     updated_at: "2026-01-01T00:00:00Z".into(),
                 }],

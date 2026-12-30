@@ -17,5 +17,6 @@ pub use scheduler::{next_run_after, parse_interval_secs, run_scheduler_tick, spa
 pub use store::{
     AgentRecord, CheckpointRecord, NewScheduledTask, NewThread, Project, ProjectDocument,
     ProjectUpload, RunRecord, ScheduledTask, SqliteStore, ThreadRecord, UploadRecord,
+    BUILTIN_AGENT_ID,
 };
 pub use threads::{fork_thread, search_threads};

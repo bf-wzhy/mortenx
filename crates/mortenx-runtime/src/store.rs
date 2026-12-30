@@ -8,6 +8,9 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+/// Stable id for the built-in default agent.
+pub const BUILTIN_AGENT_ID: &str = "builtin_default";
+
 const SCHEMA: &str = r#"
 CREATE TABLE IF NOT EXISTS threads (
     id TEXT PRIMARY KEY,
@@ -312,6 +315,27 @@ impl SqliteStore {
         conn.pragma_update(None, "foreign_keys", "ON").ok();
         conn.execute_batch(SCHEMA)
             .map_err(|e| MortenxError::Storage(format!("failed to init schema: {e}")))?;
+        let now = now_rfc3339();
+        conn.execute(
+            "INSERT OR IGNORE INTO agents (id, name, description, kind, config_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                BUILTIN_AGENT_ID,
+                "Default Agent",
+                "Built-in default agent used for new chats",
+                "managed",
+                serde_json::json!({
+                    "model": "",
+                    "system_prompt": "",
+                    "max_turns": 50,
+                    "builtin": true
+                })
+                .to_string(),
+                now,
+                now
+            ],
+        )
+        .map_err(|e| MortenxError::Storage(e.to_string()))?;
         Ok(())
     }
 
@@ -938,6 +962,11 @@ impl SqliteStore {
         kind: Option<&str>,
         config: Option<Value>,
     ) -> Result<AgentRecord> {
+        if id == BUILTIN_AGENT_ID {
+            return Err(MortenxError::InvalidInput(
+                "built-in agent cannot be modified".into(),
+            ));
+        }
         let existing = self.get_agent(id)?;
         let name = name.map(|s| s.trim().to_string()).unwrap_or(existing.name);
         let kind = kind.map(String::from).unwrap_or(existing.kind);
@@ -961,6 +990,11 @@ impl SqliteStore {
     }
 
     pub fn delete_agent(&self, id: &str) -> Result<()> {
+        if id == BUILTIN_AGENT_ID {
+            return Err(MortenxError::InvalidInput(
+                "built-in agent cannot be deleted".into(),
+            ));
+        }
         let conn = self.conn.lock();
         let changed = conn
             .execute("DELETE FROM agents WHERE id = ?1", params![id])
@@ -2124,7 +2158,13 @@ mod tests {
                 serde_json::json!({"endpoint": "https://example.com/agent"}),
             )
             .unwrap();
-        assert_eq!(store.list_agents().unwrap().len(), 2);
+        // Built-in default agent is seeded automatically.
+        assert_eq!(store.list_agents().unwrap().len(), 3);
+        assert!(store.get_agent(BUILTIN_AGENT_ID).is_ok());
+        assert!(store.delete_agent(BUILTIN_AGENT_ID).is_err());
+        assert!(store
+            .update_agent(BUILTIN_AGENT_ID, Some("x"), None, None, None)
+            .is_err());
         assert_eq!(store.get_agent(&managed.id).unwrap().kind, "managed");
         let updated = store
             .update_agent(
@@ -2145,7 +2185,7 @@ mod tests {
             .is_err());
         store.delete_agent(&managed.id).unwrap();
         assert!(store.get_agent(&managed.id).is_err());
-        assert_eq!(store.list_agents().unwrap().len(), 1);
+        assert_eq!(store.list_agents().unwrap().len(), 2);
         assert!(store.delete_agent(&managed.id).is_err());
     }
 

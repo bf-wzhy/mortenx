@@ -1934,7 +1934,11 @@ default_model: "mock"
             mut events,
         } = Bridge::spawn(mock_config(), dir.path().to_path_buf());
         let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Ready { .. })).await;
-        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Agents { .. })).await;
+        let builtin = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Agents { .. })).await;
+        if let WorkerEvent::Agents { agents } = builtin {
+            assert_eq!(agents.len(), 1);
+            assert!(agents[0].is_builtin);
+        }
 
         let _ = commands.unbounded_send(WorkerCommand::CreateAgent {
             name: "Local Helper".into(),
@@ -1942,15 +1946,16 @@ default_model: "mock"
             kind: "managed".into(),
             config: json!({"model": "mock", "max_turns": 12}),
         });
-        let ev = wait_for(
-            &mut events,
-            |ev| matches!(ev, WorkerEvent::Agents { agents } if agents.len() == 1),
-        )
+        let ev = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::Agents { agents }
+                if agents.iter().any(|a| a.name == "Local Helper"))
+        })
         .await;
         let created_id = if let WorkerEvent::Agents { agents } = ev {
-            assert_eq!(agents[0].kind, "managed");
-            assert_eq!(agents[0].model, "mock");
-            agents[0].id.clone()
+            let created = agents.iter().find(|a| a.name == "Local Helper").unwrap();
+            assert_eq!(created.kind, "managed");
+            assert_eq!(created.model, "mock");
+            created.id.clone()
         } else {
             unreachable!()
         };
@@ -1968,15 +1973,16 @@ default_model: "mock"
         })
         .await;
         if let WorkerEvent::Agents { agents } = ev {
-            assert!(agents[0].is_proxy());
-            assert_eq!(agents[0].endpoint, "https://example.com/agent");
+            let updated = agents.iter().find(|a| a.name == "Remote Proxy").unwrap();
+            assert!(updated.is_proxy());
+            assert_eq!(updated.endpoint, "https://example.com/agent");
         }
 
         let _ = commands.unbounded_send(WorkerCommand::DeleteAgent { id: created_id });
-        let _ = wait_for(
-            &mut events,
-            |ev| matches!(ev, WorkerEvent::Agents { agents } if agents.is_empty()),
-        )
+        let _ = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::Agents { agents }
+                if agents.len() == 1 && agents[0].is_builtin)
+        })
         .await;
     }
 
