@@ -2402,6 +2402,12 @@ impl MortenxApp {
                                 .px_2()
                                 .py_2()
                                 .rounded(theme.radius)
+                                .border_1()
+                                .border_color(if selected {
+                                    theme.list_active_border
+                                } else {
+                                    theme.transparent
+                                })
                                 .bg(row_bg)
                                 .text_color(row_fg)
                                 .hover(move |this| this.bg(row_hover))
