@@ -3733,8 +3733,8 @@ impl MortenxApp {
                     .child(
                         Button::new("tab-activity")
                             .small()
-                            .ghost()
-                            .toggled(self.right_tab == RightTab::Activity)
+                            .when(self.right_tab == RightTab::Activity, |b| b.primary())
+                            .when(self.right_tab != RightTab::Activity, |b| b.ghost())
                             .label(tr.activity)
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.right_tab = RightTab::Activity;
@@ -3744,8 +3744,8 @@ impl MortenxApp {
                     .child(
                         Button::new("tab-files")
                             .small()
-                            .ghost()
-                            .toggled(self.right_tab == RightTab::Files)
+                            .when(self.right_tab == RightTab::Files, |b| b.primary())
+                            .when(self.right_tab != RightTab::Files, |b| b.ghost())
                             .label(tf(tr.files_count, &[&self.artifacts.len().to_string()]))
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.right_tab = RightTab::Files;
@@ -3755,8 +3755,8 @@ impl MortenxApp {
                     .child(
                         Button::new("tab-context")
                             .small()
-                            .ghost()
-                            .toggled(self.right_tab == RightTab::Context)
+                            .when(self.right_tab == RightTab::Context, |b| b.primary())
+                            .when(self.right_tab != RightTab::Context, |b| b.ghost())
                             .label(tr.context_tab)
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.right_tab = RightTab::Context;
@@ -3771,8 +3771,8 @@ impl MortenxApp {
                     .child(
                         Button::new("tab-agent")
                             .small()
-                            .ghost()
-                            .toggled(self.right_tab == RightTab::Agent)
+                            .when(self.right_tab == RightTab::Agent, |b| b.primary())
+                            .when(self.right_tab != RightTab::Agent, |b| b.ghost())
                             .label(tr.agent_panel_tab)
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.right_tab = RightTab::Agent;
