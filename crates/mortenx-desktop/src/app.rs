@@ -1858,22 +1858,34 @@ impl MortenxApp {
                     h_flex()
                         .w_full()
                         .items_center()
-                        .gap_1()
-                        .px_2()
-                        .py_1()
+                        .gap_2()
+                        .h(px(34.))
+                        .px_3()
                         .rounded(theme.radius)
                         .bg(theme.sidebar_accent)
+                        .child(
+                            div()
+                                .w(px(20.))
+                                .h(px(20.))
+                                .flex_shrink_0()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .child(
+                                    Icon::new(IconName::Search)
+                                        .size(px(16.))
+                                        .text_color(theme.sidebar_accent_foreground),
+                                ),
+                        )
                         .child(
                             div().flex_1().min_w_0().child(
                                 Input::new(&self.thread_search)
                                     .id("thread-search-input")
                                     .small()
-                                    .cleanable(true)
-                                    .prefix(
-                                        Icon::new(IconName::Search)
-                                            .small()
-                                            .text_color(theme.muted_foreground),
-                                    ),
+                                    .appearance(false)
+                                    .bordered(false)
+                                    .focus_bordered(false)
+                                    .text_color(theme.sidebar_accent_foreground),
                             ),
                         )
                         .child(
