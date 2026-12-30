@@ -2105,42 +2105,21 @@ impl MortenxApp {
                             cx.notify();
                         }))
                         .child(
-                            h_flex()
-                                .items_center()
-                                .justify_between()
-                                .gap_2()
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .min_w_0()
-                                        .child(Icon::new(icon).xsmall().text_color(icon_color))
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .text_color(title_color)
-                                                .text_ellipsis()
-                                                .child(title_text),
-                                        ),
-                                )
-                                .child(
-                                    h_flex()
-                                        .items_center()
-                                        .gap_1()
-                                        .flex_shrink_0()
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.primary)
-                                                .child(tr.context_expand),
-                                        )
-                                        .child(
-                                            Icon::new(IconName::ChevronDown)
-                                                .xsmall()
-                                                .text_color(theme.primary),
-                                        ),
-                                ),
+                            h_flex().items_center().justify_between().gap_2().child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .child(Icon::new(icon).xsmall().text_color(icon_color))
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(title_color)
+                                            .text_ellipsis()
+                                            .child(title_text),
+                                    ),
+                            ),
                         )
                         .when(!preview_text.is_empty(), |this| {
                             this.child(
@@ -2239,38 +2218,21 @@ impl MortenxApp {
                             .child(tr.empty_response),
                     );
                 }
-                if collapsible {
-                    let toggle_id = msg.id.clone();
-                    content = content.child(
-                        h_flex()
-                            .id(SharedString::from(format!("msg-collapse-{}", msg.id)))
-                            .test_support()
-                            .items_center()
-                            .gap_1()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                this.expanded_chat_messages.remove(&toggle_id);
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.primary)
-                                    .child(tr.context_collapse),
-                            )
-                            .child(
-                                Icon::new(IconName::ChevronUp)
-                                    .xsmall()
-                                    .text_color(theme.primary),
-                            ),
-                    );
-                }
+                let toggle_id = msg.id.clone();
                 h_flex()
                     .id(SharedString::from(format!("msg-{}", msg.id)))
                     .test_support()
                     .w_full()
                     .items_start()
                     .gap_3()
+                    .when(collapsible, |this| {
+                        this.cursor_pointer().on_click(cx.listener(
+                            move |this, _: &ClickEvent, _window, cx| {
+                                this.expanded_chat_messages.remove(&toggle_id);
+                                cx.notify();
+                            },
+                        ))
+                    })
                     .child(
                         div()
                             .size(px(28.))
@@ -2299,7 +2261,9 @@ impl MortenxApp {
                 } else {
                     theme.muted_foreground
                 };
-                let mut card = v_flex()
+                let toggle_id = msg.id.clone();
+                let card = v_flex()
+                    .id(SharedString::from(format!("msg-card-{}", msg.id)))
                     .flex_1()
                     .min_w_0()
                     .gap_1()
@@ -2309,6 +2273,12 @@ impl MortenxApp {
                     .bg(theme.colors.list)
                     .border_1()
                     .border_color(border)
+                    .cursor_pointer()
+                    .hover(|this| this.bg(theme.list_hover))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.expanded_chat_messages.remove(&toggle_id);
+                        cx.notify();
+                    }))
                     .child(
                         h_flex()
                             .items_center()
@@ -2341,32 +2311,6 @@ impl MortenxApp {
                             .text_color(theme.foreground)
                             .child(content),
                     );
-                if collapsible {
-                    let toggle_id = msg.id.clone();
-                    card = card.child(
-                        h_flex()
-                            .id(SharedString::from(format!("msg-collapse-{}", msg.id)))
-                            .test_support()
-                            .items_center()
-                            .gap_1()
-                            .cursor_pointer()
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                this.expanded_chat_messages.remove(&toggle_id);
-                                cx.notify();
-                            }))
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.primary)
-                                    .child(tr.context_collapse),
-                            )
-                            .child(
-                                Icon::new(IconName::ChevronUp)
-                                    .xsmall()
-                                    .text_color(theme.primary),
-                            ),
-                    );
-                }
                 h_flex()
                     .id(SharedString::from(format!("msg-{}", msg.id)))
                     .test_support()
@@ -7110,7 +7054,6 @@ mod tests {
             // Historical intermediate assistant/tool messages collapse by default;
             // user question and final answer stay expanded.
             assert!(window.try_find("msg-assistant_final").is_some());
-            assert!(window.try_find("msg-collapse-assistant_final").is_none());
             assert!(window.try_find("msg-assistant_step").is_some());
             assert!(window.try_find("msg-tool_step").is_some());
             assert!(!app
@@ -7125,7 +7068,7 @@ mod tests {
             assert!(app.read(cx).expanded_chat_messages.contains("tool_step"));
             let expanded_tool_height = window.find("msg-tool_step").bounds().size.height;
             assert!(expanded_tool_height > collapsed_tool_height);
-            window.click("msg-collapse-tool_step", cx);
+            window.click("msg-tool_step", cx);
             window.render_frame(cx);
             assert!(!app.read(cx).expanded_chat_messages.contains("tool_step"));
 
@@ -7138,7 +7081,7 @@ mod tests {
                 .contains("assistant_step"));
             let expanded_step_height = window.find("msg-assistant_step").bounds().size.height;
             assert!(expanded_step_height > collapsed_step_height);
-            window.click("msg-collapse-assistant_step", cx);
+            window.click("msg-assistant_step", cx);
             window.render_frame(cx);
             assert!(!app
                 .read(cx)
