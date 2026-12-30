@@ -3594,7 +3594,10 @@ impl MortenxApp {
                 h_flex()
                     .items_center()
                     .justify_between()
-                    .pt_1()
+                    .mt_1()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(theme.border.opacity(0.45))
                     .child(
                         h_flex()
                             .items_center()
