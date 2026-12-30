@@ -112,6 +112,12 @@ CREATE TABLE IF NOT EXISTS project_uploads (
 );
 CREATE INDEX IF NOT EXISTS idx_project_uploads_project
     ON project_uploads(project_id, created_at);
+CREATE TABLE IF NOT EXISTS project_agents (
+    project_id TEXT NOT NULL,
+    agent_id TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    PRIMARY KEY (project_id, agent_id)
+);
 CREATE TABLE IF NOT EXISTS scheduled_tasks (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -1045,6 +1051,12 @@ impl SqliteStore {
             ],
         )
         .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        conn.execute(
+            "INSERT OR IGNORE INTO project_agents (project_id, agent_id, created_at)
+             VALUES (?1, ?2, ?3)",
+            params![project.id, BUILTIN_AGENT_ID, project.created_at],
+        )
+        .map_err(|e| MortenxError::Storage(e.to_string()))?;
         Ok(project)
     }
 
@@ -1202,6 +1214,11 @@ impl SqliteStore {
         )
         .map_err(|e| MortenxError::Storage(e.to_string()))?;
         conn.execute(
+            "DELETE FROM project_agents WHERE project_id = ?1",
+            params![id],
+        )
+        .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        conn.execute(
             "UPDATE threads SET project_id = NULL WHERE project_id = ?1",
             params![id],
         )
@@ -1233,6 +1250,56 @@ impl SqliteStore {
             out.push(r.map_err(|e| MortenxError::Storage(e.to_string()))?);
         }
         Ok(out)
+    }
+
+    pub fn list_project_agents(&self, project_id: &str) -> Result<Vec<AgentRecord>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT a.id, a.name, a.description, a.kind, a.config_json, a.created_at, a.updated_at
+                 FROM agents a
+                 JOIN project_agents pa ON pa.agent_id = a.id
+                 WHERE pa.project_id = ?1
+                 ORDER BY pa.created_at ASC, a.name ASC",
+            )
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![project_id], row_to_agent)
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|e| MortenxError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn add_project_agent(&self, project_id: &str, agent_id: &str) -> Result<()> {
+        let _ = self.get_project(project_id)?;
+        let _ = self.get_agent(agent_id)?;
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT OR IGNORE INTO project_agents (project_id, agent_id, created_at)
+             VALUES (?1, ?2, ?3)",
+            params![project_id, agent_id, now_rfc3339()],
+        )
+        .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    pub fn remove_project_agent(&self, project_id: &str, agent_id: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        let changed = conn
+            .execute(
+                "DELETE FROM project_agents WHERE project_id = ?1 AND agent_id = ?2",
+                params![project_id, agent_id],
+            )
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        if changed == 0 {
+            return Err(MortenxError::NotFound(format!(
+                "agent `{agent_id}` in project `{project_id}`"
+            )));
+        }
+        Ok(())
     }
 
     // ------------------------- Project documents -------------------------
@@ -2112,6 +2179,16 @@ mod tests {
         let store = SqliteStore::open_in_memory().unwrap();
         let p = store.create_project("Research", "desc", "rules").unwrap();
         assert_eq!(store.list_projects(false, false).unwrap().len(), 1);
+        let project_agents = store.list_project_agents(&p.id).unwrap();
+        assert_eq!(project_agents.len(), 1);
+        assert_eq!(project_agents[0].id, BUILTIN_AGENT_ID);
+        let custom_agent = store
+            .create_agent("Helper", "test", "managed", serde_json::json!({}))
+            .unwrap();
+        store.add_project_agent(&p.id, &custom_agent.id).unwrap();
+        assert_eq!(store.list_project_agents(&p.id).unwrap().len(), 2);
+        store.remove_project_agent(&p.id, &custom_agent.id).unwrap();
+        assert_eq!(store.list_project_agents(&p.id).unwrap().len(), 1);
         let archived = store.set_project_status(&p.id, "archived").unwrap();
         assert_eq!(archived.status, "archived");
         assert!(store.list_projects(false, false).unwrap().is_empty());

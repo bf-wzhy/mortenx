@@ -309,6 +309,7 @@ pub struct ProjectItem {
     pub status: String,
     pub trashed_at: Option<String>,
     pub updated_at: String,
+    pub agent_ids: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -344,6 +345,7 @@ impl From<&mortenx_runtime::Project> for ProjectItem {
             status: p.status.clone(),
             trashed_at: p.trashed_at.clone(),
             updated_at: p.updated_at.clone(),
+            agent_ids: Vec::new(),
         }
     }
 }

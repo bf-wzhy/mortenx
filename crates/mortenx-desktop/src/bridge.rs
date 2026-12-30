@@ -125,6 +125,14 @@ pub enum WorkerCommand {
     TrashProject {
         id: String,
     },
+    AddProjectAgent {
+        project_id: String,
+        agent_id: String,
+    },
+    RemoveProjectAgent {
+        project_id: String,
+        agent_id: String,
+    },
     RefreshArtifacts {
         thread_id: String,
     },
@@ -389,9 +397,19 @@ impl Worker {
 
     fn load_projects(&self) {
         match self.manager.store().list_projects(true, true) {
-            Ok(projects) => self.emit(WorkerEvent::Projects {
-                projects: projects.iter().map(ProjectItem::from).collect(),
-            }),
+            Ok(projects) => {
+                let items = projects
+                    .iter()
+                    .map(|project| {
+                        let mut item = ProjectItem::from(project);
+                        if let Ok(agents) = self.manager.store().list_project_agents(&project.id) {
+                            item.agent_ids = agents.iter().map(|a| a.id.clone()).collect();
+                        }
+                        item
+                    })
+                    .collect();
+                self.emit(WorkerEvent::Projects { projects: items });
+            }
             Err(e) => self.emit(WorkerEvent::Error {
                 message: e.to_string(),
             }),
@@ -986,6 +1004,32 @@ impl Worker {
                 }),
             },
             WorkerCommand::RefreshProjects => self.load_projects(),
+            WorkerCommand::AddProjectAgent {
+                project_id,
+                agent_id,
+            } => match self
+                .manager
+                .store()
+                .add_project_agent(&project_id, &agent_id)
+            {
+                Ok(()) => self.load_projects(),
+                Err(e) => self.emit(WorkerEvent::Error {
+                    message: e.to_string(),
+                }),
+            },
+            WorkerCommand::RemoveProjectAgent {
+                project_id,
+                agent_id,
+            } => match self
+                .manager
+                .store()
+                .remove_project_agent(&project_id, &agent_id)
+            {
+                Ok(()) => self.load_projects(),
+                Err(e) => self.emit(WorkerEvent::Error {
+                    message: e.to_string(),
+                }),
+            },
             WorkerCommand::CreateProject { name, description } => {
                 match self.manager.store().create_project(&name, &description, "") {
                     Ok(_) => self.load_projects(),
