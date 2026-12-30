@@ -45,6 +45,14 @@ enum SidebarView {
     Agent,
     Projects,
     Settings,
+    Infrastructure,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NavPlane {
+    Data,
+    Control,
+    Infrastructure,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -89,6 +97,7 @@ pub struct MortenxApp {
     dark: bool,
 
     sidebar_view: SidebarView,
+    nav_plane: NavPlane,
     threads: Vec<ThreadSummary>,
     thread_search: Entity<InputState>,
     thread_search_query: String,
@@ -369,6 +378,7 @@ impl MortenxApp {
             selected_model_idx,
             dark: false,
             sidebar_view: SidebarView::Agent,
+            nav_plane: NavPlane::Data,
             threads: Vec::new(),
             thread_search,
             thread_search_query: String::new(),
@@ -524,6 +534,7 @@ impl MortenxApp {
                 }
                 self.sidebar_view = SidebarView::Agent;
                 self.agent_tab = AgentTab::Sessions;
+                self.nav_plane = NavPlane::Data;
                 self.message_scroll.scroll_to_bottom();
             }
             WorkerEvent::ThreadDeleted { thread_id } => {
@@ -840,6 +851,7 @@ impl MortenxApp {
         self.reset_conversation();
         self.sidebar_view = SidebarView::Agent;
         self.agent_tab = AgentTab::Sessions;
+        self.nav_plane = NavPlane::Data;
         self.error_banner = None;
         self.notice_banner = None;
         self.thread_dialog = None;
@@ -851,6 +863,7 @@ impl MortenxApp {
         self.thread_dialog = None;
         self.sidebar_view = SidebarView::Agent;
         self.agent_tab = AgentTab::Sessions;
+        self.nav_plane = NavPlane::Data;
         self.commands
             .unbounded_send(WorkerCommand::SelectThread { thread_id })
             .ok();
@@ -1503,27 +1516,82 @@ impl MortenxApp {
 
     // ------------------------- Rendering -------------------------
 
+    fn open_agent_tab(&mut self, tab: AgentTab, cx: &mut Context<Self>) {
+        self.sidebar_view = SidebarView::Agent;
+        self.agent_tab = tab;
+        self.nav_plane = match tab {
+            AgentTab::Sessions => NavPlane::Data,
+            AgentTab::Agents | AgentTab::Skills | AgentTab::Memory | AgentTab::Mcp => {
+                NavPlane::Control
+            }
+        };
+        self.error_banner = None;
+        match tab {
+            AgentTab::Agents => {
+                let _ = self.commands.unbounded_send(WorkerCommand::RefreshAgents);
+            }
+            AgentTab::Skills => {
+                let _ = self.commands.unbounded_send(WorkerCommand::RefreshSkills);
+            }
+            AgentTab::Memory => {
+                let _ = self.commands.unbounded_send(WorkerCommand::RefreshMemory);
+            }
+            AgentTab::Mcp => {}
+            AgentTab::Sessions => {
+                let _ = self.commands.unbounded_send(WorkerCommand::RefreshThreads);
+            }
+        }
+        cx.notify();
+    }
+
+    fn switch_plane(&mut self, plane: NavPlane, cx: &mut Context<Self>) {
+        match plane {
+            NavPlane::Data => self.open_agent_tab(AgentTab::Sessions, cx),
+            NavPlane::Control => self.open_agent_tab(AgentTab::Agents, cx),
+            NavPlane::Infrastructure => {
+                self.nav_plane = plane;
+                self.sidebar_view = SidebarView::Infrastructure;
+                self.error_banner = None;
+                cx.notify();
+            }
+        }
+    }
+
     fn open_sidebar_view(&mut self, view: SidebarView, cx: &mut Context<Self>) {
         self.sidebar_view = view;
         self.error_banner = None;
-        if view == SidebarView::Agent {
-            // The sidebar Agents entry always opens the multi-agent management
-            // page directly instead of entering through a chat session.
-            self.agent_tab = AgentTab::Agents;
-            let _ = self.commands.unbounded_send(WorkerCommand::RefreshAgents);
-        } else if view == SidebarView::Search {
-            let query = self.global_search_query.trim().to_string();
-            if !query.is_empty() {
-                let _ = self
-                    .commands
-                    .unbounded_send(WorkerCommand::SearchThreads { query, limit: 50 });
+        match view {
+            SidebarView::Agent => {
+                self.open_agent_tab(AgentTab::Agents, cx);
+                return;
             }
-        } else if view == SidebarView::Tasks {
-            let _ = self.commands.unbounded_send(WorkerCommand::RefreshTasks);
-        } else if view == SidebarView::Stats {
-            let _ = self.commands.unbounded_send(WorkerCommand::RefreshStats);
-        } else if view == SidebarView::Projects {
-            let _ = self.commands.unbounded_send(WorkerCommand::RefreshProjects);
+            SidebarView::Search => {
+                self.nav_plane = NavPlane::Data;
+                let query = self.global_search_query.trim().to_string();
+                if !query.is_empty() {
+                    let _ = self
+                        .commands
+                        .unbounded_send(WorkerCommand::SearchThreads { query, limit: 50 });
+                }
+            }
+            SidebarView::Tasks => {
+                self.nav_plane = NavPlane::Data;
+                let _ = self.commands.unbounded_send(WorkerCommand::RefreshTasks);
+            }
+            SidebarView::Stats => {
+                self.nav_plane = NavPlane::Data;
+                let _ = self.commands.unbounded_send(WorkerCommand::RefreshStats);
+            }
+            SidebarView::Projects => {
+                self.nav_plane = NavPlane::Control;
+                let _ = self.commands.unbounded_send(WorkerCommand::RefreshProjects);
+            }
+            SidebarView::Settings => {
+                self.nav_plane = NavPlane::Control;
+            }
+            SidebarView::Infrastructure => {
+                self.nav_plane = NavPlane::Infrastructure;
+            }
         }
         cx.notify();
     }
@@ -1532,49 +1600,109 @@ impl MortenxApp {
         self.sidebar_view == SidebarView::Agent && self.agent_tab == AgentTab::Sessions
     }
 
+    fn nav_items_for_plane(
+        &self,
+        tr: &'static Messages,
+    ) -> Vec<(
+        SidebarView,
+        Option<AgentTab>,
+        &'static str,
+        &'static str,
+        IconName,
+    )> {
+        match self.nav_plane {
+            NavPlane::Data => vec![
+                (
+                    SidebarView::Agent,
+                    Some(AgentTab::Sessions),
+                    "Sessions",
+                    tr.nav_start_chat,
+                    IconName::Inbox,
+                ),
+                (
+                    SidebarView::Search,
+                    None,
+                    "Search",
+                    tr.nav_search,
+                    IconName::Search,
+                ),
+                (
+                    SidebarView::Tasks,
+                    None,
+                    "Tasks",
+                    tr.nav_tasks,
+                    IconName::Calendar,
+                ),
+                (
+                    SidebarView::Stats,
+                    None,
+                    "Stats",
+                    tr.nav_stats,
+                    IconName::ChartPie,
+                ),
+            ],
+            NavPlane::Control => vec![
+                (
+                    SidebarView::Agent,
+                    Some(AgentTab::Agents),
+                    "Agents",
+                    tr.nav_agent,
+                    IconName::Bot,
+                ),
+                (
+                    SidebarView::Agent,
+                    Some(AgentTab::Skills),
+                    "Skills",
+                    tr.nav_skills_library,
+                    IconName::BookOpen,
+                ),
+                (
+                    SidebarView::Agent,
+                    Some(AgentTab::Memory),
+                    "Memory",
+                    tr.nav_knowledge_base,
+                    IconName::MemoryStick,
+                ),
+                (
+                    SidebarView::Agent,
+                    Some(AgentTab::Mcp),
+                    "Mcp",
+                    tr.nav_mcp_settings,
+                    IconName::SquareTerminal,
+                ),
+                (
+                    SidebarView::Projects,
+                    None,
+                    "Projects",
+                    tr.nav_projects,
+                    IconName::Folder,
+                ),
+                (
+                    SidebarView::Settings,
+                    None,
+                    "Settings",
+                    tr.nav_settings,
+                    IconName::Settings,
+                ),
+            ],
+            NavPlane::Infrastructure => Vec::new(),
+        }
+    }
+
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
         if !self.sidebar_open {
             return self.render_sidebar_rail(cx);
         }
         let theme = cx.theme().clone();
         let tr = messages(self.lang);
-        let nav_items: [(SidebarView, &str, &str, IconName); 6] = [
-            (
-                SidebarView::Search,
-                "Search",
-                tr.nav_search,
-                IconName::Search,
-            ),
-            (
-                SidebarView::Tasks,
-                "Tasks",
-                tr.nav_tasks,
-                IconName::Calendar,
-            ),
-            (
-                SidebarView::Stats,
-                "Stats",
-                tr.nav_stats,
-                IconName::ChartPie,
-            ),
-            (SidebarView::Agent, "Agent", tr.nav_agent, IconName::Bot),
-            (
-                SidebarView::Projects,
-                "Projects",
-                tr.nav_projects,
-                IconName::Folder,
-            ),
-            (
-                SidebarView::Settings,
-                "Settings",
-                tr.nav_settings,
-                IconName::Settings,
-            ),
-        ];
+        let nav_items = self.nav_items_for_plane(tr);
 
         let mut nav = v_flex().gap_1().px_2();
-        for (view, key, label, icon) in nav_items {
-            let selected = self.sidebar_view == view;
+        for (view, tab, key, label, icon) in nav_items {
+            let selected = match tab {
+                Some(tab) => self.sidebar_view == SidebarView::Agent && self.agent_tab == tab,
+                None => self.sidebar_view == view,
+            };
             let item_bg = if selected {
                 theme.sidebar_accent
             } else {
@@ -1613,7 +1741,11 @@ impl MortenxApp {
                     })
                     .hover(move |this| this.bg(hover_bg))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        this.open_sidebar_view(view, cx);
+                        if let Some(tab) = tab {
+                            this.open_agent_tab(tab, cx);
+                        } else {
+                            this.open_sidebar_view(view, cx);
+                        }
                     }))
                     // Fixed-width icon slot keeps every icon centered on the same
                     // vertical axis and every label starting at the same x.
@@ -1717,6 +1849,40 @@ impl MortenxApp {
                 ),
         );
 
+        let plane_options = [
+            (NavPlane::Data, "plane-data", tr.plane_data),
+            (NavPlane::Control, "plane-control", tr.plane_control),
+            (
+                NavPlane::Infrastructure,
+                "plane-infrastructure",
+                tr.plane_infrastructure,
+            ),
+        ];
+        let mut plane_switcher = h_flex()
+            .gap_1()
+            .p_0p5()
+            .mx_3()
+            .mb_2()
+            .rounded(theme.radius)
+            .bg(theme.muted);
+        for (plane, id, label) in plane_options {
+            plane_switcher = plane_switcher.child(
+                div().flex_1().child(
+                    Button::new(id)
+                        .w_full()
+                        .xsmall()
+                        .when(self.nav_plane == plane, |b| b.primary())
+                        .when(self.nav_plane != plane, |b| b.ghost())
+                        .label(label)
+                        .tooltip(label)
+                        .accessibility_label(label)
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            this.switch_plane(plane, cx);
+                        })),
+                ),
+            );
+        }
+        sidebar = sidebar.child(plane_switcher);
         sidebar = sidebar.child(nav).child(div().my_2());
 
         if self.is_chat_view() {
@@ -2014,6 +2180,7 @@ impl MortenxApp {
                         SidebarView::Agent => tr.sidebar_desc_agent,
                         SidebarView::Projects => tr.sidebar_desc_projects,
                         SidebarView::Settings => tr.sidebar_desc_settings,
+                        SidebarView::Infrastructure => tr.infra_empty_detail,
                     }),
             );
             sidebar = sidebar.child(div().flex_1());
@@ -2097,39 +2264,7 @@ impl MortenxApp {
     fn render_sidebar_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let tr = messages(self.lang);
-        let nav_items: [(SidebarView, &str, &str, IconName); 6] = [
-            (
-                SidebarView::Search,
-                "Search",
-                tr.nav_search,
-                IconName::Search,
-            ),
-            (
-                SidebarView::Tasks,
-                "Tasks",
-                tr.nav_tasks,
-                IconName::Calendar,
-            ),
-            (
-                SidebarView::Stats,
-                "Stats",
-                tr.nav_stats,
-                IconName::ChartPie,
-            ),
-            (SidebarView::Agent, "Agent", tr.nav_agent, IconName::Bot),
-            (
-                SidebarView::Projects,
-                "Projects",
-                tr.nav_projects,
-                IconName::Folder,
-            ),
-            (
-                SidebarView::Settings,
-                "Settings",
-                tr.nav_settings,
-                IconName::Settings,
-            ),
-        ];
+        let nav_items = self.nav_items_for_plane(tr);
 
         let mut rail = v_flex()
             .w(px(68.))
@@ -2172,8 +2307,41 @@ impl MortenxApp {
                     })),
             );
 
-        for (view, key, label, icon) in nav_items {
-            let selected = self.sidebar_view == view;
+        let plane_options = [
+            (NavPlane::Data, "plane-data", tr.plane_data, IconName::Inbox),
+            (
+                NavPlane::Control,
+                "plane-control",
+                tr.plane_control,
+                IconName::Cpu,
+            ),
+            (
+                NavPlane::Infrastructure,
+                "plane-infrastructure",
+                tr.plane_infrastructure,
+                IconName::HardDrive,
+            ),
+        ];
+        for (plane, id, label, icon) in plane_options {
+            rail = rail.child(
+                Button::new(id)
+                    .ghost()
+                    .small()
+                    .toggled(self.nav_plane == plane)
+                    .icon(icon)
+                    .tooltip(label)
+                    .accessibility_label(label)
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.switch_plane(plane, cx);
+                    })),
+            );
+        }
+
+        for (view, tab, key, label, icon) in nav_items {
+            let selected = match tab {
+                Some(tab) => self.sidebar_view == SidebarView::Agent && self.agent_tab == tab,
+                None => self.sidebar_view == view,
+            };
             rail = rail.child(
                 Button::new(SharedString::from(format!("nav-{key}")))
                     .ghost()
@@ -2183,7 +2351,11 @@ impl MortenxApp {
                     .tooltip(label)
                     .accessibility_label(label)
                     .on_click(cx.listener(move |this, _, _window, cx| {
-                        this.open_sidebar_view(view, cx);
+                        if let Some(tab) = tab {
+                            this.open_agent_tab(tab, cx);
+                        } else {
+                            this.open_sidebar_view(view, cx);
+                        }
                     })),
             );
         }
@@ -3084,27 +3256,7 @@ impl MortenxApp {
             .cursor_pointer()
             .hover(|this| this.bg(theme.list_hover))
             .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                this.sidebar_view = SidebarView::Agent;
-                this.agent_tab = tab;
-                match tab {
-                    AgentTab::Agents => {
-                        this.commands
-                            .unbounded_send(WorkerCommand::RefreshAgents)
-                            .ok();
-                    }
-                    AgentTab::Skills => {
-                        this.commands
-                            .unbounded_send(WorkerCommand::RefreshSkills)
-                            .ok();
-                    }
-                    AgentTab::Memory => {
-                        this.commands
-                            .unbounded_send(WorkerCommand::RefreshMemory)
-                            .ok();
-                    }
-                    AgentTab::Mcp | AgentTab::Sessions => {}
-                }
-                cx.notify();
+                this.open_agent_tab(tab, cx);
             }))
             .child(Icon::new(icon).small().text_color(theme.primary))
             .child(
@@ -4178,6 +4330,39 @@ impl MortenxApp {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(detail.to_string()),
+            )
+            .into_any_element()
+    }
+
+    fn render_infrastructure_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let tr = messages(self.lang);
+        let header = self.page_header(
+            tr.infra_title,
+            tr.infra_subtitle,
+            IconName::HardDrive,
+            div().into_any_element(),
+            cx,
+        );
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(header)
+            .child(
+                div()
+                    .id("infra-empty")
+                    .test_support()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(self.empty_state(
+                        IconName::HardDrive,
+                        tr.infra_empty,
+                        tr.infra_empty_detail,
+                        cx,
+                    )),
             )
             .into_any_element()
     }
@@ -7110,6 +7295,7 @@ impl MortenxApp {
             SidebarView::Agent => self.render_agent_view(cx),
             SidebarView::Projects => self.render_projects_view(cx),
             SidebarView::Settings => self.render_settings_view(cx),
+            SidebarView::Infrastructure => self.render_infrastructure_view(cx),
         }
     }
 
@@ -7620,19 +7806,28 @@ mod tests {
             assert!(window.try_find("panel-new-chat").is_some());
 
             // Localization: starts in Chinese, toggles to English and back.
-            assert_eq!(window.find("nav-Agent").label(), Some("智能体"));
+            assert_eq!(window.find("nav-Search").label(), Some("全局搜索"));
             window.click("language-toggle", cx);
             window.render_frame(cx);
-            assert_eq!(window.find("nav-Agent").label(), Some("Agents"));
+            assert_eq!(window.find("nav-Search").label(), Some("Global Search"));
             let root = app.read(cx).root.clone();
             let prefs = std::fs::read_to_string(root.join(".mortenx/preferences.json")).unwrap();
             assert!(prefs.contains("en-US"));
             window.click("language-toggle", cx);
             window.render_frame(cx);
-            assert_eq!(window.find("nav-Agent").label(), Some("智能体"));
+            assert_eq!(window.find("nav-Search").label(), Some("全局搜索"));
 
-            // Sidebar nav: icons share one x-axis, labels share one left edge.
-            let nav_keys = ["Search", "Tasks", "Stats", "Agent", "Projects", "Settings"];
+            // Default plane is Data; Data plane nav aligns icons and labels.
+            assert!(window.try_find("plane-data").is_some());
+            assert!(window.try_find("plane-control").is_some());
+            assert!(window.try_find("plane-infrastructure").is_some());
+            assert!(window.try_find("nav-Sessions").is_some());
+            assert!(window.try_find("nav-Search").is_some());
+            assert!(window.try_find("nav-Tasks").is_some());
+            assert!(window.try_find("nav-Stats").is_some());
+            assert!(window.try_find("nav-Agents").is_none());
+
+            let nav_keys = ["Sessions", "Search", "Tasks", "Stats"];
             let icon_x: Vec<Pixels> = nav_keys
                 .iter()
                 .map(|l| {
@@ -7659,14 +7854,37 @@ mod tests {
                 text_x[0] > icon_x[0],
                 "labels must sit to the right of icons"
             );
-            let nav_left = window.find("nav-Agent").bounds().origin.x;
+            let nav_left = window.find("nav-Sessions").bounds().origin.x;
             assert!(
                 icon_x[0] > nav_left,
                 "icons must be left-aligned inside padded nav row"
             );
 
+            // Infrastructure plane is intentionally empty; Data/Control switch views.
+            window.click("plane-infrastructure", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("infra-empty").is_some());
+            assert!(window.try_find("nav-Sessions").is_none());
+            assert!(window.try_find("nav-Agents").is_none());
+
+            window.click("plane-data", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("new-chat").is_some());
+            assert!(window.try_find("send-message").is_some());
+            assert!(window.try_find("nav-Sessions").is_some());
+
+            window.click("plane-control", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("nav-Agents").is_some());
+            assert!(window.try_find("nav-Skills").is_some());
+            assert!(window.try_find("nav-Memory").is_some());
+            assert!(window.try_find("nav-Mcp").is_some());
+            assert!(window.try_find("nav-Projects").is_some());
+            assert!(window.try_find("nav-Settings").is_some());
+            assert!(window.try_find("nav-Sessions").is_none());
+
             // Sidebar Agents entry opens the multi-agent management page directly.
-            window.click("nav-Agent", cx);
+            window.click("nav-Agents", cx);
             window.render_frame(cx);
             assert!(window.try_find("tab-agent").is_none());
             assert!(window.try_find("new-agent").is_some());
@@ -7726,6 +7944,8 @@ mod tests {
             assert!(window.try_find("settings-theme").is_none());
             assert!(window.try_find("settings-language").is_none());
 
+            window.click("plane-data", cx);
+            window.render_frame(cx);
             window.click("nav-Search", cx);
             window.render_frame(cx);
             assert!(window.try_find("global-search-input").is_some());
@@ -7739,9 +7959,7 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("refresh-stats").is_some());
 
-            window.click("nav-Agent", cx);
-            window.render_frame(cx);
-            window.click("agent-tab-sessions", cx);
+            window.click("nav-Sessions", cx);
             window.render_frame(cx);
             assert!(window.try_find("new-chat").is_some());
             assert!(window.try_find("send-message").is_some());
@@ -7755,11 +7973,11 @@ mod tests {
             // Sidebar can be folded into an icon rail and expanded again.
             window.click("toggle-sidebar", cx);
             window.render_frame(cx);
-            assert!(window.try_find("nav-icon-Agent").is_none());
+            assert!(window.try_find("nav-icon-Sessions").is_none());
             assert!(window.try_find("toggle-sidebar").is_some());
             window.click("toggle-sidebar", cx);
             window.render_frame(cx);
-            assert!(window.try_find("nav-icon-Agent").is_some());
+            assert!(window.try_find("nav-icon-Sessions").is_some());
         })
         .unwrap();
 
