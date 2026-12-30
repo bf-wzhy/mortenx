@@ -484,6 +484,8 @@ impl MortenxApp {
             }
             WorkerEvent::ThreadDeleted { thread_id } => {
                 self.threads.retain(|t| t.id != thread_id);
+                self.error_banner = None;
+                self.notice_banner = None;
                 if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
                     self.reset_conversation();
                 }
@@ -782,6 +784,9 @@ impl MortenxApp {
         self.artifacts.clear();
         self.artifact_preview = None;
         self.run_started_at = None;
+        self.error_banner = None;
+        self.notice_banner = None;
+        self.thread_dialog = None;
     }
 
     fn new_chat(&mut self, cx: &mut Context<Self>) {
@@ -995,6 +1000,12 @@ impl MortenxApp {
     }
 
     fn delete_thread(&mut self, thread_id: String, cx: &mut Context<Self>) {
+        self.error_banner = None;
+        self.notice_banner = None;
+        self.thread_project_menu = None;
+        if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
+            self.thread_dialog = None;
+        }
         self.commands
             .unbounded_send(WorkerCommand::DeleteThread { thread_id })
             .ok();
@@ -1641,6 +1652,7 @@ impl MortenxApp {
                                         .tooltip(tr.move_to_project)
                                         .accessibility_label(tr.move_to_project)
                                         .on_click(cx.listener(move |this, _, _window, cx| {
+                                            cx.stop_propagation();
                                             if this.thread_project_menu.as_deref()
                                                 == Some(tid_move.as_str())
                                             {
@@ -1661,6 +1673,7 @@ impl MortenxApp {
                                         .tooltip(tr.delete_chat)
                                         .accessibility_label(tr.delete_chat)
                                         .on_click(cx.listener(move |this, _, _window, cx| {
+                                            cx.stop_propagation();
                                             this.delete_thread(tid_del.clone(), cx);
                                         })),
                                 ),
@@ -7214,6 +7227,30 @@ mod tests {
         };
         assert_eq!(moved.0, "thread_ui_test");
         assert_eq!(moved.1.as_deref(), Some("proj_ui_test"));
+
+        // Clicking delete must not bubble to the row and queue SelectThread
+        // for the deleted thread (which would surface a "not found" error).
+        cx.update_window(AnyWindowHandle::from(handle), |_, window, cx| {
+            window.render_frame(cx);
+            window.click("del-thread_ui_test", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let mut saw_delete = false;
+        let mut saw_select = false;
+        while let Ok(cmd) = cmd_rx.try_recv() {
+            match cmd {
+                WorkerCommand::DeleteThread { .. } => saw_delete = true,
+                WorkerCommand::SelectThread { .. } => saw_select = true,
+                _ => {}
+            }
+        }
+        assert!(saw_delete, "delete button should emit DeleteThread");
+        assert!(
+            !saw_select,
+            "delete click must not also select the deleted thread"
+        );
     }
 
     #[gpui_kit::test]
