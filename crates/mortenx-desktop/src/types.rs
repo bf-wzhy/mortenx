@@ -135,7 +135,13 @@ impl ContextMessage {
                 .unwrap_or_else(|| mortenx_core::new_id("ctx_msg")),
             role: message.role.as_str().to_string(),
             content,
-            created_at: message.created_at.clone(),
+            created_at: Some(
+                message
+                    .created_at
+                    .clone()
+                    .filter(|t| !t.trim().is_empty())
+                    .unwrap_or_else(mortenx_core::now_rfc3339),
+            ),
             hidden: message.hidden,
             bytes,
             tokens,
@@ -627,6 +633,19 @@ impl From<&mortenx_runtime::ScheduledTask> for TaskItem {
 mod tests {
     use super::*;
     use mortenx_core::ToolCall;
+
+    #[test]
+    fn context_message_fills_missing_timestamp() {
+        let mut msg = Message::user("hello");
+        msg.created_at = None;
+        let ctx = ContextMessage::from_core(&msg);
+        assert!(ctx
+            .created_at
+            .as_deref()
+            .is_some_and(|t| !t.trim().is_empty()));
+        assert_eq!(ctx.role, "user");
+        assert_eq!(ctx.content, "hello");
+    }
 
     #[test]
     fn converts_core_messages_filters_system_and_hidden() {

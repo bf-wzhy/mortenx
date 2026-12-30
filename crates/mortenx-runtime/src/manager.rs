@@ -99,9 +99,12 @@ pub fn extract_messages(input: &Value) -> Result<Vec<Message>> {
             }
             let mut out = Vec::new();
             for (idx, raw) in arr.iter().enumerate() {
-                let msg: Message = serde_json::from_value(raw.clone()).map_err(|e| {
+                let mut msg: Message = serde_json::from_value(raw.clone()).map_err(|e| {
                     MortenxError::InvalidInput(format!("invalid message at index {idx}: {e}"))
                 })?;
+                if msg.created_at.as_deref().unwrap_or("").trim().is_empty() {
+                    msg.created_at = Some(mortenx_core::now_rfc3339());
+                }
                 out.push(msg);
             }
             Ok(out)
@@ -1037,6 +1040,12 @@ storage:
         assert!(extract_messages(&json!({"messages":[]})).is_err());
         assert!(extract_messages(&json!({})).is_err());
         assert!(extract_messages(&json!({"messages":[{"role":"bogus","content":"x"}]})).is_err());
+        let stamped =
+            extract_messages(&json!({"messages":[{"role":"user","content":"a"}]})).unwrap();
+        assert!(stamped[0]
+            .created_at
+            .as_deref()
+            .is_some_and(|t| !t.is_empty()));
     }
 
     #[tokio::test]
