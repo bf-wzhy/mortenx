@@ -39,7 +39,6 @@ struct Args {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum SidebarView {
-    Chats,
     Search,
     Tasks,
     Stats,
@@ -52,6 +51,8 @@ enum SidebarView {
 enum AgentTab {
     Skills,
     Memory,
+    Mcp,
+    Sessions,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -326,7 +327,7 @@ impl MortenxApp {
             models,
             selected_model_idx,
             dark: false,
-            sidebar_view: SidebarView::Chats,
+            sidebar_view: SidebarView::Agent,
             threads: Vec::new(),
             thread_search,
             thread_search_query: String::new(),
@@ -349,7 +350,7 @@ impl MortenxApp {
             right_tab: RightTab::Activity,
             artifacts: Vec::new(),
             artifact_preview: None,
-            agent_tab: AgentTab::Skills,
+            agent_tab: AgentTab::Sessions,
             skills: Vec::new(),
             skill_name,
             skill_desc,
@@ -462,7 +463,8 @@ impl MortenxApp {
                 } else {
                     self.threads.insert(0, thread);
                 }
-                self.sidebar_view = SidebarView::Chats;
+                self.sidebar_view = SidebarView::Agent;
+                self.agent_tab = AgentTab::Sessions;
                 self.message_scroll.scroll_to_bottom();
             }
             WorkerEvent::ThreadDeleted { thread_id } => {
@@ -744,7 +746,8 @@ impl MortenxApp {
 
     fn new_chat(&mut self, cx: &mut Context<Self>) {
         self.reset_conversation();
-        self.sidebar_view = SidebarView::Chats;
+        self.sidebar_view = SidebarView::Agent;
+        self.agent_tab = AgentTab::Sessions;
         self.error_banner = None;
         self.notice_banner = None;
         self.thread_dialog = None;
@@ -754,7 +757,8 @@ impl MortenxApp {
     fn select_thread(&mut self, thread_id: String, cx: &mut Context<Self>) {
         self.error_banner = None;
         self.thread_dialog = None;
-        self.sidebar_view = SidebarView::Chats;
+        self.sidebar_view = SidebarView::Agent;
+        self.agent_tab = AgentTab::Sessions;
         self.commands
             .unbounded_send(WorkerCommand::SelectThread { thread_id })
             .ok();
@@ -1218,8 +1222,19 @@ impl MortenxApp {
     fn open_sidebar_view(&mut self, view: SidebarView, cx: &mut Context<Self>) {
         self.sidebar_view = view;
         self.error_banner = None;
-        if view == SidebarView::Chats {
-            let _ = self.commands.unbounded_send(WorkerCommand::RefreshThreads);
+        if view == SidebarView::Agent {
+            match self.agent_tab {
+                AgentTab::Skills => {
+                    let _ = self.commands.unbounded_send(WorkerCommand::RefreshSkills);
+                }
+                AgentTab::Memory => {
+                    let _ = self.commands.unbounded_send(WorkerCommand::RefreshMemory);
+                }
+                AgentTab::Mcp => {}
+                AgentTab::Sessions => {
+                    let _ = self.commands.unbounded_send(WorkerCommand::RefreshThreads);
+                }
+            }
         } else if view == SidebarView::Search {
             let query = self.global_search_query.trim().to_string();
             if !query.is_empty() {
@@ -1231,13 +1246,14 @@ impl MortenxApp {
             let _ = self.commands.unbounded_send(WorkerCommand::RefreshTasks);
         } else if view == SidebarView::Stats {
             let _ = self.commands.unbounded_send(WorkerCommand::RefreshStats);
-        } else if view == SidebarView::Agent {
-            let _ = self.commands.unbounded_send(WorkerCommand::RefreshSkills);
-            let _ = self.commands.unbounded_send(WorkerCommand::RefreshMemory);
         } else if view == SidebarView::Projects {
             let _ = self.commands.unbounded_send(WorkerCommand::RefreshProjects);
         }
         cx.notify();
+    }
+
+    fn is_chat_view(&self) -> bool {
+        self.sidebar_view == SidebarView::Agent && self.agent_tab == AgentTab::Sessions
     }
 
     fn render_sidebar(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -1246,8 +1262,7 @@ impl MortenxApp {
         }
         let theme = cx.theme().clone();
         let tr = messages(self.lang);
-        let nav_items: [(SidebarView, &str, &str, IconName); 7] = [
-            (SidebarView::Chats, "Chats", tr.nav_chats, IconName::Inbox),
+        let nav_items: [(SidebarView, &str, &str, IconName); 6] = [
             (
                 SidebarView::Search,
                 "Search",
@@ -1428,7 +1443,7 @@ impl MortenxApp {
 
         sidebar = sidebar.child(nav).child(div().my_2());
 
-        if self.sidebar_view == SidebarView::Chats {
+        if self.is_chat_view() {
             sidebar = sidebar.child(
                 div().px_3().pb_2().child(
                     Button::new("new-chat")
@@ -1715,7 +1730,6 @@ impl MortenxApp {
                     .text_xs()
                     .text_color(theme.muted_foreground)
                     .child(match self.sidebar_view {
-                        SidebarView::Chats => "",
                         SidebarView::Search => tr.sidebar_desc_search,
                         SidebarView::Tasks => tr.sidebar_desc_tasks,
                         SidebarView::Stats => tr.sidebar_desc_stats,
@@ -1805,8 +1819,7 @@ impl MortenxApp {
     fn render_sidebar_rail(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let tr = messages(self.lang);
-        let nav_items: [(SidebarView, &str, &str, IconName); 7] = [
-            (SidebarView::Chats, "Chats", tr.nav_chats, IconName::Inbox),
+        let nav_items: [(SidebarView, &str, &str, IconName); 6] = [
             (
                 SidebarView::Search,
                 "Search",
@@ -3181,14 +3194,7 @@ impl MortenxApp {
     fn render_agent_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let tr = messages(self.lang);
-        let skills_active = self.agent_tab == AgentTab::Skills;
-        let header = self.page_header(
-            tr.agent_title,
-            tr.agent_subtitle,
-            IconName::Bot,
-            div().into_any_element(),
-            cx,
-        );
+        let active = self.agent_tab;
 
         let tabs = h_flex()
             .items_center()
@@ -3199,8 +3205,8 @@ impl MortenxApp {
             .child(
                 Button::new("agent-tab-skills")
                     .small()
-                    .when(skills_active, |b| b.primary())
-                    .when(!skills_active, |b| b.ghost())
+                    .when(active == AgentTab::Skills, |b| b.primary())
+                    .when(active != AgentTab::Skills, |b| b.ghost())
                     .icon(IconName::BookOpen)
                     .label(tr.nav_skills)
                     .on_click(cx.listener(|this, _, _window, cx| {
@@ -3214,8 +3220,8 @@ impl MortenxApp {
             .child(
                 Button::new("agent-tab-memory")
                     .small()
-                    .when(!skills_active, |b| b.primary())
-                    .when(skills_active, |b| b.ghost())
+                    .when(active == AgentTab::Memory, |b| b.primary())
+                    .when(active != AgentTab::Memory, |b| b.ghost())
                     .icon(IconName::MemoryStick)
                     .label(tr.nav_memory)
                     .on_click(cx.listener(|this, _, _window, cx| {
@@ -3225,65 +3231,111 @@ impl MortenxApp {
                             .ok();
                         cx.notify();
                     })),
-            );
-
-        let mut actions = h_flex().items_center().gap_2();
-        if skills_active {
-            actions = actions
-                .child(
-                    Button::new("refresh-skills")
-                        .ghost()
-                        .small()
-                        .icon(IconName::RefreshCw)
-                        .tooltip(tr.refresh_skills)
-                        .accessibility_label(tr.refresh_skills)
-                        .on_click(cx.listener(|this, _, _window, cx| {
-                            this.commands
-                                .unbounded_send(WorkerCommand::RefreshSkills)
-                                .ok();
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("new-skill")
-                        .primary()
-                        .small()
-                        .icon(IconName::Plus)
-                        .label(tr.new_skill)
-                        .on_click(cx.listener(|this, _, _window, cx| {
-                            this.show_skill_form = !this.show_skill_form;
-                            cx.notify();
-                        })),
-                );
-        } else {
-            actions = actions.child(
-                Button::new("refresh-memory")
-                    .ghost()
+            )
+            .child(
+                Button::new("agent-tab-mcp")
                     .small()
-                    .icon(IconName::RefreshCw)
-                    .tooltip(tr.refresh_memories)
-                    .accessibility_label(tr.refresh_memories)
+                    .when(active == AgentTab::Mcp, |b| b.primary())
+                    .when(active != AgentTab::Mcp, |b| b.ghost())
+                    .icon(IconName::SquareTerminal)
+                    .label("MCP")
                     .on_click(cx.listener(|this, _, _window, cx| {
-                        this.memory_query_text.clear();
+                        this.agent_tab = AgentTab::Mcp;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                Button::new("agent-tab-sessions")
+                    .small()
+                    .when(active == AgentTab::Sessions, |b| b.primary())
+                    .when(active != AgentTab::Sessions, |b| b.ghost())
+                    .icon(IconName::Inbox)
+                    .label(tr.agent_tab_sessions)
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.agent_tab = AgentTab::Sessions;
                         this.commands
-                            .unbounded_send(WorkerCommand::RefreshMemory)
+                            .unbounded_send(WorkerCommand::RefreshThreads)
                             .ok();
                         cx.notify();
                     })),
             );
+
+        let header = self.page_header(
+            tr.agent_title,
+            tr.agent_subtitle,
+            IconName::Bot,
+            tabs.into_any_element(),
+            cx,
+        );
+
+        if active == AgentTab::Sessions {
+            return v_flex()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .child(header)
+                .child(self.render_chat(cx))
+                .into_any_element();
         }
 
-        let toolbar = h_flex()
-            .w_full()
-            .items_center()
-            .justify_between()
-            .gap_3()
-            .child(tabs)
-            .child(actions);
+        let mut actions = h_flex().items_center().gap_2();
+        let has_actions = match active {
+            AgentTab::Skills => {
+                actions = actions
+                    .child(
+                        Button::new("refresh-skills")
+                            .ghost()
+                            .small()
+                            .icon(IconName::RefreshCw)
+                            .tooltip(tr.refresh_skills)
+                            .accessibility_label(tr.refresh_skills)
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.commands
+                                    .unbounded_send(WorkerCommand::RefreshSkills)
+                                    .ok();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("new-skill")
+                            .primary()
+                            .small()
+                            .icon(IconName::Plus)
+                            .label(tr.new_skill)
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.show_skill_form = !this.show_skill_form;
+                                cx.notify();
+                            })),
+                    );
+                true
+            }
+            AgentTab::Memory => {
+                actions = actions.child(
+                    Button::new("refresh-memory")
+                        .ghost()
+                        .small()
+                        .icon(IconName::RefreshCw)
+                        .tooltip(tr.refresh_memories)
+                        .accessibility_label(tr.refresh_memories)
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.memory_query_text.clear();
+                            this.commands
+                                .unbounded_send(WorkerCommand::RefreshMemory)
+                                .ok();
+                            cx.notify();
+                        })),
+                );
+                true
+            }
+            AgentTab::Mcp => false,
+            AgentTab::Sessions => unreachable!(),
+        };
 
-        let body = match self.agent_tab {
+        let body = match active {
             AgentTab::Skills => self.render_skills_body(cx),
             AgentTab::Memory => self.render_memory_body(cx),
+            AgentTab::Mcp => self.render_mcp_body(cx),
+            AgentTab::Sessions => unreachable!(),
         };
 
         v_flex()
@@ -3304,12 +3356,134 @@ impl MortenxApp {
                                 .max_w(px(1040.))
                                 .gap_3()
                                 .p_6()
-                                .child(toolbar)
+                                .when(has_actions, |this| {
+                                    this.child(h_flex().w_full().justify_end().child(actions))
+                                })
                                 .child(body),
                         ),
                     ),
             )
             .into_any_element()
+    }
+
+    fn render_mcp_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let servers = self.config.mcp.servers.clone();
+        let mut body = v_flex().w_full().gap_3();
+        if servers.is_empty() {
+            body = body.child(self.empty_state(
+                IconName::SquareTerminal,
+                tr.no_mcp_servers,
+                tr.no_mcp_servers_detail,
+                cx,
+            ));
+        } else {
+            for server in servers {
+                let mut env_keys: Vec<String> = server.env.keys().cloned().collect();
+                env_keys.sort();
+                let command_line = if server.args.is_empty() {
+                    server.command.clone()
+                } else {
+                    format!("{} {}", server.command, server.args.join(" "))
+                };
+                let status_color = if server.enabled {
+                    theme.success
+                } else {
+                    theme.muted_foreground
+                };
+                let mut card = v_flex()
+                    .gap_2()
+                    .p_3()
+                    .rounded(theme.radius_lg)
+                    .bg(theme.colors.list)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_xs()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .min_w_0()
+                                    .child(
+                                        Icon::new(IconName::SquareTerminal)
+                                            .small()
+                                            .text_color(theme.primary),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.foreground)
+                                            .child(server.name.clone()),
+                                    ),
+                            )
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_full()
+                                            .bg(theme.muted)
+                                            .text_color(theme.muted_foreground)
+                                            .child("stdio"),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_full()
+                                            .bg(theme.muted)
+                                            .text_color(status_color)
+                                            .child(if server.enabled {
+                                                tr.enabled
+                                            } else {
+                                                tr.disabled
+                                            }),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(tr.mcp_command),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(theme.mono_font_family.clone())
+                            .text_color(theme.foreground)
+                            .child(command_line),
+                    );
+                if !env_keys.is_empty() {
+                    card = card.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{}: {}", tr.mcp_env, env_keys.join(", "))),
+                    );
+                }
+                body = body.child(card);
+            }
+            body = body.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(tr.mcp_note),
+            );
+        }
+        body.into_any_element()
     }
 
     fn render_skills_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -5334,17 +5508,13 @@ impl MortenxApp {
             SidebarView::Agent => self.render_agent_view(cx),
             SidebarView::Projects => self.render_projects_view(cx),
             SidebarView::Settings => self.render_settings_view(cx),
-            SidebarView::Chats => self.render_chat(cx),
         }
     }
 
     fn render_root(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let sidebar = self.render_sidebar(cx);
-        let main = match self.sidebar_view {
-            SidebarView::Chats => self.render_chat(cx),
-            _ => self.render_management_view(cx),
-        };
+        let main = self.render_management_view(cx);
         // Main area floats as a rounded card above the slightly darker app background.
         let main_card = v_flex()
             .flex_1()
@@ -5358,7 +5528,7 @@ impl MortenxApp {
             .overflow_hidden()
             .child(main)
             .into_any_element();
-        let content = if self.sidebar_view == SidebarView::Chats && self.right_panel_open {
+        let content = if self.is_chat_view() && self.right_panel_open {
             h_flex()
                 .flex_1()
                 .min_w_0()
@@ -5842,14 +6012,15 @@ mod tests {
             assert_eq!(window.find("nav-Agent").label(), Some("智能体"));
 
             // Sidebar nav: icons share one x-axis, labels share one left edge.
-            let icon_x: Vec<Pixels> = ["Chats", "Agent", "Projects", "Settings"]
+            let nav_keys = ["Search", "Tasks", "Stats", "Agent", "Projects", "Settings"];
+            let icon_x: Vec<Pixels> = nav_keys
                 .iter()
                 .map(|l| {
                     let id = format!("nav-icon-{l}");
                     window.find(id).bounds().origin.x
                 })
                 .collect();
-            let text_x: Vec<Pixels> = ["Chats", "Agent", "Projects", "Settings"]
+            let text_x: Vec<Pixels> = nav_keys
                 .iter()
                 .map(|l| {
                     let id = format!("nav-text-{l}");
@@ -5868,7 +6039,7 @@ mod tests {
                 text_x[0] > icon_x[0],
                 "labels must sit to the right of icons"
             );
-            let nav_left = window.find("nav-Chats").bounds().origin.x;
+            let nav_left = window.find("nav-Agent").bounds().origin.x;
             assert!(
                 icon_x[0] > nav_left,
                 "icons must be left-aligned inside padded nav row"
@@ -5876,16 +6047,26 @@ mod tests {
 
             window.click("nav-Agent", cx);
             window.render_frame(cx);
-            assert!(window.try_find("new-skill").is_some());
-            assert!(window.try_find("refresh-skills").is_some());
             assert!(window.try_find("agent-tab-skills").is_some());
             assert!(window.try_find("agent-tab-memory").is_some());
+            assert!(window.try_find("agent-tab-mcp").is_some());
+            assert!(window.try_find("agent-tab-sessions").is_some());
+
+            window.click("agent-tab-skills", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("new-skill").is_some());
+            assert!(window.try_find("refresh-skills").is_some());
 
             window.click("agent-tab-memory", cx);
             window.render_frame(cx);
             assert!(window.try_find("add-memory").is_some());
             assert!(window.try_find("refresh-memory").is_some());
             assert!(window.try_find("new-skill").is_none());
+
+            window.click("agent-tab-mcp", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("new-skill").is_none());
+            assert!(window.try_find("send-message").is_none());
 
             window.click("agent-tab-skills", cx);
             window.render_frame(cx);
@@ -5913,18 +6094,21 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("refresh-stats").is_some());
 
-            window.click("nav-Chats", cx);
+            window.click("nav-Agent", cx);
+            window.render_frame(cx);
+            window.click("agent-tab-sessions", cx);
             window.render_frame(cx);
             assert!(window.try_find("new-chat").is_some());
+            assert!(window.try_find("send-message").is_some());
 
             // Sidebar can be folded into an icon rail and expanded again.
             window.click("toggle-sidebar", cx);
             window.render_frame(cx);
-            assert!(window.try_find("nav-icon-Chats").is_none());
+            assert!(window.try_find("nav-icon-Agent").is_none());
             assert!(window.try_find("toggle-sidebar").is_some());
             window.click("toggle-sidebar", cx);
             window.render_frame(cx);
-            assert!(window.try_find("nav-icon-Chats").is_some());
+            assert!(window.try_find("nav-icon-Agent").is_some());
         })
         .unwrap();
 
