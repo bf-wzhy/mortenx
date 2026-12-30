@@ -102,6 +102,7 @@ pub struct MortenxApp {
     thread_search: Entity<InputState>,
     thread_search_query: String,
     sidebar_search_open: bool,
+    thread_search_focused: bool,
     active_thread_id: Option<String>,
     active_thread_title: String,
     active_agent_id: Option<String>,
@@ -216,7 +217,7 @@ impl MortenxApp {
             .display()
             .to_string();
 
-        let thread_search = cx.new(|cx| InputState::new(window, cx).placeholder(tr.search_chats));
+        let thread_search = cx.new(|cx| InputState::new(window, cx));
         let composer = cx.new(|cx| {
             TextareaState::new(window, cx)
                 .placeholder(tr.composer_placeholder)
@@ -307,7 +308,14 @@ impl MortenxApp {
                         cx.notify();
                     }
                 }
-                _ => {}
+                InputEvent::Focus => {
+                    this.thread_search_focused = true;
+                    cx.notify();
+                }
+                InputEvent::Blur => {
+                    this.thread_search_focused = false;
+                    cx.notify();
+                }
             },
         );
         let composer_sub = cx.subscribe_in(
@@ -395,6 +403,7 @@ impl MortenxApp {
             thread_search,
             thread_search_query: String::new(),
             sidebar_search_open: false,
+            thread_search_focused: false,
             active_thread_id: None,
             active_thread_title: tr.new_conversation.to_string(),
             active_agent_id: None,
@@ -1077,6 +1086,7 @@ impl MortenxApp {
     fn toggle_sidebar_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.sidebar_search_open {
             self.sidebar_search_open = false;
+            self.thread_search_focused = false;
             self.thread_search_query.clear();
             self.thread_search
                 .update(cx, |s, cx| s.set_value("", window, cx));
@@ -1089,9 +1099,8 @@ impl MortenxApp {
             }
             self.sidebar_open = true;
             self.sidebar_search_open = true;
+            self.thread_search_focused = false;
             self.error_banner = None;
-            let focus = self.thread_search.read(cx).focus_handle(cx);
-            focus.focus(window, cx);
         }
         cx.notify();
     }
@@ -1456,8 +1465,6 @@ impl MortenxApp {
         if was_default_title {
             self.active_thread_title = tr.new_conversation.to_string();
         }
-        self.thread_search
-            .update(cx, |s, cx| s.set_placeholder(tr.search_chats, window, cx));
         self.composer.update(cx, |s, cx| {
             s.set_placeholder(tr.composer_placeholder, window, cx)
         });
@@ -1877,17 +1884,59 @@ impl MortenxApp {
                                         .text_color(theme.sidebar_accent_foreground),
                                 ),
                         )
-                        .child(
-                            div().flex_1().min_w_0().child(
-                                Input::new(&self.thread_search)
-                                    .id("thread-search-input")
-                                    .small()
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .focus_bordered(false)
-                                    .text_color(theme.sidebar_accent_foreground),
-                            ),
-                        )
+                        .child({
+                            let show_placeholder = !self.thread_search_focused
+                                && self.thread_search.read(cx).value().is_empty();
+                            div()
+                                .relative()
+                                .flex_1()
+                                .min_w_0()
+                                .child(
+                                    Input::new(&self.thread_search)
+                                        .id("thread-search-input")
+                                        .small()
+                                        .appearance(false)
+                                        .bordered(false)
+                                        .focus_bordered(false)
+                                        .text_color(theme.sidebar_accent_foreground),
+                                )
+                                .when(show_placeholder, |this| {
+                                    this.child(
+                                        div()
+                                            .id("thread-search-placeholder")
+                                            .test_support()
+                                            .absolute()
+                                            .top(px(0.))
+                                            .bottom(px(0.))
+                                            .left(px(0.))
+                                            .right(px(0.))
+                                            .flex()
+                                            .items_center()
+                                            .cursor_pointer()
+                                            .on_click(cx.listener(
+                                                |this, _: &ClickEvent, window, cx| {
+                                                    let focus = this
+                                                        .thread_search
+                                                        .read(cx)
+                                                        .focus_handle(cx);
+                                                    focus.focus(window, cx);
+                                                    this.thread_search_focused = true;
+                                                    cx.notify();
+                                                },
+                                            ))
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .text_color(
+                                                        theme
+                                                            .sidebar_accent_foreground
+                                                            .opacity(0.35),
+                                                    )
+                                                    .child(tr.search_chats),
+                                            ),
+                                    )
+                                })
+                        })
                         .child(
                             Button::new("close-sidebar-search")
                                 .ghost()
@@ -8091,8 +8140,12 @@ mod tests {
             window.click("nav-Search", cx);
             window.render_frame(cx);
             assert!(window.try_find("thread-search-input").is_some());
+            assert!(window.try_find("thread-search-placeholder").is_some());
             assert!(window.try_find("global-search-input").is_none());
             assert!(window.try_find("send-message").is_some());
+            window.click("thread-search-placeholder", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("thread-search-placeholder").is_none());
             window.click("close-sidebar-search", cx);
             window.render_frame(cx);
             assert!(window.try_find("thread-search-input").is_none());
