@@ -101,6 +101,7 @@ pub struct MortenxApp {
     threads: Vec<ThreadSummary>,
     thread_search: Entity<InputState>,
     thread_search_query: String,
+    sidebar_search_open: bool,
     active_thread_id: Option<String>,
     active_thread_title: String,
     active_agent_id: Option<String>,
@@ -384,6 +385,7 @@ impl MortenxApp {
             threads: Vec::new(),
             thread_search,
             thread_search_query: String::new(),
+            sidebar_search_open: false,
             active_thread_id: None,
             active_thread_title: tr.new_conversation.to_string(),
             active_agent_id: None,
@@ -1060,6 +1062,25 @@ impl MortenxApp {
         self.commands
             .unbounded_send(WorkerCommand::DeleteAgent { id })
             .ok();
+        cx.notify();
+    }
+
+    fn toggle_sidebar_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.sidebar_search_open {
+            self.sidebar_search_open = false;
+            self.thread_search_query.clear();
+            self.thread_search
+                .update(cx, |s, cx| s.set_value("", window, cx));
+        } else {
+            if !self.is_chat_view() {
+                self.sidebar_view = SidebarView::Agent;
+                self.agent_tab = AgentTab::Sessions;
+                self.nav_plane = NavPlane::Data;
+                let _ = self.commands.unbounded_send(WorkerCommand::RefreshThreads);
+            }
+            self.sidebar_search_open = true;
+            self.error_banner = None;
+        }
         cx.notify();
     }
 
@@ -1817,9 +1838,13 @@ impl MortenxApp {
 
         let mut nav = v_flex().gap_1().px_2();
         for (view, tab, key, label, icon) in nav_items {
-            let selected = match tab {
-                Some(tab) => self.sidebar_view == SidebarView::Agent && self.agent_tab == tab,
-                None => self.sidebar_view == view,
+            let selected = if view == SidebarView::Search && self.nav_plane == NavPlane::Data {
+                self.sidebar_search_open
+            } else {
+                match tab {
+                    Some(tab) => self.sidebar_view == SidebarView::Agent && self.agent_tab == tab,
+                    None => self.sidebar_view == view,
+                }
             };
             let item_bg = if selected {
                 theme.sidebar_accent
@@ -1858,8 +1883,10 @@ impl MortenxApp {
                         FontWeight::NORMAL
                     })
                     .hover(move |this| this.bg(hover_bg))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        if let Some(tab) = tab {
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        if view == SidebarView::Search && this.nav_plane == NavPlane::Data {
+                            this.toggle_sidebar_search(window, cx);
+                        } else if let Some(tab) = tab {
                             this.open_agent_tab(tab, cx);
                         } else {
                             this.open_sidebar_view(view, cx);
@@ -1979,8 +2006,32 @@ impl MortenxApp {
                     .pb_2()
                     .child(self.render_start_chat_button("new-chat", true, true, true, cx)),
             );
+            if self.sidebar_search_open {
+                sidebar = sidebar.child(
+                    div().px_3().pb_2().child(
+                        Input::new(&self.thread_search)
+                            .id("thread-search-input")
+                            .small()
+                            .cleanable(true)
+                            .prefix(
+                                Icon::new(IconName::Search)
+                                    .small()
+                                    .text_color(theme.muted_foreground),
+                            ),
+                    ),
+                );
+            }
 
-            let threads: Vec<ThreadSummary> = self.threads.clone();
+            let query = self.thread_search_query.trim().to_lowercase();
+            let threads: Vec<ThreadSummary> = self
+                .threads
+                .iter()
+                .filter(|t| {
+                    let title = display_thread_title(&t.title, tr).to_lowercase();
+                    query.is_empty() || title.contains(&query)
+                })
+                .cloned()
+                .collect();
             let active_id = self.active_thread_id.clone();
             let running_id = if self.is_running {
                 self.active_thread_id.clone()
@@ -2000,7 +2051,11 @@ impl MortenxApp {
                         .py_4()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(tr.no_conversations),
+                        .child(if query.is_empty() {
+                            tr.no_conversations
+                        } else {
+                            tr.no_matching_conversations
+                        }),
                 );
             }
             for thread in threads {
@@ -2368,9 +2423,13 @@ impl MortenxApp {
             );
 
         for (view, tab, key, label, icon) in nav_items {
-            let selected = match tab {
-                Some(tab) => self.sidebar_view == SidebarView::Agent && self.agent_tab == tab,
-                None => self.sidebar_view == view,
+            let selected = if view == SidebarView::Search && self.nav_plane == NavPlane::Data {
+                self.sidebar_search_open
+            } else {
+                match tab {
+                    Some(tab) => self.sidebar_view == SidebarView::Agent && self.agent_tab == tab,
+                    None => self.sidebar_view == view,
+                }
             };
             rail = rail.child(
                 Button::new(SharedString::from(format!("nav-{key}")))
@@ -2380,8 +2439,10 @@ impl MortenxApp {
                     .icon(icon)
                     .tooltip(label)
                     .accessibility_label(label)
-                    .on_click(cx.listener(move |this, _, _window, cx| {
-                        if let Some(tab) = tab {
+                    .on_click(cx.listener(move |this, _, window, cx| {
+                        if view == SidebarView::Search && this.nav_plane == NavPlane::Data {
+                            this.toggle_sidebar_search(window, cx);
+                        } else if let Some(tab) = tab {
                             this.open_agent_tab(tab, cx);
                         } else {
                             this.open_sidebar_view(view, cx);
@@ -7825,16 +7886,16 @@ mod tests {
             assert!(window.try_find("panel-new-chat").is_some());
 
             // Localization: starts in Chinese, toggles to English and back.
-            assert_eq!(window.find("nav-Search").label(), Some("全局搜索"));
+            assert_eq!(window.find("nav-Search").label(), Some("搜索"));
             window.click("language-toggle", cx);
             window.render_frame(cx);
-            assert_eq!(window.find("nav-Search").label(), Some("Global Search"));
+            assert_eq!(window.find("nav-Search").label(), Some("Search"));
             let root = app.read(cx).root.clone();
             let prefs = std::fs::read_to_string(root.join(".mortenx/preferences.json")).unwrap();
             assert!(prefs.contains("en-US"));
             window.click("language-toggle", cx);
             window.render_frame(cx);
-            assert_eq!(window.find("nav-Search").label(), Some("全局搜索"));
+            assert_eq!(window.find("nav-Search").label(), Some("搜索"));
 
             // Default plane is Chat; plane switcher is a dropdown in the brand header.
             assert!(window.try_find("plane-switcher").is_some());
@@ -7981,7 +8042,12 @@ mod tests {
             window.render_frame(cx);
             window.click("nav-Search", cx);
             window.render_frame(cx);
-            assert!(window.try_find("global-search-input").is_some());
+            assert!(window.try_find("thread-search-input").is_some());
+            assert!(window.try_find("global-search-input").is_none());
+            assert!(window.try_find("send-message").is_some());
+            window.click("nav-Search", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("thread-search-input").is_none());
 
             app.update(cx, |this, cx| this.switch_plane(NavPlane::Data, cx));
             window.render_frame(cx);
