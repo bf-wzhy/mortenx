@@ -2631,6 +2631,10 @@ impl MortenxApp {
                         h_flex()
                             .items_center()
                             .gap_2()
+                            .px_2()
+                            .py_1()
+                            .rounded_full()
+                            .bg(theme.muted)
                             .child(div().size(px(7.)).rounded_full().bg(if self.is_running {
                                 theme.warning
                             } else {
