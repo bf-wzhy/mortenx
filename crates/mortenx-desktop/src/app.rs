@@ -6643,7 +6643,19 @@ impl MortenxApp {
                                                         .bg(accent.opacity(0.12))
                                                         .text_color(accent)
                                                         .child(kind_label),
-                                                ),
+                                                )
+                                                .when(agent.is_builtin, |this| {
+                                                    this.child(
+                                                        div()
+                                                            .text_xs()
+                                                            .px_2()
+                                                            .py_0p5()
+                                                            .rounded_full()
+                                                            .bg(theme.primary.opacity(0.15))
+                                                            .text_color(theme.primary)
+                                                            .child(tr.default_badge),
+                                                    )
+                                                }),
                                         )
                                         .child(
                                             div()
