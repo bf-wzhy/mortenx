@@ -2145,8 +2145,8 @@ impl MortenxApp {
                                 .ghost()
                                 .xsmall()
                                 .icon(IconName::Close)
-                                .tooltip(tr.cancel)
-                                .accessibility_label(tr.cancel)
+                                .tooltip(tr.close_search)
+                                .accessibility_label(tr.close_search)
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.toggle_sidebar_search(window, cx);
                                 })),
