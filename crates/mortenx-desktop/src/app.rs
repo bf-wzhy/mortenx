@@ -1507,21 +1507,10 @@ impl MortenxApp {
         self.sidebar_view = view;
         self.error_banner = None;
         if view == SidebarView::Agent {
-            match self.agent_tab {
-                AgentTab::Agents => {
-                    let _ = self.commands.unbounded_send(WorkerCommand::RefreshAgents);
-                }
-                AgentTab::Skills => {
-                    let _ = self.commands.unbounded_send(WorkerCommand::RefreshSkills);
-                }
-                AgentTab::Memory => {
-                    let _ = self.commands.unbounded_send(WorkerCommand::RefreshMemory);
-                }
-                AgentTab::Mcp => {}
-                AgentTab::Sessions => {
-                    let _ = self.commands.unbounded_send(WorkerCommand::RefreshThreads);
-                }
-            }
+            // The sidebar Agents entry always opens the multi-agent management
+            // page directly instead of entering through a chat session.
+            self.agent_tab = AgentTab::Agents;
+            let _ = self.commands.unbounded_send(WorkerCommand::RefreshAgents);
         } else if view == SidebarView::Search {
             let query = self.global_search_query.trim().to_string();
             if !query.is_empty() {
@@ -7676,24 +7665,17 @@ mod tests {
                 "icons must be left-aligned inside padded nav row"
             );
 
+            // Sidebar Agents entry opens the multi-agent management page directly.
             window.click("nav-Agent", cx);
             window.render_frame(cx);
-            assert!(window.try_find("tab-agent").is_some());
-            assert!(window.try_find("agent-tab-skills").is_none());
-
-            window.click("tab-agent", cx);
-            window.render_frame(cx);
-            assert!(window.try_find("panel-agent-agents").is_some());
-            assert!(window.try_find("panel-agent-skills").is_some());
-            assert!(window.try_find("panel-agent-memory").is_some());
-            assert!(window.try_find("panel-agent-mcp").is_some());
-
-            window.click("panel-agent-agents", cx);
-            window.render_frame(cx);
+            assert!(window.try_find("tab-agent").is_none());
             assert!(window.try_find("new-agent").is_some());
             assert!(window.try_find("refresh-agents").is_some());
             assert!(window.try_find("agent-tab-agents").is_some());
             assert!(window.try_find("agent-tab-skills").is_some());
+            assert!(window.try_find("agent-tab-memory").is_some());
+            assert!(window.try_find("agent-tab-mcp").is_some());
+            assert!(window.try_find("agent-tab-sessions").is_some());
 
             // Managed and Proxy creation forms use different fields/styles.
             window.click("new-agent", cx);
@@ -7763,6 +7745,12 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("new-chat").is_some());
             assert!(window.try_find("send-message").is_some());
+            window.click("tab-agent", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("panel-agent-agents").is_some());
+            assert!(window.try_find("panel-agent-skills").is_some());
+            assert!(window.try_find("panel-agent-memory").is_some());
+            assert!(window.try_find("panel-agent-mcp").is_some());
 
             // Sidebar can be folded into an icon rail and expanded again.
             window.click("toggle-sidebar", cx);
