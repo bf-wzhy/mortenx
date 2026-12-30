@@ -148,6 +148,9 @@ pub enum WorkerCommand {
         name: String,
         content: String,
     },
+    PickProjectFile {
+        project_id: String,
+    },
     DeleteProjectUpload {
         project_id: String,
         upload_id: String,
@@ -720,6 +723,28 @@ impl Worker {
                 content,
             } => {
                 if let Err(e) = self.store_project_file(&project_id, &name, content.as_bytes()) {
+                    self.emit(WorkerEvent::Error {
+                        message: e.to_string(),
+                    });
+                } else {
+                    self.load_project_uploads(&project_id);
+                }
+            }
+            WorkerCommand::PickProjectFile { project_id } => {
+                let Some(path) = pick_local_file() else {
+                    return;
+                };
+                let bytes = match std::fs::read(&path) {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        self.emit(WorkerEvent::Error {
+                            message: e.to_string(),
+                        });
+                        return;
+                    }
+                };
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+                if let Err(e) = self.store_project_file(&project_id, name, &bytes) {
                     self.emit(WorkerEvent::Error {
                         message: e.to_string(),
                     });
@@ -1478,6 +1503,63 @@ fn handle_stream_frame(
             true
         }
         _ => false,
+    }
+}
+
+fn pick_local_file() -> Option<PathBuf> {
+    #[cfg(target_os = "macos")]
+    {
+        let output = std::process::Command::new("osascript")
+            .args(["-e", "POSIX path of (choose file)"])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let value = String::from_utf8(output.stdout).ok()?;
+        let path = PathBuf::from(value.trim());
+        if path.is_file() {
+            Some(path)
+        } else {
+            None
+        }
+    }
+    #[cfg(target_os = "windows")]
+    {
+        let script = r#"Add-Type -AssemblyName System.Windows.Forms; $f = New-Object System.Windows.Forms.OpenFileDialog; if ($f.ShowDialog() -eq 'OK') { Write-Output $f.FileName }"#;
+        let output = std::process::Command::new("powershell")
+            .args(["-NoProfile", "-Command", script])
+            .output()
+            .ok()?;
+        if !output.status.success() {
+            return None;
+        }
+        let value = String::from_utf8(output.stdout).ok()?;
+        let path = PathBuf::from(value.trim());
+        if path.is_file() {
+            Some(path)
+        } else {
+            None
+        }
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        for (command, args) in [
+            ("zenity", vec!["--file-selection"]),
+            ("kdialog", vec!["--getopenfilename"]),
+        ] {
+            let Ok(output) = std::process::Command::new(command).args(args).output() else {
+                continue;
+            };
+            if output.status.success() {
+                let value = String::from_utf8(output.stdout).ok()?;
+                let path = PathBuf::from(value.trim());
+                if path.is_file() {
+                    return Some(path);
+                }
+            }
+        }
+        None
     }
 }
 

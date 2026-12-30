@@ -168,8 +168,6 @@ pub struct MortenxApp {
     project_uploads: HashMap<String, Vec<ProjectUploadItem>>,
     active_project_id: Option<String>,
     show_project_form: bool,
-    project_upload_name: Entity<InputState>,
-    project_upload_content: Entity<TextareaState>,
     thread_project_menu: Option<String>,
 
     // Global search view
@@ -250,13 +248,6 @@ impl MortenxApp {
             cx.new(|cx| InputState::new(window, cx).placeholder(tr.project_name_placeholder));
         let project_desc =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr.project_desc_placeholder));
-        let project_upload_name = cx
-            .new(|cx| InputState::new(window, cx).placeholder(tr.project_upload_name_placeholder));
-        let project_upload_content = cx.new(|cx| {
-            TextareaState::new(window, cx)
-                .placeholder(tr.project_upload_content_placeholder)
-                .auto_grow(2, 6)
-        });
         let global_search =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr.search_global_placeholder));
         let task_name =
@@ -476,8 +467,6 @@ impl MortenxApp {
             project_uploads: HashMap::new(),
             active_project_id: None,
             show_project_form: false,
-            project_upload_name,
-            project_upload_content,
             thread_project_menu: None,
             global_search,
             global_search_query: String::new(),
@@ -1456,38 +1445,6 @@ impl MortenxApp {
         cx.notify();
     }
 
-    fn submit_project_upload(
-        &mut self,
-        project_id: String,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let name = self.project_upload_name.read(cx).value().trim().to_string();
-        if name.is_empty() {
-            self.error_banner = Some(
-                messages(self.lang)
-                    .project_upload_name_placeholder
-                    .to_string(),
-            );
-            cx.notify();
-            return;
-        }
-        let content = self.project_upload_content.read(cx).value().to_string();
-        self.commands
-            .unbounded_send(WorkerCommand::UploadProjectFile {
-                project_id,
-                name,
-                content,
-            })
-            .ok();
-        self.project_upload_name
-            .update(cx, |s, cx| s.clean(window, cx));
-        self.project_upload_content
-            .update(cx, |s, cx| s.clean(window, cx));
-        self.error_banner = None;
-        cx.notify();
-    }
-
     fn tr(&self) -> &'static Messages {
         messages(self.lang)
     }
@@ -1530,12 +1487,6 @@ impl MortenxApp {
         });
         self.project_desc.update(cx, |s, cx| {
             s.set_placeholder(tr.project_desc_placeholder, window, cx)
-        });
-        self.project_upload_name.update(cx, |s, cx| {
-            s.set_placeholder(tr.project_upload_name_placeholder, window, cx)
-        });
-        self.project_upload_content.update(cx, |s, cx| {
-            s.set_placeholder(tr.project_upload_content_placeholder, window, cx)
         });
         self.global_search.update(cx, |s, cx| {
             s.set_placeholder(tr.search_global_placeholder, window, cx)
@@ -1965,6 +1916,8 @@ impl MortenxApp {
         let active = self.active_project_id.clone();
         let mut list = v_flex()
             .id("project-browser-list")
+            .flex_1()
+            .min_h_0()
             .gap_1()
             .px_2()
             .overflow_y_scrollbar();
@@ -2076,6 +2029,19 @@ impl MortenxApp {
             .w_full()
             .gap_2()
             .pt_1()
+            .child(
+                div().px_3().child(
+                    Button::new("new-project")
+                        .primary()
+                        .w_full()
+                        .icon(IconName::Plus)
+                        .label(tr.new_project)
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.show_project_form = !this.show_project_form;
+                            cx.notify();
+                        })),
+                ),
+            )
             .child(list)
             .into_any_element()
     }
@@ -6134,17 +6100,6 @@ impl MortenxApp {
                             cx.notify();
                         })),
                 )
-                .child(
-                    Button::new("new-project")
-                        .primary()
-                        .small()
-                        .icon(IconName::Plus)
-                        .label(tr.new_project)
-                        .on_click(cx.listener(|this, _, _window, cx| {
-                            this.show_project_form = !this.show_project_form;
-                            cx.notify();
-                        })),
-                )
                 .into_any_element(),
             cx,
         );
@@ -6397,6 +6352,7 @@ impl MortenxApp {
             body = body.child(overview);
 
             // Shared data area files
+            let pid_pick = pid.clone();
             let mut shared = v_flex()
                 .gap_2()
                 .p_4()
@@ -6406,11 +6362,33 @@ impl MortenxApp {
                 .border_color(theme.border)
                 .shadow_xs()
                 .child(
-                    div()
-                        .text_sm()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.foreground)
-                        .child(tr.project_shared_files),
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                                .child(tr.project_shared_files),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!("project-upload-{}", pid)))
+                                .primary()
+                                .small()
+                                .icon(IconName::Plus)
+                                .label(tr.project_upload)
+                                .on_click(cx.listener(move |this, _, _window, cx| {
+                                    this.commands
+                                        .unbounded_send(WorkerCommand::PickProjectFile {
+                                            project_id: pid_pick.clone(),
+                                        })
+                                        .ok();
+                                    cx.notify();
+                                })),
+                        ),
                 );
             let uploads = self.project_uploads.get(&pid).cloned().unwrap_or_default();
             if uploads.is_empty() {
@@ -6484,35 +6462,6 @@ impl MortenxApp {
                         );
                 }
             }
-            let pid_up = pid.clone();
-            shared = shared.child(
-                h_flex()
-                    .gap_2()
-                    .items_end()
-                    .child(
-                        div()
-                            .w(px(180.))
-                            .child(Input::new(&self.project_upload_name).small()),
-                    )
-                    .child(
-                        div().flex_1().child(
-                            Textarea::new(&self.project_upload_content)
-                                .appearance(true)
-                                .bordered(true)
-                                .w_full(),
-                        ),
-                    )
-                    .child(
-                        Button::new(SharedString::from(format!("project-upload-{}", pid)))
-                            .primary()
-                            .small()
-                            .icon(IconName::Plus)
-                            .label(tr.project_upload)
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.submit_project_upload(pid_up.clone(), window, cx)
-                            })),
-                    ),
-            );
             body = body.child(shared);
 
             // Project agents
@@ -6727,7 +6676,12 @@ impl MortenxApp {
                         .text_color(theme.foreground)
                         .child(tr.project_threads),
                 );
-            let threads: Vec<ThreadSummary> = self.threads.clone();
+            let threads: Vec<ThreadSummary> = self
+                .threads
+                .iter()
+                .filter(|t| t.project_id.as_deref() == Some(pid.as_str()))
+                .cloned()
+                .collect();
             if threads.is_empty() {
                 threads_card = threads_card.child(
                     div()
@@ -6737,9 +6691,7 @@ impl MortenxApp {
                 );
             } else {
                 for t in threads {
-                    let in_project = t.project_id.as_deref() == Some(pid.as_str());
                     let tid = t.id.clone();
-                    let pid_btn = pid.clone();
                     let title = display_thread_title(&t.title, tr).to_string();
                     threads_card =
                         threads_card.child(
@@ -6761,20 +6713,12 @@ impl MortenxApp {
                                     )))
                                     .ghost()
                                     .xsmall()
-                                    .label(if in_project {
-                                        tr.project_remove_thread
-                                    } else {
-                                        tr.project_add_thread
-                                    })
+                                    .label(tr.project_remove_thread)
                                     .on_click(cx.listener(move |this, _, _window, cx| {
                                         this.commands
                                             .unbounded_send(WorkerCommand::AssignThreadToProject {
                                                 thread_id: tid.clone(),
-                                                project_id: if in_project {
-                                                    None
-                                                } else {
-                                                    Some(pid_btn.clone())
-                                                },
+                                                project_id: None,
                                             })
                                             .ok();
                                         cx.notify();
