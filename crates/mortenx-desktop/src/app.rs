@@ -1,13 +1,16 @@
 //! GPUI desktop application: modern agent chat client built on gpui-kit.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use clap::Parser;
 use futures::StreamExt;
 use gpui_kit::assets::IconName;
+use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::{
     button::{Button, ButtonVariants},
     h_flex,
@@ -15,7 +18,7 @@ use gpui_kit::component::{
     menu::{DropdownMenu, PopupMenuItem},
     scroll::ScrollableElement,
     text::TextView,
-    v_flex, ActiveTheme, Icon, Sizable, Theme, ThemeMode,
+    v_flex, ActiveTheme, ElementExt, Icon, Sizable, Theme, ThemeMode,
 };
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::StatefulInteractiveElement as _;
@@ -132,6 +135,7 @@ pub struct MortenxApp {
     artifact_preview: Option<(String, String)>,
 
     agent_tab: AgentTab,
+    dropdown_widths: HashMap<&'static str, Rc<Cell<Pixels>>>,
     agents: Vec<AgentItem>,
     show_agent_form: bool,
     editing_agent_id: Option<String>,
@@ -387,6 +391,16 @@ impl MortenxApp {
         .detach();
 
         let narrow_window = window.viewport_size().width < px(1040.);
+        let dropdown_widths = [
+            "new-chat",
+            "panel-new-chat",
+            "plane-switcher",
+            "model-switcher",
+            "thread-actions",
+        ]
+        .into_iter()
+        .map(|key| (key, Rc::new(Cell::new(px(0.)))))
+        .collect();
         Self {
             config: Arc::new(config),
             root,
@@ -429,6 +443,7 @@ impl MortenxApp {
             artifacts: Vec::new(),
             artifact_preview: None,
             agent_tab: AgentTab::Sessions,
+            dropdown_widths,
             agents: Vec::new(),
             show_agent_form: false,
             editing_agent_id: None,
@@ -1747,6 +1762,13 @@ impl MortenxApp {
         }
     }
 
+    fn dropdown_width(&self, key: &'static str) -> Rc<Cell<Pixels>> {
+        self.dropdown_widths
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| Rc::new(Cell::new(px(0.))))
+    }
+
     fn render_start_chat_button(
         &self,
         id: &'static str,
@@ -1771,34 +1793,44 @@ impl MortenxApp {
         } else {
             button.tooltip(tr.new_chat).accessibility_label(tr.new_chat)
         };
-        button
-            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-                let menu = menu.min_w(px(220.));
-                if agents.is_empty() {
-                    return menu.item(PopupMenuItem::new(tr.start_chat_no_agent).disabled(true));
-                }
-                agents.iter().fold(menu, |menu, agent| {
-                    let agent = agent.clone();
-                    let app = app.clone();
-                    let checked = current_id.as_deref() == Some(agent.id.as_str());
-                    let icon = if agent.is_proxy() {
-                        IconName::Network
-                    } else {
-                        IconName::Bot
-                    };
-                    let label = display_agent_name(&agent, tr);
-                    menu.item(
-                        PopupMenuItem::new(label)
-                            .icon(Icon::new(icon).xsmall())
-                            .checked(checked)
-                            .on_click(move |_, _, cx| {
-                                app.update(cx, |this, cx| {
-                                    this.start_chat_with_agent(agent.clone(), cx);
-                                });
-                            }),
-                    )
-                })
+        let trigger_width = self.dropdown_width(id);
+        let width_prepaint = trigger_width.clone();
+        let dropdown = button.dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+            let width = trigger_width.get();
+            let menu = if show_label && width > px(0.) {
+                menu.min_w(width).max_w(width)
+            } else {
+                menu.min_w(px(200.))
+            };
+            if agents.is_empty() {
+                return menu.item(PopupMenuItem::new(tr.start_chat_no_agent).disabled(true));
+            }
+            agents.iter().fold(menu, |menu, agent| {
+                let agent = agent.clone();
+                let app = app.clone();
+                let checked = current_id.as_deref() == Some(agent.id.as_str());
+                let icon = if agent.is_proxy() {
+                    IconName::Network
+                } else {
+                    IconName::Bot
+                };
+                let label = display_agent_name(&agent, tr);
+                menu.item(
+                    PopupMenuItem::new(label)
+                        .icon(Icon::new(icon).xsmall())
+                        .checked(checked)
+                        .on_click(move |_, _, cx| {
+                            app.update(cx, |this, cx| {
+                                this.start_chat_with_agent(agent.clone(), cx);
+                            });
+                        }),
+                )
             })
+        });
+        div()
+            .when(full_width, |this| this.w_full())
+            .on_prepaint(move |bounds, _, _| width_prepaint.set(bounds.size.width))
+            .child(dropdown)
             .into_any_element()
     }
 
@@ -1809,6 +1841,7 @@ impl MortenxApp {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let tr = messages(self.lang);
+        let theme = cx.theme().clone();
         let current = self.nav_plane;
         let (icon, label) = match current {
             NavPlane::Data => (IconName::Inbox, tr.plane_data),
@@ -1816,48 +1849,83 @@ impl MortenxApp {
             NavPlane::Infrastructure => (IconName::HardDrive, tr.plane_infrastructure),
         };
         let app = cx.entity();
-        Button::new(id)
-            .ghost()
-            .xsmall()
-            .icon(icon)
-            .when(!icon_only, |this| this.label(label).dropdown_caret(true))
-            .tooltip(tr.plane_switch)
-            .accessibility_label(tr.plane_switch)
-            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                let data_app = app.clone();
-                let control_app = app.clone();
-                let infra_app = app.clone();
-                menu.min_w(px(150.))
-                    .item(
-                        PopupMenuItem::new(tr.plane_data)
-                            .icon(Icon::new(IconName::Inbox).xsmall())
-                            .checked(current == NavPlane::Data)
+        let trigger_width = self.dropdown_width("plane-switcher");
+        let width_prepaint = trigger_width.clone();
+        let mut trigger = Button::new(id).ghost().xsmall().icon(icon);
+        trigger = trigger.when(!icon_only, |this| this.label(label).dropdown_caret(true));
+        trigger = trigger.accessibility_label(tr.plane_switch);
+        let trigger = div()
+            .on_prepaint(move |bounds, _, _| width_prepaint.set(bounds.size.width))
+            .child(trigger);
+        HoverCard::new(SharedString::from(format!("plane-hover:{id}")))
+            .anchor(Anchor::TopRight)
+            .open_delay(Duration::from_millis(0))
+            .close_delay(Duration::from_millis(150))
+            .appearance(false)
+            .trigger(trigger)
+            .content(move |_, _, _| {
+                let width = trigger_width.get();
+                let width = if width > px(0.) { width } else { px(96.) };
+                let mut menu = v_flex()
+                    .id("plane-menu-content")
+                    .test_support()
+                    .w(width)
+                    .p_1()
+                    .gap_1()
+                    .rounded(theme.radius)
+                    .bg(theme.popover)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_sm();
+                let options = [
+                    (NavPlane::Data, "plane-option-data", tr.plane_data),
+                    (NavPlane::Control, "plane-option-control", tr.plane_control),
+                    (
+                        NavPlane::Infrastructure,
+                        "plane-option-infrastructure",
+                        tr.plane_infrastructure,
+                    ),
+                ];
+                for (plane, item_id, item_label) in options {
+                    let selected = current == plane;
+                    let item_app = app.clone();
+                    menu = menu.child(
+                        h_flex()
+                            .id(item_id)
+                            .test_support()
+                            .w_full()
+                            .items_center()
+                            .gap_1()
+                            .px_1()
+                            .py_1p5()
+                            .rounded(theme.radius)
+                            .when(selected, |this| this.bg(theme.list_active))
+                            .hover(|this| this.bg(theme.list_hover))
+                            .cursor_pointer()
                             .on_click(move |_, _, cx| {
-                                data_app.update(cx, |this, cx| {
-                                    this.switch_plane(NavPlane::Data, cx);
+                                item_app.update(cx, |this, cx| {
+                                    this.switch_plane(plane, cx);
                                 });
+                            })
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .text_sm()
+                                    .text_color(theme.foreground)
+                                    .text_ellipsis()
+                                    .child(item_label),
+                            )
+                            .when(selected, |this| {
+                                this.child(
+                                    Icon::new(IconName::Check)
+                                        .xsmall()
+                                        .text_color(theme.primary),
+                                )
                             }),
-                    )
-                    .item(
-                        PopupMenuItem::new(tr.plane_control)
-                            .icon(Icon::new(IconName::Cpu).xsmall())
-                            .checked(current == NavPlane::Control)
-                            .on_click(move |_, _, cx| {
-                                control_app.update(cx, |this, cx| {
-                                    this.switch_plane(NavPlane::Control, cx);
-                                });
-                            }),
-                    )
-                    .item(
-                        PopupMenuItem::new(tr.plane_infrastructure)
-                            .icon(Icon::new(IconName::HardDrive).xsmall())
-                            .checked(current == NavPlane::Infrastructure)
-                            .on_click(move |_, _, cx| {
-                                infra_app.update(cx, |this, cx| {
-                                    this.switch_plane(NavPlane::Infrastructure, cx);
-                                });
-                            }),
-                    )
+                    );
+                }
+                menu
             })
             .into_any_element()
     }
@@ -2564,7 +2632,18 @@ impl MortenxApp {
         }
 
         rail = rail
-            .child(self.render_start_chat_button("new-chat", true, false, false, cx))
+            .child(
+                Button::new("new-chat")
+                    .primary()
+                    .small()
+                    .icon(IconName::Plus)
+                    .tooltip(tr.new_chat)
+                    .accessibility_label(tr.new_chat)
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.sidebar_open = true;
+                        cx.notify();
+                    })),
+            )
             .child(div().flex_1())
             .child(
                 Button::new("language-toggle")
@@ -3051,77 +3130,89 @@ impl MortenxApp {
         };
         let thread_actions = {
             let app = cx.entity();
-            Button::new("thread-actions")
+            let trigger_width = self.dropdown_width("thread-actions");
+            let width_prepaint = trigger_width.clone();
+            let dropdown = Button::new("thread-actions")
                 .ghost()
                 .small()
                 .icon(IconName::EllipsisVertical)
+                .label(tr.thread_actions)
                 .tooltip(tr.thread_actions)
                 .accessibility_label(tr.thread_actions)
                 .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
                     let rename_app = app.clone();
                     let fork_app = app.clone();
                     let export_app = app.clone();
-                    menu.min_w(px(172.))
-                        .item(
-                            PopupMenuItem::element(move |_, cx| {
-                                let fg = cx.theme().foreground;
-                                h_flex()
-                                    .w_full()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(Icon::new(IconName::Replace).xsmall().text_color(fg))
-                                    .child(div().text_sm().child(tr.rename_chat))
-                            })
-                            .accessibility_label(tr.rename_chat)
-                            .on_click(move |_, window, cx| {
-                                rename_app.update(cx, |this, cx| {
-                                    this.open_thread_dialog(ThreadDialog::Rename, window, cx)
-                                });
-                            }),
-                        )
-                        .item(
-                            PopupMenuItem::element(move |_, cx| {
-                                let fg = cx.theme().foreground;
-                                h_flex()
-                                    .w_full()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(Icon::new(IconName::Network).xsmall().text_color(fg))
-                                    .child(div().text_sm().child(tr.fork_chat))
-                            })
-                            .accessibility_label(tr.fork_chat)
-                            .on_click(move |_, window, cx| {
-                                fork_app.update(cx, |this, cx| {
-                                    this.open_thread_dialog(ThreadDialog::Fork, window, cx)
-                                });
-                            }),
-                        )
-                        .item(
-                            PopupMenuItem::element(move |_, cx| {
-                                let fg = cx.theme().foreground;
-                                h_flex()
-                                    .w_full()
-                                    .items_center()
-                                    .gap_2()
-                                    .child(
-                                        Icon::new(IconName::ExternalLink).xsmall().text_color(fg),
-                                    )
-                                    .child(div().text_sm().child(tr.export_chat))
-                            })
-                            .accessibility_label(tr.export_chat)
-                            .on_click(move |_, window, cx| {
-                                export_app.update(cx, |this, cx| {
-                                    this.open_thread_dialog(ThreadDialog::Export, window, cx)
-                                });
-                            }),
-                        )
-                })
+                    let width = trigger_width.get();
+                    let menu = if width > px(0.) {
+                        menu.min_w(width).max_w(width)
+                    } else {
+                        menu.min_w(px(160.))
+                    };
+                    menu.item(
+                        PopupMenuItem::element(move |_, cx| {
+                            let fg = cx.theme().foreground;
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap_2()
+                                .child(Icon::new(IconName::Replace).xsmall().text_color(fg))
+                                .child(div().text_sm().child(tr.rename_chat))
+                        })
+                        .accessibility_label(tr.rename_chat)
+                        .on_click(move |_, window, cx| {
+                            rename_app.update(cx, |this, cx| {
+                                this.open_thread_dialog(ThreadDialog::Rename, window, cx)
+                            });
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::element(move |_, cx| {
+                            let fg = cx.theme().foreground;
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap_2()
+                                .child(Icon::new(IconName::Network).xsmall().text_color(fg))
+                                .child(div().text_sm().child(tr.fork_chat))
+                        })
+                        .accessibility_label(tr.fork_chat)
+                        .on_click(move |_, window, cx| {
+                            fork_app.update(cx, |this, cx| {
+                                this.open_thread_dialog(ThreadDialog::Fork, window, cx)
+                            });
+                        }),
+                    )
+                    .item(
+                        PopupMenuItem::element(move |_, cx| {
+                            let fg = cx.theme().foreground;
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap_2()
+                                .child(Icon::new(IconName::ExternalLink).xsmall().text_color(fg))
+                                .child(div().text_sm().child(tr.export_chat))
+                        })
+                        .accessibility_label(tr.export_chat)
+                        .on_click(move |_, window, cx| {
+                            export_app.update(cx, |this, cx| {
+                                this.open_thread_dialog(ThreadDialog::Export, window, cx)
+                            });
+                        }),
+                    )
+                });
+            div()
+                .on_prepaint(move |bounds, _, _| width_prepaint.set(bounds.size.width))
+                .child(dropdown)
+                .into_any_element()
         };
         let model_switcher = {
             let app = cx.entity();
             let models = self.models.clone();
             let selected_idx = self.selected_model_idx;
-            Button::new("model-switcher")
+            let trigger_width = self.dropdown_width("model-switcher");
+            let width_prepaint = trigger_width.clone();
+            let dropdown = Button::new("model-switcher")
                 .ghost()
                 .small()
                 .label(model_label)
@@ -3129,7 +3220,13 @@ impl MortenxApp {
                 .tooltip(tr.model_switcher_tooltip)
                 .accessibility_label(tr.model)
                 .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
-                    let menu = menu.scrollable(true).min_w(px(300.));
+                    let width = trigger_width.get();
+                    let menu = menu.scrollable(true);
+                    let menu = if width > px(0.) {
+                        menu.min_w(width).max_w(width)
+                    } else {
+                        menu.min_w(px(300.))
+                    };
                     if models.is_empty() {
                         return menu.item(PopupMenuItem::new(tr.model).disabled(true));
                     }
@@ -3159,7 +3256,11 @@ impl MortenxApp {
                             }),
                         )
                     })
-                })
+                });
+            div()
+                .on_prepaint(move |bounds, _, _| width_prepaint.set(bounds.size.width))
+                .child(dropdown)
+                .into_any_element()
         };
         let header = h_flex()
             .h(px(52.))
@@ -8637,14 +8738,29 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("plane-switcher").is_some());
             assert!(window.try_find("nav-Search").is_some());
-            window.click("plane-switcher", cx);
+            window.hover("plane-switcher", cx);
             window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(AnyWindowHandle::from(handle), |_, window, cx| {
             window.render_frame(cx);
-            assert!(window.try_find("popup-menu").is_some());
-            window.click(2usize, cx);
+            assert!(window.try_find("plane-menu-content").is_some());
+            assert!(window.try_find("plane-option-infrastructure").is_some());
+            window.click("plane-option-infrastructure", cx);
             window.render_frame(cx);
             assert!(window.try_find("infra-empty").is_some());
             assert!(window.try_find("nav-Search").is_none());
+            window.hover("toggle-sidebar", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.executor()
+            .advance_clock(std::time::Duration::from_millis(200));
+        cx.run_until_parked();
+        cx.update_window(AnyWindowHandle::from(handle), |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("plane-menu-content").is_none());
         })
         .unwrap();
     }
