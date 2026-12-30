@@ -12,6 +12,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants},
     h_flex,
     input::{Input, InputEvent, InputState, Textarea, TextareaState},
+    menu::{DropdownMenu, PopupMenuItem},
     scroll::ScrollableElement,
     text::TextView,
     v_flex, ActiveTheme, Icon, Sizable, Theme, ThemeMode,
@@ -1155,13 +1156,6 @@ impl MortenxApp {
             .or_else(|| self.models.first())
     }
 
-    fn cycle_model(&mut self, cx: &mut Context<Self>) {
-        if self.models.len() > 1 {
-            self.selected_model_idx = (self.selected_model_idx + 1) % self.models.len();
-            cx.notify();
-        }
-    }
-
     fn toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.dark = !self.dark;
         let mode = if self.dark {
@@ -2074,44 +2068,81 @@ impl MortenxApp {
                 h_flex()
                     .items_center()
                     .gap_2()
-                    .child(
-                        Button::new("rename-thread")
+                    .child({
+                        let app = cx.entity();
+                        Button::new("thread-actions")
                             .ghost()
                             .small()
-                            .label(tr.rename_chat)
-                            .tooltip(tr.rename_chat)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_thread_dialog(ThreadDialog::Rename, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("fork-thread")
-                            .ghost()
-                            .small()
-                            .label(tr.fork_chat)
-                            .tooltip(tr.fork_chat)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_thread_dialog(ThreadDialog::Fork, window, cx)
-                            })),
-                    )
-                    .child(
-                        Button::new("export-thread")
-                            .ghost()
-                            .small()
-                            .label(tr.export_chat)
-                            .tooltip(tr.export_chat)
-                            .on_click(cx.listener(|this, _, window, cx| {
-                                this.open_thread_dialog(ThreadDialog::Export, window, cx)
-                            })),
-                    )
-                    .child(
+                            .icon(IconName::EllipsisVertical)
+                            .tooltip(tr.thread_actions)
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                                let rename_app = app.clone();
+                                let fork_app = app.clone();
+                                let export_app = app.clone();
+                                menu.item(PopupMenuItem::new(tr.rename_chat).on_click(
+                                    move |_, window, cx| {
+                                        rename_app.update(cx, |this, cx| {
+                                            this.open_thread_dialog(
+                                                ThreadDialog::Rename,
+                                                window,
+                                                cx,
+                                            )
+                                        });
+                                    },
+                                ))
+                                .item(PopupMenuItem::new(tr.fork_chat).on_click(
+                                    move |_, window, cx| {
+                                        fork_app.update(cx, |this, cx| {
+                                            this.open_thread_dialog(ThreadDialog::Fork, window, cx)
+                                        });
+                                    },
+                                ))
+                                .item(
+                                    PopupMenuItem::new(tr.export_chat).on_click(
+                                        move |_, window, cx| {
+                                            export_app.update(cx, |this, cx| {
+                                                this.open_thread_dialog(
+                                                    ThreadDialog::Export,
+                                                    window,
+                                                    cx,
+                                                )
+                                            });
+                                        },
+                                    ),
+                                )
+                            })
+                    })
+                    .child({
+                        let app = cx.entity();
+                        let models = self.models.clone();
+                        let selected_idx = self.selected_model_idx;
                         Button::new("model-switcher")
                             .ghost()
                             .small()
                             .label(model_label)
+                            .dropdown_caret(true)
                             .tooltip(tr.model_switcher_tooltip)
-                            .on_click(cx.listener(|this, _, _window, cx| this.cycle_model(cx))),
-                    )
+                            .dropdown_menu_with_anchor(Anchor::TopRight, move |menu, _, _| {
+                                let menu = menu.scrollable(true);
+                                if models.is_empty() {
+                                    return menu.item(PopupMenuItem::new(tr.model).disabled(true));
+                                }
+                                models.iter().enumerate().fold(menu, |menu, (idx, m)| {
+                                    let label = format!("{}  ·  {}", m.display_name, m.model);
+                                    let app = app.clone();
+                                    menu.item(
+                                        PopupMenuItem::new(label)
+                                            .checked(idx == selected_idx)
+                                            .on_click(move |_, _, cx| {
+                                                app.update(cx, |this, cx| {
+                                                    this.selected_model_idx = idx;
+                                                    cx.notify();
+                                                });
+                                            }),
+                                    )
+                                })
+                            })
+                    })
                     .child(
                         Button::new("toggle-right-panel")
                             .ghost()
@@ -5644,27 +5675,54 @@ mod tests {
             assert!(window.try_find("tab-files").is_some());
             assert!(window.try_find("toggle-right-panel").is_some());
 
-            // Thread action dialogs: rename / fork / export
-            window.click("rename-thread", cx);
+            // Thread actions are folded into a dropdown menu.
+            assert!(window.try_find("thread-actions").is_some());
+            assert!(window.try_find("rename-thread").is_none());
+            assert!(window.try_find("fork-thread").is_none());
+            assert!(window.try_find("export-thread").is_none());
+
+            // Rename (menu item 0)
+            window.click("thread-actions", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            assert!(window.try_find("popup-menu").is_some());
+            window.click(0usize, cx);
             window.render_frame(cx);
             assert!(window.try_find("save-rename").is_some());
             window.click("cancel-rename", cx);
             window.render_frame(cx);
             assert!(window.try_find("save-rename").is_none());
+        })
+        .unwrap();
+        cx.run_until_parked();
 
-            window.click("fork-thread", cx);
+        cx.update_window(AnyWindowHandle::from(handle), |_, window, cx| {
+            // Fork (menu item 1)
+            window.click("thread-actions", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.click(1usize, cx);
             window.render_frame(cx);
             assert!(window.try_find("confirm-fork").is_some());
             window.click("cancel-fork", cx);
             window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
 
-            window.click("export-thread", cx);
+        cx.update_window(AnyWindowHandle::from(handle), |_, window, cx| {
+            // Export (menu item 2)
+            window.click("thread-actions", cx);
+            window.render_frame(cx);
+            window.render_frame(cx);
+            window.click(2usize, cx);
             window.render_frame(cx);
             assert!(window.try_find("confirm-export").is_some());
             window.click("cancel-export", cx);
             window.render_frame(cx);
         })
         .unwrap();
+        cx.run_until_parked();
 
         // Move-thread menu: the small folder button after the thread tab expands
         // a project list; choosing a project emits the move command.
