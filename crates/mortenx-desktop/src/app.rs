@@ -2018,7 +2018,11 @@ impl MortenxApp {
                                         status_color
                                     })
                                     .text_ellipsis()
-                                    .child(status_label),
+                                    .child(format!(
+                                        "{} · {}",
+                                        status_label,
+                                        short_time(&project.updated_at)
+                                    )),
                             ),
                     ),
             );
