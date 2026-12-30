@@ -6353,7 +6353,7 @@ impl MortenxApp {
                                     div()
                                         .text_xs()
                                         .text_color(theme.muted_foreground)
-                                        .child(tr.runtime),
+                                        .child(tr.project_instructions),
                                 )
                                 .child(
                                     div()
