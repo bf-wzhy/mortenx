@@ -1,6 +1,6 @@
 //! GPUI desktop application: modern agent chat client built on gpui-kit.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
@@ -70,6 +70,9 @@ enum RightTab {
     Agent,
 }
 
+/// Context messages longer than this many characters are collapsed by default.
+const CONTEXT_MESSAGE_COLLAPSED_CHARS: usize = 300;
+
 /// Root GPUI view.
 pub struct MortenxApp {
     config: Arc<AppConfig>,
@@ -92,6 +95,7 @@ pub struct MortenxApp {
 
     messages: Vec<UiMessage>,
     context_messages: Vec<ContextMessage>,
+    expanded_context_messages: HashSet<String>,
     message_scroll: ScrollHandle,
     composer: Entity<TextareaState>,
 
@@ -338,6 +342,7 @@ impl MortenxApp {
             active_thread_title: tr.new_conversation.to_string(),
             messages: Vec::new(),
             context_messages: Vec::new(),
+            expanded_context_messages: HashSet::new(),
             message_scroll: ScrollHandle::default(),
             composer,
             is_running: false,
@@ -461,6 +466,7 @@ impl MortenxApp {
                     self.messages = messages;
                 }
                 self.context_messages.clear();
+                self.expanded_context_messages.clear();
                 self.active_thread_title = thread.title.clone();
                 self.artifacts = artifacts;
                 if let Some(existing) = self.threads.iter_mut().find(|t| t.id == thread.id) {
@@ -760,6 +766,7 @@ impl MortenxApp {
         self.active_thread_title = default_title;
         self.messages.clear();
         self.context_messages.clear();
+        self.expanded_context_messages.clear();
         self.is_running = false;
         self.active_run_id = None;
         self.run_status = "idle".into();
@@ -3418,10 +3425,14 @@ impl MortenxApp {
                     });
                     for (_, msg) in ordered {
                         let color = role_color(&msg.role);
+                        let is_long = msg.content.chars().count() > CONTEXT_MESSAGE_COLLAPSED_CHARS;
+                        let expanded = is_long && self.expanded_context_messages.contains(&msg.id);
                         let content_text = if msg.content.trim().is_empty() {
                             tr.context_empty_content.to_string()
+                        } else if is_long && !expanded {
+                            truncate_chars(&msg.content, CONTEXT_MESSAGE_COLLAPSED_CHARS)
                         } else {
-                            truncate_chars(&msg.content, 700)
+                            msg.content.clone()
                         };
                         let size_label = tf(
                             tr.context_msg_size,
@@ -3459,31 +3470,63 @@ impl MortenxApp {
                                 );
                             }
                         }
-                        content = content.child(
-                            v_flex()
-                                .id(SharedString::from(format!("context-msg-{}", msg.id)))
-                                .test_support()
-                                .gap_1()
-                                .p_2()
-                                .rounded(theme.radius)
-                                .bg(theme.colors.list)
-                                .border_1()
-                                .border_color(theme.border)
-                                .child(head)
+                        let mut card = v_flex()
+                            .id(SharedString::from(format!("context-msg-{}", msg.id)))
+                            .test_support()
+                            .gap_1()
+                            .p_2()
+                            .rounded(theme.radius)
+                            .bg(theme.colors.list)
+                            .border_1()
+                            .border_color(theme.border)
+                            .child(head)
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_color(theme.muted_foreground)
+                                    .child(size_label),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.foreground)
+                                    .child(content_text),
+                            );
+                        if is_long {
+                            let toggle_id = msg.id.clone();
+                            card = card
+                                .cursor_pointer()
+                                .hover(|this| this.bg(theme.list_hover))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                    if !this.expanded_context_messages.remove(&toggle_id) {
+                                        this.expanded_context_messages.insert(toggle_id.clone());
+                                    }
+                                    cx.notify();
+                                }))
                                 .child(
-                                    div()
-                                        .text_xs()
-                                        .font_family(theme.mono_font_family.clone())
-                                        .text_color(theme.muted_foreground)
-                                        .child(size_label),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.foreground)
-                                        .child(content_text),
-                                ),
-                        );
+                                    h_flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(div().text_xs().text_color(theme.primary).child(
+                                            if expanded {
+                                                tr.context_collapse
+                                            } else {
+                                                tr.context_expand
+                                            },
+                                        ))
+                                        .child(
+                                            Icon::new(if expanded {
+                                                IconName::ChevronUp
+                                            } else {
+                                                IconName::ChevronDown
+                                            })
+                                            .xsmall()
+                                            .text_color(theme.primary),
+                                        ),
+                                );
+                        }
+                        content = content.child(card);
                     }
                 }
 
@@ -6694,6 +6737,15 @@ mod tests {
                         tokens: 8,
                     },
                     crate::types::ContextMessage {
+                        id: "ctx_long".into(),
+                        role: "tool".into(),
+                        content: "x".repeat(420),
+                        created_at: Some("2026-01-01T00:03:00Z".into()),
+                        hidden: false,
+                        bytes: 420,
+                        tokens: 109,
+                    },
+                    crate::types::ContextMessage {
                         id: "ctx_old".into(),
                         role: "user".into(),
                         content: "hello ui".into(),
@@ -6792,11 +6844,32 @@ mod tests {
             assert!(window.try_find("context-msg-ctx_old").is_some());
             assert!(window.try_find("context-msg-ctx_new").is_some());
             assert!(window.try_find("context-msg-ctx_tool").is_some());
+            assert!(window.try_find("context-msg-ctx_long").is_some());
+            let y_long = window.find("context-msg-ctx_long").bounds().origin.y;
             let y_new = window.find("context-msg-ctx_new").bounds().origin.y;
             let y_tool = window.find("context-msg-ctx_tool").bounds().origin.y;
             let y_old = window.find("context-msg-ctx_old").bounds().origin.y;
-            assert!(y_new < y_tool, "newest message should be first");
+            assert!(y_long < y_new, "newest message should be first");
+            assert!(y_new < y_tool, "messages should be time-descending");
             assert!(y_tool < y_old, "messages should be time-descending");
+
+            // Long context messages are collapsed by default and toggle on click.
+            let collapsed_height = window.find("context-msg-ctx_long").bounds().size.height;
+            let expanded_before = app.read(cx).expanded_context_messages.contains("ctx_long");
+            assert!(!expanded_before);
+            window.click("context-msg-ctx_long", cx);
+            window.render_frame(cx);
+            let expanded_after = app.read(cx).expanded_context_messages.contains("ctx_long");
+            assert!(expanded_after);
+            let expanded_height = window.find("context-msg-ctx_long").bounds().size.height;
+            assert!(
+                expanded_height > collapsed_height,
+                "expanded message should be taller"
+            );
+            window.click("context-msg-ctx_long", cx);
+            window.render_frame(cx);
+            let collapsed_again = app.read(cx).expanded_context_messages.contains("ctx_long");
+            assert!(!collapsed_again);
 
             // Thread actions are folded into a dropdown menu.
             assert!(window.try_find("thread-actions").is_some());
