@@ -69,29 +69,42 @@ pub enum WorkerCommand {
         thread_id: Option<String>,
         text: String,
         model: Option<String>,
+        agent_id: Option<String>,
     },
     CancelRun {
         run_id: String,
     },
-    RefreshSkills,
+    RefreshSkills {
+        agent_id: Option<String>,
+    },
     CreateSkill {
+        agent_id: Option<String>,
         name: String,
         description: String,
         body: String,
     },
     DeleteSkill {
+        agent_id: Option<String>,
         name: String,
     },
-    RefreshMemory,
+    RefreshMemory {
+        agent_id: Option<String>,
+    },
     SearchMemory {
+        agent_id: Option<String>,
         query: String,
     },
     AddMemory {
+        agent_id: Option<String>,
         content: String,
         category: Option<String>,
     },
     DeleteMemory {
+        agent_id: Option<String>,
         id: String,
+    },
+    RefreshMcp {
+        agent_id: Option<String>,
     },
     RefreshAgents,
     CreateAgent {
@@ -261,11 +274,17 @@ pub enum WorkerEvent {
         usage: Option<UsageInfo>,
     },
     Skills {
+        agent_id: Option<String>,
         skills: Vec<SkillInfo>,
     },
     Memory {
+        agent_id: Option<String>,
         items: Vec<MemoryItem>,
         query: Option<String>,
+    },
+    McpServers {
+        agent_id: Option<String>,
+        servers: Vec<McpServerItem>,
     },
     Agents {
         agents: Vec<AgentItem>,
@@ -370,32 +389,87 @@ impl Worker {
         }
     }
 
-    fn load_skills(&self) {
-        let skills: Vec<SkillInfo> = self
-            .skill_store
-            .list()
-            .iter()
-            .map(SkillInfo::from)
-            .collect();
-        self.emit(WorkerEvent::Skills { skills });
+    fn load_skills(&self, agent_id: Option<String>) {
+        let skills: Vec<SkillInfo> = match &agent_id {
+            Some(id) => self
+                .manager
+                .store()
+                .list_agent_skills(id)
+                .unwrap_or_default()
+                .iter()
+                .map(SkillInfo::from)
+                .collect(),
+            None => self
+                .skill_store
+                .list()
+                .iter()
+                .map(SkillInfo::from)
+                .collect(),
+        };
+        self.emit(WorkerEvent::Skills { agent_id, skills });
     }
 
-    fn load_memory(&self, query: Option<String>) {
-        let Some(store) = &self.memory_store else {
-            self.emit(WorkerEvent::Memory {
-                items: Vec::new(),
-                query,
-            });
-            return;
-        };
-        let entries = match &query {
-            Some(q) if !q.trim().is_empty() => store.search(q, 100),
-            _ => store.list(),
+    fn load_memory(&self, query: Option<String>, agent_id: Option<String>) {
+        let items: Vec<MemoryItem> = match &agent_id {
+            Some(id) => {
+                let mut items: Vec<MemoryItem> = self
+                    .manager
+                    .store()
+                    .list_agent_memories(id)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(MemoryItem::from)
+                    .collect();
+                if let Some(q) = query.as_ref().map(|q| q.trim().to_lowercase()) {
+                    if !q.is_empty() {
+                        items.retain(|item| {
+                            let hay = format!(
+                                "{} {}",
+                                item.content.to_lowercase(),
+                                item.category.clone().unwrap_or_default().to_lowercase()
+                            );
+                            hay.contains(&q)
+                        });
+                    }
+                }
+                items
+            }
+            None => match &self.memory_store {
+                Some(store) => match &query {
+                    Some(q) if !q.trim().is_empty() => {
+                        store.search(q, 100).iter().map(MemoryItem::from).collect()
+                    }
+                    _ => store.list().iter().map(MemoryItem::from).collect(),
+                },
+                None => Vec::new(),
+            },
         };
         self.emit(WorkerEvent::Memory {
-            items: entries.iter().map(MemoryItem::from).collect(),
+            agent_id,
+            items,
             query,
         });
+    }
+
+    fn load_mcp(&self, agent_id: Option<String>) {
+        let servers: Vec<McpServerItem> = match &agent_id {
+            Some(id) => self
+                .manager
+                .store()
+                .list_agent_mcp_servers(id)
+                .unwrap_or_default()
+                .iter()
+                .map(McpServerItem::from)
+                .collect(),
+            None => self
+                .config
+                .mcp
+                .servers
+                .iter()
+                .map(McpServerItem::from)
+                .collect(),
+        };
+        self.emit(WorkerEvent::McpServers { agent_id, servers });
     }
 
     fn load_projects(&self) {
@@ -913,8 +987,10 @@ impl Worker {
                 thread_id,
                 text,
                 model,
+                agent_id,
             } => {
-                self.clone().handle_send_message(thread_id, text, model);
+                self.clone()
+                    .handle_send_message(thread_id, text, model, agent_id);
             }
             WorkerCommand::CancelRun { run_id } => {
                 if let Err(e) = self.manager.cancel_run(&run_id) {
@@ -923,21 +999,15 @@ impl Worker {
                     });
                 }
             }
-            WorkerCommand::RefreshSkills => self.load_skills(),
+            WorkerCommand::RefreshSkills { agent_id } => self.load_skills(agent_id),
             WorkerCommand::CreateSkill {
+                agent_id,
                 name,
                 description,
                 body,
             } => {
-                let skill = match normalize_skill_name(&name) {
-                    Ok(n) => Skill {
-                        name: n,
-                        description,
-                        body,
-                        allowed_tools: Vec::new(),
-                        metadata: json!({}),
-                        path: None,
-                    },
+                let name = match normalize_skill_name(&name) {
+                    Ok(n) => n,
                     Err(e) => {
                         self.emit(WorkerEvent::Error {
                             message: e.to_string(),
@@ -945,49 +1015,96 @@ impl Worker {
                         return;
                     }
                 };
-                match self.skill_store.create(&skill) {
-                    Ok(_) => self.load_skills(),
-                    Err(e) => self.emit(WorkerEvent::Error {
-                        message: e.to_string(),
-                    }),
-                }
-            }
-            WorkerCommand::DeleteSkill { name } => match self.skill_store.delete(&name) {
-                Ok(()) => self.load_skills(),
-                Err(e) => self.emit(WorkerEvent::Error {
-                    message: e.to_string(),
-                }),
-            },
-            WorkerCommand::RefreshMemory => self.load_memory(None),
-            WorkerCommand::SearchMemory { query } => self.load_memory(Some(query)),
-            WorkerCommand::AddMemory { content, category } => {
-                let Some(store) = &self.memory_store else {
-                    self.emit(WorkerEvent::Error {
-                        message: "memory is disabled".into(),
-                    });
-                    return;
+                let result = match &agent_id {
+                    Some(id) => self
+                        .manager
+                        .store()
+                        .create_agent_skill(id, &name, &description, &body, &[])
+                        .map(|_| ()),
+                    None => {
+                        let skill = Skill {
+                            name,
+                            description,
+                            body,
+                            allowed_tools: Vec::new(),
+                            metadata: json!({}),
+                            path: None,
+                        };
+                        self.skill_store.create(&skill).map(|_| ())
+                    }
                 };
-                match store.add(&content, category) {
-                    Ok(_) => self.load_memory(None),
+                match result {
+                    Ok(()) => self.load_skills(agent_id),
                     Err(e) => self.emit(WorkerEvent::Error {
                         message: e.to_string(),
                     }),
                 }
             }
-            WorkerCommand::DeleteMemory { id } => {
-                let Some(store) = &self.memory_store else {
-                    self.emit(WorkerEvent::Error {
-                        message: "memory is disabled".into(),
-                    });
-                    return;
+            WorkerCommand::DeleteSkill { agent_id, name } => {
+                let result = match &agent_id {
+                    Some(id) => self.manager.store().delete_agent_skill(id, &name),
+                    None => self.skill_store.delete(&name),
                 };
-                match store.delete(&id) {
-                    Ok(()) => self.load_memory(None),
+                match result {
+                    Ok(()) => self.load_skills(agent_id),
                     Err(e) => self.emit(WorkerEvent::Error {
                         message: e.to_string(),
                     }),
                 }
             }
+            WorkerCommand::RefreshMemory { agent_id } => self.load_memory(None, agent_id),
+            WorkerCommand::SearchMemory { agent_id, query } => {
+                self.load_memory(Some(query), agent_id)
+            }
+            WorkerCommand::AddMemory {
+                agent_id,
+                content,
+                category,
+            } => {
+                let result = match &agent_id {
+                    Some(id) => self
+                        .manager
+                        .store()
+                        .add_agent_memory(id, &content, category)
+                        .map(|_| ()),
+                    None => {
+                        let Some(store) = &self.memory_store else {
+                            self.emit(WorkerEvent::Error {
+                                message: "memory is disabled".into(),
+                            });
+                            return;
+                        };
+                        store.add(&content, category).map(|_| ())
+                    }
+                };
+                match result {
+                    Ok(()) => self.load_memory(None, agent_id),
+                    Err(e) => self.emit(WorkerEvent::Error {
+                        message: e.to_string(),
+                    }),
+                }
+            }
+            WorkerCommand::DeleteMemory { agent_id, id } => {
+                let result = match &agent_id {
+                    Some(aid) => self.manager.store().delete_agent_memory(aid, &id),
+                    None => {
+                        let Some(store) = &self.memory_store else {
+                            self.emit(WorkerEvent::Error {
+                                message: "memory is disabled".into(),
+                            });
+                            return;
+                        };
+                        store.delete(&id)
+                    }
+                };
+                match result {
+                    Ok(()) => self.load_memory(None, agent_id),
+                    Err(e) => self.emit(WorkerEvent::Error {
+                        message: e.to_string(),
+                    }),
+                }
+            }
+            WorkerCommand::RefreshMcp { agent_id } => self.load_mcp(agent_id),
             WorkerCommand::RefreshAgents => self.load_agents(),
             WorkerCommand::CreateAgent {
                 name,
@@ -1137,6 +1254,7 @@ impl Worker {
         thread_id: Option<String>,
         text: String,
         model: Option<String>,
+        agent_id: Option<String>,
     ) {
         let text = text.trim().to_string();
         if text.is_empty() {
@@ -1145,7 +1263,13 @@ impl Worker {
         let was_new_thread = thread_id.is_none();
         let thread = match thread_id {
             Some(id) => self.manager.store().get_thread(&id),
-            None => self.manager.create_thread(NewThread::default()),
+            None => self.manager.create_thread(NewThread {
+                metadata: json!({
+                    "agent_id": agent_id
+                        .unwrap_or_else(|| mortenx_runtime::BUILTIN_AGENT_ID.to_string())
+                }),
+                ..Default::default()
+            }),
         };
         let thread = match thread {
             Ok(t) => t,
@@ -1610,8 +1734,9 @@ async fn worker_main(
         db_path: db_path.display().to_string(),
     });
     worker.load_threads();
-    worker.load_skills();
-    worker.load_memory(None);
+    worker.load_skills(None);
+    worker.load_memory(None, None);
+    worker.load_mcp(None);
     worker.load_projects();
     worker.load_agents();
     let _scheduler = if config.scheduler.enabled {
@@ -1776,6 +1901,7 @@ default_model: "mock"
             thread_id: None,
             text: "hello desktop".into(),
             model: None,
+            agent_id: None,
         });
         let mut transcripts: Vec<Vec<UiMessage>> = Vec::new();
         let mut title: Option<String> = None;
@@ -1871,30 +1997,33 @@ default_model: "mock"
 
         // Skills create/list/delete
         let _ = commands.unbounded_send(WorkerCommand::CreateSkill {
+            agent_id: None,
             name: "Research".into(),
             description: "Deep research".into(),
             body: "Step 1".into(),
         });
         let ev = wait_for(
             &mut events,
-            |ev| matches!(ev, WorkerEvent::Skills { skills } if !skills.is_empty()),
+            |ev| matches!(ev, WorkerEvent::Skills { skills, .. } if !skills.is_empty()),
         )
         .await;
-        if let WorkerEvent::Skills { skills } = ev {
+        if let WorkerEvent::Skills { skills, .. } = ev {
             assert_eq!(skills[0].name, "research");
             assert_eq!(skills[0].body, "Step 1");
         }
         let _ = commands.unbounded_send(WorkerCommand::DeleteSkill {
+            agent_id: None,
             name: "research".into(),
         });
         let _ = wait_for(
             &mut events,
-            |ev| matches!(ev, WorkerEvent::Skills { skills } if skills.is_empty()),
+            |ev| matches!(ev, WorkerEvent::Skills { skills, .. } if skills.is_empty()),
         )
         .await;
 
         // Memory add/search/delete
         let _ = commands.unbounded_send(WorkerCommand::AddMemory {
+            agent_id: None,
             content: "User likes Rust".into(),
             category: Some("pref".into()),
         });
@@ -1910,20 +2039,24 @@ default_model: "mock"
             unreachable!()
         };
         let _ = commands.unbounded_send(WorkerCommand::SearchMemory {
+            agent_id: None,
             query: "rust".into(),
         });
         let ev = wait_for(&mut events, |ev| {
             matches!(ev, WorkerEvent::Memory { query: Some(_), .. })
         })
         .await;
-        if let WorkerEvent::Memory { items, query } = ev {
+        if let WorkerEvent::Memory { items, query, .. } = ev {
             assert_eq!(query.as_deref(), Some("rust"));
             assert_eq!(items.len(), 1);
         }
-        let _ = commands.unbounded_send(WorkerCommand::DeleteMemory { id: mem_id });
+        let _ = commands.unbounded_send(WorkerCommand::DeleteMemory {
+            agent_id: None,
+            id: mem_id,
+        });
         let _ = wait_for(
             &mut events,
-            |ev| matches!(ev, WorkerEvent::Memory { items, query: None } if items.is_empty()),
+            |ev| matches!(ev, WorkerEvent::Memory { items, query: None, .. } if items.is_empty()),
         )
         .await;
 
@@ -2053,6 +2186,80 @@ default_model: "mock"
     }
 
     #[tokio::test]
+    async fn bridge_scopes_agent_resources_by_agent() {
+        let dir = tempfile::tempdir().unwrap();
+        let Bridge {
+            commands,
+            mut events,
+        } = Bridge::spawn(mock_config(), dir.path().to_path_buf());
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Ready { .. })).await;
+
+        let _ = commands.unbounded_send(WorkerCommand::CreateAgent {
+            name: "Scoped".into(),
+            description: String::new(),
+            kind: "managed".into(),
+            config: json!({}),
+        });
+        let ev = wait_for(
+            &mut events,
+            |ev| matches!(ev, WorkerEvent::Agents { agents } if agents.iter().any(|a| a.name == "Scoped")),
+        )
+        .await;
+        let agent_id = if let WorkerEvent::Agents { agents } = ev {
+            agents.into_iter().find(|a| a.name == "Scoped").unwrap().id
+        } else {
+            unreachable!()
+        };
+
+        let _ = commands.unbounded_send(WorkerCommand::CreateSkill {
+            agent_id: Some(agent_id.clone()),
+            name: "Scoped-Skill".into(),
+            description: "only here".into(),
+            body: "body".into(),
+        });
+        let ev = wait_for(
+            &mut events,
+            |ev| matches!(ev, WorkerEvent::Skills { agent_id: Some(id), skills } if id == &agent_id && !skills.is_empty()),
+        )
+        .await;
+        if let WorkerEvent::Skills { skills, .. } = ev {
+            assert_eq!(skills[0].name, "scoped-skill");
+        }
+        let _ = commands.unbounded_send(WorkerCommand::RefreshSkills { agent_id: None });
+        let _ = wait_for(
+            &mut events,
+            |ev| matches!(ev, WorkerEvent::Skills { agent_id: None, skills } if skills.is_empty()),
+        )
+        .await;
+
+        let _ = commands.unbounded_send(WorkerCommand::AddMemory {
+            agent_id: Some(agent_id.clone()),
+            content: "agent-only memory".into(),
+            category: None,
+        });
+        let _ = wait_for(
+            &mut events,
+            |ev| matches!(ev, WorkerEvent::Memory { agent_id: Some(id), items, .. } if id == &agent_id && items.len() == 1),
+        )
+        .await;
+        let _ = commands.unbounded_send(WorkerCommand::RefreshMemory { agent_id: None });
+        let _ = wait_for(
+            &mut events,
+            |ev| matches!(ev, WorkerEvent::Memory { agent_id: None, items, .. } if items.is_empty()),
+        )
+        .await;
+
+        let _ = commands.unbounded_send(WorkerCommand::RefreshMcp {
+            agent_id: Some(agent_id.clone()),
+        });
+        let _ = wait_for(
+            &mut events,
+            |ev| matches!(ev, WorkerEvent::McpServers { agent_id: Some(id), servers } if id == &agent_id && servers.is_empty()),
+        )
+        .await;
+    }
+
+    #[tokio::test]
     async fn bridge_manages_agents_crud() {
         let dir = tempfile::tempdir().unwrap();
         let Bridge {
@@ -2138,6 +2345,7 @@ default_model: "mock"
             thread_id: Some(thread_id.clone()),
             text: "hello needle".into(),
             model: None,
+            agent_id: None,
         });
         let _ = wait_for(&mut events, |ev| {
             matches!(ev, WorkerEvent::RunFinished { .. })

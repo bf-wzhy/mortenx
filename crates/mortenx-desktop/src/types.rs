@@ -177,6 +177,7 @@ pub struct ThreadSummary {
     pub id: String,
     pub title: String,
     pub project_id: Option<String>,
+    pub agent_id: Option<String>,
     pub updated_at: String,
     pub created_at: String,
 }
@@ -191,6 +192,11 @@ impl From<&mortenx_runtime::ThreadRecord> for ThreadSummary {
                 .filter(|s| !s.trim().is_empty())
                 .unwrap_or_else(|| "New Conversation".into()),
             project_id: t.project_id.clone(),
+            agent_id: t
+                .metadata
+                .get("agent_id")
+                .and_then(|v| v.as_str())
+                .map(String::from),
             updated_at: t.updated_at.clone(),
             created_at: t.created_at.clone(),
         }
@@ -222,6 +228,17 @@ impl From<&mortenx_harness::Skill> for SkillInfo {
     }
 }
 
+impl From<&mortenx_runtime::AgentSkillRecord> for SkillInfo {
+    fn from(s: &mortenx_runtime::AgentSkillRecord) -> Self {
+        Self {
+            name: s.name.clone(),
+            description: s.description.clone(),
+            body: s.body.clone(),
+            allowed_tools: s.allowed_tools.clone(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MemoryItem {
     pub id: String,
@@ -237,6 +254,54 @@ impl From<&mortenx_harness::MemoryEntry> for MemoryItem {
             content: e.content.clone(),
             category: e.category.clone(),
             created_at: e.created_at.clone(),
+        }
+    }
+}
+
+impl From<&mortenx_runtime::AgentMemoryRecord> for MemoryItem {
+    fn from(e: &mortenx_runtime::AgentMemoryRecord) -> Self {
+        Self {
+            id: e.id.clone(),
+            content: e.content.clone(),
+            category: e.category.clone(),
+            created_at: e.created_at.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpServerItem {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: Vec<String>,
+    pub enabled: bool,
+}
+
+impl From<&mortenx_core::config::McpServerConfig> for McpServerItem {
+    fn from(s: &mortenx_core::config::McpServerConfig) -> Self {
+        let mut env: Vec<String> = s.env.keys().cloned().collect();
+        env.sort();
+        Self {
+            name: s.name.clone(),
+            command: s.command.clone(),
+            args: s.args.clone(),
+            env,
+            enabled: s.enabled,
+        }
+    }
+}
+
+impl From<&mortenx_runtime::AgentMcpRecord> for McpServerItem {
+    fn from(s: &mortenx_runtime::AgentMcpRecord) -> Self {
+        let mut env: Vec<String> = s.env.keys().cloned().collect();
+        env.sort();
+        Self {
+            name: s.name.clone(),
+            command: s.command.clone(),
+            args: s.args.clone(),
+            env,
+            enabled: s.enabled,
         }
     }
 }

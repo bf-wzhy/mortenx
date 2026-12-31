@@ -159,6 +159,7 @@ pub struct MortenxApp {
     selected_skill: Option<SkillInfo>,
 
     memories: Vec<MemoryItem>,
+    mcp_servers: Vec<McpServerItem>,
     memory_query: Entity<InputState>,
     memory_query_text: String,
     memory_input: Entity<InputState>,
@@ -335,8 +336,9 @@ impl MortenxApp {
                 if matches!(event, InputEvent::Change) {
                     let query = this.memory_query.read(cx).value().trim().to_string();
                     this.memory_query_text = query.clone();
+                    let agent_id = this.agent_scope_id();
                     this.commands
-                        .unbounded_send(WorkerCommand::SearchMemory { query })
+                        .unbounded_send(WorkerCommand::SearchMemory { agent_id, query })
                         .ok();
                     cx.notify();
                 }
@@ -460,6 +462,7 @@ impl MortenxApp {
             show_skill_form: false,
             selected_skill: None,
             memories: Vec::new(),
+            mcp_servers: Vec::new(),
             memory_query,
             memory_query_text: String::new(),
             memory_input,
@@ -798,18 +801,32 @@ impl MortenxApp {
                     self.activity.push(entry);
                 }
             }
-            WorkerEvent::Skills { skills } => {
-                if let Some(selected) = &self.selected_skill {
-                    self.selected_skill = skills.iter().find(|s| s.name == selected.name).cloned();
+            WorkerEvent::Skills { agent_id, skills } => {
+                if agent_id == self.agent_scope_id() {
+                    if let Some(selected) = &self.selected_skill {
+                        self.selected_skill =
+                            skills.iter().find(|s| s.name == selected.name).cloned();
+                    }
+                    self.skills = skills;
                 }
-                self.skills = skills;
             }
-            WorkerEvent::Memory { items, query } => {
-                let current_query = self.memory_query_text.trim().to_string();
-                match query {
-                    None => self.memories = items,
-                    Some(q) if q == current_query => self.memories = items,
-                    Some(_) => {}
+            WorkerEvent::Memory {
+                agent_id,
+                items,
+                query,
+            } => {
+                if agent_id == self.agent_scope_id() {
+                    let current_query = self.memory_query_text.trim().to_string();
+                    match query {
+                        None => self.memories = items,
+                        Some(q) if q == current_query => self.memories = items,
+                        Some(_) => {}
+                    }
+                }
+            }
+            WorkerEvent::McpServers { agent_id, servers } => {
+                if agent_id == self.agent_scope_id() {
+                    self.mcp_servers = servers;
                 }
             }
             WorkerEvent::Agents { agents } => {
@@ -839,6 +856,9 @@ impl MortenxApp {
                         .find(|a| a.is_builtin)
                         .or_else(|| self.agents.first())
                         .map(|a| a.id.clone());
+                    if self.nav_plane == NavPlane::Agents {
+                        self.refresh_scope_resources(cx);
+                    }
                 }
             }
             WorkerEvent::Projects { projects } => {
@@ -915,6 +935,7 @@ impl MortenxApp {
 
     fn start_chat_with_agent(&mut self, agent: AgentItem, cx: &mut Context<Self>) {
         self.active_agent_id = Some(agent.id.clone());
+        self.selected_agent_id = Some(agent.id.clone());
         self.active_agent_name = Some(display_agent_name(&agent, messages(self.lang)));
         self.reset_conversation();
         self.sidebar_view = SidebarView::Agent;
@@ -1375,11 +1396,15 @@ impl MortenxApp {
         self.run_status = "starting".into();
         self.run_started_at = Some(Instant::now());
         let model = self.selected_model().map(|m| m.name.clone());
+        let agent_id = self
+            .agent_scope_id()
+            .or_else(|| self.active_agent_id.clone());
         self.commands
             .unbounded_send(WorkerCommand::SendMessage {
                 thread_id: self.active_thread_id.clone(),
                 text,
                 model,
+                agent_id,
             })
             .ok();
         self.message_scroll.scroll_to_bottom();
@@ -1405,8 +1430,10 @@ impl MortenxApp {
             cx.notify();
             return;
         }
+        let agent_id = self.agent_scope_id();
         self.commands
             .unbounded_send(WorkerCommand::CreateSkill {
+                agent_id,
                 name,
                 description,
                 body,
@@ -1426,8 +1453,10 @@ impl MortenxApp {
             return;
         }
         let category = self.memory_category.read(cx).value().trim().to_string();
+        let agent_id = self.agent_scope_id();
         self.commands
             .unbounded_send(WorkerCommand::AddMemory {
+                agent_id,
                 content,
                 category: if category.is_empty() {
                     None
@@ -1574,6 +1603,65 @@ impl MortenxApp {
 
     // ------------------------- Rendering -------------------------
 
+    fn agent_scope_id(&self) -> Option<String> {
+        if self.nav_plane == NavPlane::Agents {
+            self.selected_agent_id.clone()
+        } else {
+            None
+        }
+    }
+
+    fn refresh_scope_resources(&mut self, cx: &mut Context<Self>) {
+        let scope = self.agent_scope_id();
+        let _ = self.commands.unbounded_send(WorkerCommand::RefreshSkills {
+            agent_id: scope.clone(),
+        });
+        let _ = self.commands.unbounded_send(WorkerCommand::RefreshMemory {
+            agent_id: scope.clone(),
+        });
+        let _ = self
+            .commands
+            .unbounded_send(WorkerCommand::RefreshMcp { agent_id: scope });
+        let _ = self.commands.unbounded_send(WorkerCommand::RefreshThreads);
+        cx.notify();
+    }
+
+    fn select_agent_tab(&mut self, tab: AgentTab, cx: &mut Context<Self>) {
+        if self.nav_plane == NavPlane::Agents {
+            self.agent_tab = tab;
+            self.error_banner = None;
+            let scope = self.agent_scope_id();
+            match tab {
+                AgentTab::Agents => {
+                    let _ = self.commands.unbounded_send(WorkerCommand::RefreshAgents);
+                    self.refresh_scope_resources(cx);
+                }
+                AgentTab::Skills => {
+                    let _ = self
+                        .commands
+                        .unbounded_send(WorkerCommand::RefreshSkills { agent_id: scope });
+                }
+                AgentTab::Memory => {
+                    self.memory_query_text.clear();
+                    let _ = self
+                        .commands
+                        .unbounded_send(WorkerCommand::RefreshMemory { agent_id: scope });
+                }
+                AgentTab::Mcp => {
+                    let _ = self
+                        .commands
+                        .unbounded_send(WorkerCommand::RefreshMcp { agent_id: scope });
+                }
+                AgentTab::Sessions => {
+                    let _ = self.commands.unbounded_send(WorkerCommand::RefreshThreads);
+                }
+            }
+            cx.notify();
+        } else {
+            self.open_agent_tab(tab, cx);
+        }
+    }
+
     fn open_agent_tab(&mut self, tab: AgentTab, cx: &mut Context<Self>) {
         self.sidebar_view = SidebarView::Agent;
         self.agent_tab = tab;
@@ -1583,20 +1671,32 @@ impl MortenxApp {
             AgentTab::Skills | AgentTab::Memory | AgentTab::Mcp => NavPlane::Control,
         };
         self.error_banner = None;
+        let scope = self.agent_scope_id();
         match tab {
             AgentTab::Agents => {
                 let _ = self.commands.unbounded_send(WorkerCommand::RefreshAgents);
             }
             AgentTab::Skills => {
-                let _ = self.commands.unbounded_send(WorkerCommand::RefreshSkills);
+                let _ = self
+                    .commands
+                    .unbounded_send(WorkerCommand::RefreshSkills { agent_id: scope });
             }
             AgentTab::Memory => {
-                let _ = self.commands.unbounded_send(WorkerCommand::RefreshMemory);
+                let _ = self
+                    .commands
+                    .unbounded_send(WorkerCommand::RefreshMemory { agent_id: scope });
             }
-            AgentTab::Mcp => {}
+            AgentTab::Mcp => {
+                let _ = self
+                    .commands
+                    .unbounded_send(WorkerCommand::RefreshMcp { agent_id: scope });
+            }
             AgentTab::Sessions => {
                 let _ = self.commands.unbounded_send(WorkerCommand::RefreshThreads);
             }
+        }
+        if self.nav_plane == NavPlane::Agents {
+            self.refresh_scope_resources(cx);
         }
         cx.notify();
     }
@@ -1613,7 +1713,15 @@ impl MortenxApp {
                 self.agent_tab = AgentTab::Skills;
                 self.nav_plane = NavPlane::Control;
                 self.error_banner = None;
-                let _ = self.commands.unbounded_send(WorkerCommand::RefreshSkills);
+                let _ = self
+                    .commands
+                    .unbounded_send(WorkerCommand::RefreshSkills { agent_id: None });
+                let _ = self
+                    .commands
+                    .unbounded_send(WorkerCommand::RefreshMemory { agent_id: None });
+                let _ = self
+                    .commands
+                    .unbounded_send(WorkerCommand::RefreshMcp { agent_id: None });
                 cx.notify();
             }
             NavPlane::Projects => {
@@ -1684,7 +1792,9 @@ impl MortenxApp {
     }
 
     fn is_chat_view(&self) -> bool {
-        self.sidebar_view == SidebarView::Agent && self.agent_tab == AgentTab::Sessions
+        self.nav_plane == NavPlane::Data
+            && self.sidebar_view == SidebarView::Agent
+            && self.agent_tab == AgentTab::Sessions
     }
 
     fn nav_items_for_plane(
@@ -2146,7 +2256,8 @@ impl MortenxApp {
                     .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
                         this.selected_agent_id = Some(aid.clone());
                         this.show_agent_form = false;
-                        cx.notify();
+                        this.memory_query_text.clear();
+                        this.refresh_scope_resources(cx);
                     }))
                     .child(Icon::new(icon).small().text_color(if is_selected {
                         row_fg
@@ -3983,11 +4094,14 @@ impl MortenxApp {
                     })
                     .on_click(cx.listener(|this, _, _window, cx| match this.right_tab {
                         RightTab::Agent => {
+                            let scope = this.agent_scope_id();
                             this.commands
-                                .unbounded_send(WorkerCommand::RefreshSkills)
+                                .unbounded_send(WorkerCommand::RefreshSkills {
+                                    agent_id: scope.clone(),
+                                })
                                 .ok();
                             this.commands
-                                .unbounded_send(WorkerCommand::RefreshMemory)
+                                .unbounded_send(WorkerCommand::RefreshMemory { agent_id: scope })
                                 .ok();
                             cx.notify();
                         }
@@ -4796,8 +4910,8 @@ impl MortenxApp {
                         ),
                 );
 
-                let enabled_mcp = self.config.mcp.servers.iter().filter(|s| s.enabled).count();
-                let total_mcp = self.config.mcp.servers.len();
+                let enabled_mcp = self.mcp_servers.iter().filter(|s| s.enabled).count();
+                let total_mcp = self.mcp_servers.len();
                 let mut resources = v_flex()
                     .gap_2()
                     .p_3()
@@ -5003,7 +5117,7 @@ impl MortenxApp {
                     .icon(IconName::Bot)
                     .label(tr.agent_tab_agents)
                     .on_click(cx.listener(|this, _, _window, cx| {
-                        this.open_agent_tab(AgentTab::Agents, cx);
+                        this.select_agent_tab(AgentTab::Agents, cx);
                     })),
             )
             .child(
@@ -5014,7 +5128,7 @@ impl MortenxApp {
                     .icon(IconName::BookOpen)
                     .label(tr.nav_skills)
                     .on_click(cx.listener(|this, _, _window, cx| {
-                        this.open_agent_tab(AgentTab::Skills, cx);
+                        this.select_agent_tab(AgentTab::Skills, cx);
                     })),
             )
             .child(
@@ -5025,7 +5139,7 @@ impl MortenxApp {
                     .icon(IconName::MemoryStick)
                     .label(tr.nav_memory)
                     .on_click(cx.listener(|this, _, _window, cx| {
-                        this.open_agent_tab(AgentTab::Memory, cx);
+                        this.select_agent_tab(AgentTab::Memory, cx);
                     })),
             )
             .child(
@@ -5036,7 +5150,7 @@ impl MortenxApp {
                     .icon(IconName::SquareTerminal)
                     .label("MCP")
                     .on_click(cx.listener(|this, _, _window, cx| {
-                        this.open_agent_tab(AgentTab::Mcp, cx);
+                        this.select_agent_tab(AgentTab::Mcp, cx);
                     })),
             )
             .child(
@@ -5047,7 +5161,7 @@ impl MortenxApp {
                     .icon(IconName::Inbox)
                     .label(tr.agent_tab_sessions)
                     .on_click(cx.listener(|this, _, _window, cx| {
-                        this.open_agent_tab(AgentTab::Sessions, cx);
+                        this.select_agent_tab(AgentTab::Sessions, cx);
                     })),
             );
 
@@ -5060,6 +5174,25 @@ impl MortenxApp {
         );
 
         if active == AgentTab::Sessions {
+            if self.nav_plane == NavPlane::Agents {
+                let body = self.render_agent_sessions_body(cx);
+                return v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .child(header)
+                    .child(
+                        div()
+                            .id("agent-scroll")
+                            .flex_1()
+                            .min_h_0()
+                            .overflow_y_scrollbar()
+                            .child(h_flex().w_full().justify_center().child(
+                                v_flex().w_full().max_w(px(1040.)).gap_4().p_6().child(body),
+                            )),
+                    )
+                    .into_any_element();
+            }
             return self.render_chat(cx);
         }
 
@@ -5103,8 +5236,9 @@ impl MortenxApp {
                             .tooltip(tr.refresh_skills)
                             .accessibility_label(tr.refresh_skills)
                             .on_click(cx.listener(|this, _, _window, cx| {
+                                let agent_id = this.agent_scope_id();
                                 this.commands
-                                    .unbounded_send(WorkerCommand::RefreshSkills)
+                                    .unbounded_send(WorkerCommand::RefreshSkills { agent_id })
                                     .ok();
                                 cx.notify();
                             })),
@@ -5132,15 +5266,33 @@ impl MortenxApp {
                         .accessibility_label(tr.refresh_memories)
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.memory_query_text.clear();
+                            let agent_id = this.agent_scope_id();
                             this.commands
-                                .unbounded_send(WorkerCommand::RefreshMemory)
+                                .unbounded_send(WorkerCommand::RefreshMemory { agent_id })
                                 .ok();
                             cx.notify();
                         })),
                 );
                 true
             }
-            AgentTab::Mcp => false,
+            AgentTab::Mcp => {
+                actions = actions.child(
+                    Button::new("refresh-mcp")
+                        .ghost()
+                        .small()
+                        .icon(IconName::RefreshCw)
+                        .tooltip(tr.refresh_mcp)
+                        .accessibility_label(tr.refresh_mcp)
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            let agent_id = this.agent_scope_id();
+                            this.commands
+                                .unbounded_send(WorkerCommand::RefreshMcp { agent_id })
+                                .ok();
+                            cx.notify();
+                        })),
+                );
+                true
+            }
             AgentTab::Sessions => unreachable!(),
         };
 
@@ -5250,6 +5402,130 @@ impl MortenxApp {
                     ),
             )
             .into_any_element()
+    }
+
+    fn render_agent_sessions_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let selected = self
+            .selected_agent_id
+            .as_ref()
+            .and_then(|id| self.agents.iter().find(|a| &a.id == id).cloned());
+        let Some(agent) = selected else {
+            return self.empty_state(
+                IconName::Inbox,
+                tr.agent_select_hint,
+                tr.agent_sessions_hint,
+                cx,
+            );
+        };
+        let is_builtin = agent.is_builtin;
+        let threads: Vec<ThreadSummary> = self
+            .threads
+            .iter()
+            .filter(|t| match t.agent_id.as_deref() {
+                Some(id) => id == agent.id.as_str(),
+                None => is_builtin,
+            })
+            .cloned()
+            .collect();
+        let mut body = v_flex().w_full().gap_3();
+        let agent_for_new = agent.clone();
+        body = body.child(
+            h_flex()
+                .w_full()
+                .items_center()
+                .justify_between()
+                .gap_3()
+                .child(
+                    v_flex()
+                        .min_w_0()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                                .child(display_agent_name(&agent, tr)),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(tr.agent_sessions_hint),
+                        ),
+                )
+                .child(
+                    Button::new("agent-sessions-new")
+                        .primary()
+                        .small()
+                        .icon(IconName::Plus)
+                        .label(tr.new_chat)
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            this.start_chat_with_agent(agent_for_new.clone(), cx);
+                        })),
+                ),
+        );
+        if threads.is_empty() {
+            body = body.child(self.empty_state(
+                IconName::Inbox,
+                tr.no_conversations,
+                tr.agent_sessions_hint,
+                cx,
+            ));
+            return body.into_any_element();
+        }
+        for thread in threads {
+            let tid = thread.id.clone();
+            body = body.child(
+                h_flex()
+                    .id(SharedString::from(format!("agent-session-{}", thread.id)))
+                    .test_support()
+                    .role(Role::Button)
+                    .w_full()
+                    .items_center()
+                    .gap_3()
+                    .px_3()
+                    .py_2p5()
+                    .rounded(theme.radius_lg)
+                    .bg(theme.colors.list)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_xs()
+                    .cursor_pointer()
+                    .hover(|this| this.bg(theme.list_hover))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.select_thread(tid.clone(), cx);
+                    }))
+                    .child(Icon::new(IconName::Inbox).small().text_color(theme.primary))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(theme.foreground)
+                                    .text_ellipsis()
+                                    .child(display_thread_title(&thread.title, tr)),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(short_time(&thread.updated_at)),
+                            ),
+                    )
+                    .child(
+                        Icon::new(IconName::ChevronRight)
+                            .small()
+                            .text_color(theme.muted_foreground),
+                    ),
+            );
+        }
+        body.into_any_element()
     }
 
     fn render_agents_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -5786,18 +6062,23 @@ impl MortenxApp {
     fn render_mcp_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let tr = messages(self.lang);
-        let servers = self.config.mcp.servers.clone();
+        let servers = self.mcp_servers.clone();
+        let scoped = self.nav_plane == NavPlane::Agents && self.selected_agent_id.is_some();
         let mut body = v_flex().w_full().gap_3();
         if servers.is_empty() {
             body = body.child(self.empty_state(
                 IconName::SquareTerminal,
                 tr.no_mcp_servers,
-                tr.no_mcp_servers_detail,
+                if scoped {
+                    tr.agent_no_mcp_detail
+                } else {
+                    tr.no_mcp_servers_detail
+                },
                 cx,
             ));
         } else {
             for server in servers {
-                let mut env_keys: Vec<String> = server.env.keys().cloned().collect();
+                let mut env_keys = server.env.clone();
                 env_keys.sort();
                 let command_line = if server.args.is_empty() {
                     server.command.clone()
@@ -5959,11 +6240,16 @@ impl MortenxApp {
             body = body.child(form);
         }
 
+        let scoped = self.nav_plane == NavPlane::Agents && self.selected_agent_id.is_some();
         if self.skills.is_empty() {
             body = body.child(self.empty_state(
                 IconName::BookOpen,
                 tr.no_skills,
-                tr.no_skills_detail,
+                if scoped {
+                    tr.agent_no_skills_detail
+                } else {
+                    tr.no_skills_detail
+                },
                 cx,
             ));
         } else {
@@ -6057,8 +6343,10 @@ impl MortenxApp {
                             .icon(IconName::Delete)
                             .tooltip(tr.delete_skill)
                             .on_click(cx.listener(move |this, _, _window, cx| {
+                                let agent_id = this.agent_scope_id();
                                 this.commands
                                     .unbounded_send(WorkerCommand::DeleteSkill {
+                                        agent_id,
                                         name: name_for_delete.clone(),
                                     })
                                     .ok();
@@ -6193,11 +6481,16 @@ impl MortenxApp {
             ),
         );
 
+        let scoped = self.nav_plane == NavPlane::Agents && self.selected_agent_id.is_some();
         if self.memories.is_empty() {
             body = body.child(self.empty_state(
                 IconName::MemoryStick,
                 tr.no_memories,
-                tr.no_memories_detail,
+                if scoped {
+                    tr.agent_no_memories_detail
+                } else {
+                    tr.no_memories_detail
+                },
                 cx,
             ));
         } else {
@@ -6260,8 +6553,10 @@ impl MortenxApp {
                                 .icon(IconName::Delete)
                                 .tooltip(tr.delete_memory)
                                 .on_click(cx.listener(move |this, _, _window, cx| {
+                                    let agent_id = this.agent_scope_id();
                                     this.commands
                                         .unbounded_send(WorkerCommand::DeleteMemory {
+                                            agent_id,
                                             id: id.clone(),
                                         })
                                         .ok();
@@ -8710,10 +9005,18 @@ mod tests {
                 db_path: dir.path().join(".mortenx/mortenx.db").display().to_string(),
             },
             WorkerEvent::Threads { threads: vec![] },
-            WorkerEvent::Skills { skills: vec![] },
+            WorkerEvent::Skills {
+                agent_id: None,
+                skills: vec![],
+            },
             WorkerEvent::Memory {
+                agent_id: None,
                 items: vec![],
                 query: None,
+            },
+            WorkerEvent::McpServers {
+                agent_id: None,
+                servers: vec![],
             },
             WorkerEvent::Agents {
                 agents: vec![crate::types::AgentItem {
@@ -8992,6 +9295,7 @@ mod tests {
             id: "thread_ui_test".into(),
             title: "hello ui".into(),
             project_id: None,
+            agent_id: None,
             updated_at: "2026-01-01T00:00:00.000Z".into(),
             created_at: "2026-01-01T00:00:00.000Z".into(),
         };

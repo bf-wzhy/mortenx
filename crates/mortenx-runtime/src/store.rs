@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -82,6 +83,37 @@ CREATE TABLE IF NOT EXISTS agents (
     config_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS agent_skills (
+    agent_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    body TEXT NOT NULL DEFAULT '',
+    allowed_tools_json TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (agent_id, name)
+);
+CREATE TABLE IF NOT EXISTS agent_memories (
+    id TEXT PRIMARY KEY,
+    agent_id TEXT NOT NULL,
+    content TEXT NOT NULL,
+    category TEXT,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_agent_memories_agent
+    ON agent_memories(agent_id, updated_at);
+CREATE TABLE IF NOT EXISTS agent_mcp_servers (
+    agent_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    command TEXT NOT NULL,
+    args_json TEXT NOT NULL DEFAULT '[]',
+    env_json TEXT NOT NULL DEFAULT '{}',
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (agent_id, name)
 );
 CREATE TABLE IF NOT EXISTS project_documents (
     id TEXT PRIMARY KEY,
@@ -193,6 +225,42 @@ pub struct AgentRecord {
     pub description: String,
     pub kind: String,
     pub config: Value,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Per-agent skill record.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct AgentSkillRecord {
+    pub agent_id: String,
+    pub name: String,
+    pub description: String,
+    pub body: String,
+    pub allowed_tools: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Per-agent memory record.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentMemoryRecord {
+    pub id: String,
+    pub agent_id: String,
+    pub content: String,
+    pub category: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Per-agent MCP server record.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AgentMcpRecord {
+    pub agent_id: String,
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub env: HashMap<String, String>,
+    pub enabled: bool,
     pub created_at: String,
     pub updated_at: String,
 }
@@ -1007,6 +1075,298 @@ impl SqliteStore {
             .map_err(|e| MortenxError::Storage(e.to_string()))?;
         if changed == 0 {
             return Err(MortenxError::NotFound(format!("agent `{id}`")));
+        }
+        conn.execute("DELETE FROM agent_skills WHERE agent_id = ?1", params![id])
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        conn.execute(
+            "DELETE FROM agent_memories WHERE agent_id = ?1",
+            params![id],
+        )
+        .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        conn.execute(
+            "DELETE FROM agent_mcp_servers WHERE agent_id = ?1",
+            params![id],
+        )
+        .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        conn.execute(
+            "DELETE FROM project_agents WHERE agent_id = ?1",
+            params![id],
+        )
+        .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    // ------------------------- Agent resources -------------------------
+
+    pub fn list_agent_skills(&self, agent_id: &str) -> Result<Vec<AgentSkillRecord>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT agent_id, name, description, body, allowed_tools_json, created_at, updated_at
+                 FROM agent_skills WHERE agent_id = ?1 ORDER BY name",
+            )
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![agent_id], |row| {
+                let allowed_json: String = row.get(4)?;
+                let allowed_tools = serde_json::from_str(&allowed_json).unwrap_or_default();
+                Ok(AgentSkillRecord {
+                    agent_id: row.get(0)?,
+                    name: row.get(1)?,
+                    description: row.get(2)?,
+                    body: row.get(3)?,
+                    allowed_tools,
+                    created_at: row.get(5)?,
+                    updated_at: row.get(6)?,
+                })
+            })
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| MortenxError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn create_agent_skill(
+        &self,
+        agent_id: &str,
+        name: &str,
+        description: &str,
+        body: &str,
+        allowed_tools: &[String],
+    ) -> Result<AgentSkillRecord> {
+        if self
+            .list_agent_skills(agent_id)?
+            .iter()
+            .any(|s| s.name == name)
+        {
+            return Err(MortenxError::Conflict(format!(
+                "skill `{name}` already exists for agent `{agent_id}`"
+            )));
+        }
+        let now = now_rfc3339();
+        let record = AgentSkillRecord {
+            agent_id: agent_id.to_string(),
+            name: name.to_string(),
+            description: description.to_string(),
+            body: body.to_string(),
+            allowed_tools: allowed_tools.to_vec(),
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        let tools_json = serde_json::to_string(&record.allowed_tools)
+            .map_err(|e| MortenxError::Internal(e.to_string()))?;
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO agent_skills (agent_id, name, description, body, allowed_tools_json, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                record.agent_id,
+                record.name,
+                record.description,
+                record.body,
+                tools_json,
+                record.created_at,
+                record.updated_at
+            ],
+        )
+        .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        Ok(record)
+    }
+
+    pub fn delete_agent_skill(&self, agent_id: &str, name: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        let changed = conn
+            .execute(
+                "DELETE FROM agent_skills WHERE agent_id = ?1 AND name = ?2",
+                params![agent_id, name],
+            )
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        if changed == 0 {
+            return Err(MortenxError::NotFound(format!("skill `{name}`")));
+        }
+        Ok(())
+    }
+
+    pub fn list_agent_memories(&self, agent_id: &str) -> Result<Vec<AgentMemoryRecord>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, agent_id, content, category, created_at, updated_at
+                 FROM agent_memories WHERE agent_id = ?1 ORDER BY updated_at DESC",
+            )
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![agent_id], |row| {
+                Ok(AgentMemoryRecord {
+                    id: row.get(0)?,
+                    agent_id: row.get(1)?,
+                    content: row.get(2)?,
+                    category: row.get(3)?,
+                    created_at: row.get(4)?,
+                    updated_at: row.get(5)?,
+                })
+            })
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| MortenxError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    pub fn add_agent_memory(
+        &self,
+        agent_id: &str,
+        content: &str,
+        category: Option<String>,
+    ) -> Result<AgentMemoryRecord> {
+        let trimmed = content.trim();
+        if trimmed.is_empty() {
+            return Err(MortenxError::InvalidInput(
+                "memory content must not be empty".into(),
+            ));
+        }
+        let bounded: String = trimmed.chars().take(1000).collect();
+        if let Some(existing) = self
+            .list_agent_memories(agent_id)?
+            .into_iter()
+            .find(|m| m.content == bounded)
+        {
+            return Ok(existing);
+        }
+        let now = now_rfc3339();
+        let record = AgentMemoryRecord {
+            id: new_id("mem"),
+            agent_id: agent_id.to_string(),
+            content: bounded,
+            category: category.filter(|c| !c.trim().is_empty()),
+            created_at: now.clone(),
+            updated_at: now,
+        };
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO agent_memories (id, agent_id, content, category, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                record.id,
+                record.agent_id,
+                record.content,
+                record.category,
+                record.created_at,
+                record.updated_at
+            ],
+        )
+        .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        Ok(record)
+    }
+
+    pub fn delete_agent_memory(&self, agent_id: &str, id: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        let changed = conn
+            .execute(
+                "DELETE FROM agent_memories WHERE agent_id = ?1 AND id = ?2",
+                params![agent_id, id],
+            )
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        if changed == 0 {
+            return Err(MortenxError::NotFound(format!("memory `{id}`")));
+        }
+        Ok(())
+    }
+
+    pub fn list_agent_mcp_servers(&self, agent_id: &str) -> Result<Vec<AgentMcpRecord>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT agent_id, name, command, args_json, env_json, enabled, created_at, updated_at
+                 FROM agent_mcp_servers WHERE agent_id = ?1 ORDER BY name",
+            )
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![agent_id], |row| {
+                let args_json: String = row.get(3)?;
+                let env_json: String = row.get(4)?;
+                Ok(AgentMcpRecord {
+                    agent_id: row.get(0)?,
+                    name: row.get(1)?,
+                    command: row.get(2)?,
+                    args: serde_json::from_str(&args_json).unwrap_or_default(),
+                    env: serde_json::from_str(&env_json).unwrap_or_default(),
+                    enabled: row.get::<_, i64>(5)? != 0,
+                    created_at: row.get(6)?,
+                    updated_at: row.get(7)?,
+                })
+            })
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| MortenxError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn save_agent_mcp_server(
+        &self,
+        agent_id: &str,
+        name: &str,
+        command: &str,
+        args: &[String],
+        env: &HashMap<String, String>,
+        enabled: bool,
+    ) -> Result<AgentMcpRecord> {
+        let now = now_rfc3339();
+        let args_json =
+            serde_json::to_string(args).map_err(|e| MortenxError::Internal(e.to_string()))?;
+        let env_json =
+            serde_json::to_string(env).map_err(|e| MortenxError::Internal(e.to_string()))?;
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO agent_mcp_servers (agent_id, name, command, args_json, env_json, enabled, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)
+             ON CONFLICT(agent_id, name) DO UPDATE SET
+                command = excluded.command,
+                args_json = excluded.args_json,
+                env_json = excluded.env_json,
+                enabled = excluded.enabled,
+                updated_at = excluded.updated_at",
+            params![
+                agent_id,
+                name,
+                command,
+                args_json,
+                env_json,
+                if enabled { 1_i64 } else { 0_i64 },
+                now
+            ],
+        )
+        .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        Ok(AgentMcpRecord {
+            agent_id: agent_id.to_string(),
+            name: name.to_string(),
+            command: command.to_string(),
+            args: args.to_vec(),
+            env: env.clone(),
+            enabled,
+            created_at: now.clone(),
+            updated_at: now,
+        })
+    }
+
+    pub fn delete_agent_mcp_server(&self, agent_id: &str, name: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        let changed = conn
+            .execute(
+                "DELETE FROM agent_mcp_servers WHERE agent_id = ?1 AND name = ?2",
+                params![agent_id, name],
+            )
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        if changed == 0 {
+            return Err(MortenxError::NotFound(format!(
+                "mcp server `{name}` for agent `{agent_id}`"
+            )));
         }
         Ok(())
     }
@@ -2264,6 +2624,72 @@ mod tests {
         assert!(store.get_agent(&managed.id).is_err());
         assert_eq!(store.list_agents().unwrap().len(), 2);
         assert!(store.delete_agent(&managed.id).is_err());
+    }
+
+    #[test]
+    fn agent_resources_are_isolated_per_agent() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let a = store
+            .create_agent("Alpha", "", "managed", serde_json::json!({}))
+            .unwrap();
+        let b = store
+            .create_agent("Beta", "", "managed", serde_json::json!({}))
+            .unwrap();
+
+        store
+            .create_agent_skill(&a.id, "alpha-skill", "a", "body a", &[])
+            .unwrap();
+        store
+            .create_agent_skill(&b.id, "beta-skill", "b", "body b", &[])
+            .unwrap();
+        assert_eq!(store.list_agent_skills(&a.id).unwrap().len(), 1);
+        assert_eq!(
+            store.list_agent_skills(&a.id).unwrap()[0].name,
+            "alpha-skill"
+        );
+        assert_eq!(
+            store.list_agent_skills(&b.id).unwrap()[0].name,
+            "beta-skill"
+        );
+        assert!(store.delete_agent_skill(&a.id, "beta-skill").is_err());
+        store.delete_agent_skill(&a.id, "alpha-skill").unwrap();
+        assert!(store.list_agent_skills(&a.id).unwrap().is_empty());
+
+        let mem_a = store
+            .add_agent_memory(&a.id, "alpha memory", Some("pref".into()))
+            .unwrap();
+        store.add_agent_memory(&b.id, "beta memory", None).unwrap();
+        assert_eq!(store.list_agent_memories(&a.id).unwrap().len(), 1);
+        assert_eq!(store.list_agent_memories(&b.id).unwrap().len(), 1);
+        assert!(store.delete_agent_memory(&b.id, &mem_a.id).is_err());
+        store.delete_agent_memory(&a.id, &mem_a.id).unwrap();
+        assert!(store.list_agent_memories(&a.id).unwrap().is_empty());
+
+        let mut env = HashMap::new();
+        env.insert("KEY".to_string(), "value".to_string());
+        store
+            .save_agent_mcp_server(&a.id, "files", "npx", &["fs".into()], &env, true)
+            .unwrap();
+        assert_eq!(store.list_agent_mcp_servers(&a.id).unwrap().len(), 1);
+        assert!(store.list_agent_mcp_servers(&b.id).unwrap().is_empty());
+        assert!(store.delete_agent_mcp_server(&b.id, "files").is_err());
+        store.delete_agent_mcp_server(&a.id, "files").unwrap();
+        assert!(store.list_agent_mcp_servers(&a.id).unwrap().is_empty());
+
+        store
+            .create_agent_skill(&a.id, "cleanup-skill", "", "", &[])
+            .unwrap();
+        store
+            .add_agent_memory(&a.id, "cleanup memory", None)
+            .unwrap();
+        store
+            .save_agent_mcp_server(&a.id, "m", "cmd", &[], &HashMap::new(), true)
+            .unwrap();
+        store.delete_agent(&a.id).unwrap();
+        assert!(store.list_agent_skills(&a.id).unwrap().is_empty());
+        assert!(store.list_agent_memories(&a.id).unwrap().is_empty());
+        assert!(store.list_agent_mcp_servers(&a.id).unwrap().is_empty());
+        assert_eq!(store.list_agent_skills(&b.id).unwrap().len(), 1);
     }
 
     #[test]
