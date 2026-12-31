@@ -161,6 +161,8 @@ pub struct MortenxApp {
 
     memories: Vec<MemoryItem>,
     mcp_servers: Vec<McpServerItem>,
+    conversation_mcp_servers: Vec<McpServerItem>,
+    conversation_mcp_agent_id: Option<String>,
     memory_query: Entity<InputState>,
     memory_query_text: String,
     memory_input: Entity<InputState>,
@@ -465,6 +467,8 @@ impl MortenxApp {
             selected_skill: None,
             memories: Vec::new(),
             mcp_servers: Vec::new(),
+            conversation_mcp_servers: Vec::new(),
+            conversation_mcp_agent_id: None,
             memory_query,
             memory_query_text: String::new(),
             memory_input,
@@ -568,6 +572,7 @@ impl MortenxApp {
                 self.expanded_activity.clear();
                 self.active_thread_title = thread.title.clone();
                 self.artifacts = artifacts;
+                self.refresh_conversation_mcp();
                 if let Some(existing) = self.threads.iter_mut().find(|t| t.id == thread.id) {
                     *existing = thread;
                 } else {
@@ -834,7 +839,11 @@ impl MortenxApp {
             }
             WorkerEvent::McpServers { agent_id, servers } => {
                 if agent_id == self.agent_scope_id() {
-                    self.mcp_servers = servers;
+                    self.mcp_servers = servers.clone();
+                }
+                if agent_id.is_some() && agent_id == self.conversation_agent_id() {
+                    self.conversation_mcp_servers = servers;
+                    self.conversation_mcp_agent_id = agent_id;
                 }
             }
             WorkerEvent::Agents { agents } => {
@@ -853,6 +862,7 @@ impl MortenxApp {
                         self.active_agent_name = None;
                     }
                 }
+                self.refresh_conversation_mcp();
                 let selected_valid = self
                     .selected_agent_id
                     .as_ref()
@@ -954,6 +964,7 @@ impl MortenxApp {
         self.notice_banner = None;
         self.thread_dialog = None;
         let _ = self.commands.unbounded_send(WorkerCommand::RefreshThreads);
+        self.refresh_conversation_mcp();
         cx.notify();
     }
 
@@ -1415,6 +1426,7 @@ impl MortenxApp {
                 agent_id,
             })
             .ok();
+        self.refresh_conversation_mcp();
         self.message_scroll.scroll_to_bottom();
         cx.notify();
     }
@@ -1616,6 +1628,40 @@ impl MortenxApp {
             self.selected_agent_id.clone()
         } else {
             None
+        }
+    }
+
+    fn conversation_agent_id(&self) -> Option<String> {
+        if let Some(thread_id) = &self.active_thread_id {
+            if let Some(thread) = self.threads.iter().find(|t| &t.id == thread_id) {
+                if let Some(agent_id) = &thread.agent_id {
+                    return Some(agent_id.clone());
+                }
+            }
+        }
+        self.active_agent_id.clone().or_else(|| {
+            self.agents
+                .iter()
+                .find(|a| a.is_builtin)
+                .or_else(|| self.agents.first())
+                .map(|a| a.id.clone())
+        })
+    }
+
+    fn conversation_agent(&self) -> Option<AgentItem> {
+        let id = self.conversation_agent_id()?;
+        self.agents
+            .iter()
+            .find(|a| a.id == id)
+            .cloned()
+            .or_else(|| self.agents.iter().find(|a| a.is_builtin).cloned())
+    }
+
+    fn refresh_conversation_mcp(&self) {
+        if let Some(agent_id) = self.conversation_agent_id() {
+            let _ = self.commands.unbounded_send(WorkerCommand::RefreshMcp {
+                agent_id: Some(agent_id),
+            });
         }
     }
 
@@ -3970,13 +4016,12 @@ impl MortenxApp {
             .into_any_element()
     }
 
-    fn agent_resource_row(
+    fn agent_readonly_row(
         &self,
         id: &'static str,
         icon: IconName,
         label: &'static str,
-        count: String,
-        tab: AgentTab,
+        value: String,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = cx.theme().clone();
@@ -3992,29 +4037,52 @@ impl MortenxApp {
             .bg(theme.colors.list)
             .border_1()
             .border_color(theme.border)
-            .cursor_pointer()
-            .hover(|this| this.bg(theme.list_hover))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                this.open_agent_tab(tab, cx);
-            }))
             .child(Icon::new(icon).small().text_color(theme.primary))
             .child(
                 div()
                     .flex_1()
+                    .min_w_0()
                     .text_sm()
                     .text_color(theme.foreground)
                     .child(label),
             )
             .child(
                 div()
+                    .flex_shrink_0()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(count),
+                    .child(value),
+            )
+            .into_any_element()
+    }
+
+    fn agent_config_row(
+        &self,
+        label: &'static str,
+        value: String,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        h_flex()
+            .w_full()
+            .items_start()
+            .justify_between()
+            .gap_2()
+            .child(
+                div()
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(label),
             )
             .child(
-                Icon::new(IconName::ChevronRight)
-                    .xsmall()
-                    .text_color(theme.muted_foreground),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_xs()
+                    .text_color(theme.foreground)
+                    .text_ellipsis()
+                    .child(value),
             )
             .into_any_element()
     }
@@ -4079,6 +4147,7 @@ impl MortenxApp {
                             .label(tr.agent_panel_tab)
                             .on_click(cx.listener(|this, _, _window, cx| {
                                 this.right_tab = RightTab::Agent;
+                                this.refresh_conversation_mcp();
                                 cx.notify();
                             })),
                     ),
@@ -4102,15 +4171,10 @@ impl MortenxApp {
                     })
                     .on_click(cx.listener(|this, _, _window, cx| match this.right_tab {
                         RightTab::Agent => {
-                            let scope = this.agent_scope_id();
                             this.commands
-                                .unbounded_send(WorkerCommand::RefreshSkills {
-                                    agent_id: scope.clone(),
-                                })
+                                .unbounded_send(WorkerCommand::RefreshAgents)
                                 .ok();
-                            this.commands
-                                .unbounded_send(WorkerCommand::RefreshMemory { agent_id: scope })
-                                .ok();
+                            this.refresh_conversation_mcp();
                             cx.notify();
                         }
                         RightTab::Context => {
@@ -4906,17 +4970,47 @@ impl MortenxApp {
             }
             RightTab::Agent => {
                 let mut content = v_flex().gap_3().p_3();
-                let model_label = self
-                    .selected_model()
-                    .map(|m| format!("{} ({})", m.display_name, m.model))
-                    .unwrap_or_default();
-                let agent_info = tf(
-                    tr.agent_info,
-                    &[
-                        &self.config.agent.name,
-                        &self.config.agent.max_turns.to_string(),
-                    ],
-                );
+                let Some(agent) = self.conversation_agent() else {
+                    content = content.child(self.empty_state(
+                        IconName::Bot,
+                        tr.agent_select_hint,
+                        tr.agent_select_hint,
+                        cx,
+                    ));
+                    return div()
+                        .id("agent-panel-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scrollbar()
+                        .child(content)
+                        .into_any_element();
+                };
+                let is_proxy = agent.is_proxy();
+                let accent = if is_proxy {
+                    theme.warning
+                } else {
+                    theme.primary
+                };
+                let icon = if is_proxy {
+                    IconName::Network
+                } else {
+                    IconName::Bot
+                };
+                let kind_label = if is_proxy {
+                    tr.agent_proxy_label
+                } else {
+                    tr.agent_managed_label
+                };
+                let name = display_agent_name(&agent, tr);
+                let description = display_agent_desc(&agent, tr);
+                let model_label = if !agent.model.trim().is_empty() {
+                    agent.model.clone()
+                } else {
+                    self.selected_model()
+                        .map(|m| format!("{} ({})", m.display_name, m.model))
+                        .unwrap_or_else(|| tr.not_set.to_string())
+                };
+
                 content = content.child(
                     v_flex()
                         .gap_2()
@@ -4928,51 +5022,225 @@ impl MortenxApp {
                         .shadow_xs()
                         .child(
                             h_flex()
+                                .w_full()
                                 .items_center()
                                 .gap_2()
                                 .child(
                                     div()
                                         .size(px(30.))
                                         .rounded(theme.radius)
-                                        .bg(theme.primary.opacity(0.12))
+                                        .bg(accent.opacity(0.12))
                                         .flex()
                                         .items_center()
                                         .justify_center()
-                                        .child(
-                                            Icon::new(IconName::Bot)
-                                                .small()
-                                                .text_color(theme.primary),
-                                        ),
+                                        .flex_shrink_0()
+                                        .child(Icon::new(icon).small().text_color(accent)),
                                 )
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.foreground)
-                                        .child(tr.agent),
-                                ),
-                        )
-                        .child(
-                            v_flex()
-                                .gap_0p5()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(agent_info),
+                                        .text_ellipsis()
+                                        .child(name),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(model_label),
-                                ),
-                        ),
+                                        .px_2()
+                                        .py_0p5()
+                                        .rounded_full()
+                                        .bg(accent.opacity(0.12))
+                                        .text_color(accent)
+                                        .child(kind_label),
+                                )
+                                .when(agent.is_builtin, |this| {
+                                    this.child(
+                                        div()
+                                            .text_xs()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_full()
+                                            .bg(theme.primary.opacity(0.12))
+                                            .text_color(theme.primary)
+                                            .child(tr.default_badge),
+                                    )
+                                }),
+                        )
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(
+                            if description.trim().is_empty() {
+                                tr.not_set.to_string()
+                            } else {
+                                description
+                            },
+                        )),
                 );
 
-                let enabled_mcp = self.mcp_servers.iter().filter(|s| s.enabled).count();
-                let total_mcp = self.mcp_servers.len();
-                let mut resources = v_flex()
+                let mut config = v_flex()
+                    .id("agent-panel-config")
+                    .test_support()
+                    .gap_2()
+                    .p_3()
+                    .rounded(theme.radius_lg)
+                    .bg(theme.colors.list)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_xs()
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.muted_foreground)
+                                    .child(tr.agent_config),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_full()
+                                    .bg(theme.muted)
+                                    .text_color(theme.muted_foreground)
+                                    .child(tr.agent_readonly),
+                            ),
+                    )
+                    .child(self.agent_config_row(tr.agent_type, kind_label.to_string(), cx))
+                    .child(self.agent_config_row(tr.model, model_label, cx))
+                    .child(self.agent_config_row(
+                        tr.agent_max_turns,
+                        agent.max_turns.to_string(),
+                        cx,
+                    ));
+                if is_proxy {
+                    config = config
+                        .child(self.agent_config_row(
+                            tr.agent_endpoint,
+                            if agent.endpoint.trim().is_empty() {
+                                tr.not_set.to_string()
+                            } else {
+                                agent.endpoint.clone()
+                            },
+                            cx,
+                        ))
+                        .child(self.agent_config_row(
+                            tr.agent_remote_agent,
+                            if agent.remote_agent.trim().is_empty() {
+                                tr.not_set.to_string()
+                            } else {
+                                agent.remote_agent.clone()
+                            },
+                            cx,
+                        ))
+                        .child(self.agent_config_row(
+                            tr.agent_api_key,
+                            if agent.api_key.trim().is_empty() {
+                                tr.not_set.to_string()
+                            } else {
+                                tr.configured.to_string()
+                            },
+                            cx,
+                        ));
+                }
+                config = config.child(
+                    v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(tr.agent_system_prompt),
+                        )
+                        .child(
+                            div()
+                                .w_full()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(if agent.system_prompt.trim().is_empty() {
+                                    theme.muted_foreground
+                                } else {
+                                    theme.foreground
+                                })
+                                .child(if agent.system_prompt.trim().is_empty() {
+                                    tr.not_set.to_string()
+                                } else {
+                                    agent.system_prompt.clone()
+                                }),
+                        ),
+                );
+                content = content.child(config);
+
+                let mcp_servers =
+                    if self.conversation_mcp_agent_id.as_deref() == Some(agent.id.as_str()) {
+                        self.conversation_mcp_servers.clone()
+                    } else {
+                        self.mcp_servers.clone()
+                    };
+                let mut mcp_groups: Vec<String> = mcp_servers
+                    .iter()
+                    .filter(|server| server.enabled)
+                    .map(|server| mcp_group_name(&server.name))
+                    .collect();
+                mcp_groups.sort();
+                mcp_groups.dedup();
+                let mut mcp_box = v_flex()
+                    .id("panel-agent-mcp")
+                    .test_support()
+                    .w_full()
+                    .gap_1p5()
+                    .px_2()
+                    .py_2()
+                    .rounded(theme.radius)
+                    .bg(theme.colors.list)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Icon::new(IconName::SquareTerminal)
+                                    .small()
+                                    .text_color(theme.primary),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.foreground)
+                                    .child(tr.mcp_tools),
+                            ),
+                    );
+                if mcp_groups.is_empty() {
+                    mcp_box = mcp_box.child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(tr.not_set),
+                    );
+                } else {
+                    mcp_box = mcp_box.child(h_flex().w_full().flex_wrap().gap_1().children(
+                        mcp_groups.into_iter().map(|group| {
+                            div()
+                                .text_xs()
+                                .px_2()
+                                .py_0p5()
+                                .rounded_full()
+                                .bg(theme.primary.opacity(0.12))
+                                .text_color(theme.primary)
+                                .child(group)
+                                .into_any_element()
+                        }),
+                    ));
+                }
+                let resources = v_flex()
                     .gap_2()
                     .p_3()
                     .rounded(theme.radius_lg)
@@ -4986,40 +5254,29 @@ impl MortenxApp {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.muted_foreground)
                             .child(tr.agent_resources),
-                    );
-                resources = resources
-                    .child(self.agent_resource_row(
+                    )
+                    .child(self.agent_readonly_row(
                         "panel-agent-agents",
                         IconName::Bot,
                         tr.agent_tab_agents,
                         self.agents.len().to_string(),
-                        AgentTab::Agents,
                         cx,
                     ))
-                    .child(self.agent_resource_row(
+                    .child(self.agent_readonly_row(
                         "panel-agent-skills",
                         IconName::BookOpen,
                         tr.nav_skills,
                         self.skills.len().to_string(),
-                        AgentTab::Skills,
                         cx,
                     ))
-                    .child(self.agent_resource_row(
+                    .child(self.agent_readonly_row(
                         "panel-agent-memory",
                         IconName::MemoryStick,
                         tr.nav_memory,
                         self.memories.len().to_string(),
-                        AgentTab::Memory,
                         cx,
                     ))
-                    .child(self.agent_resource_row(
-                        "panel-agent-mcp",
-                        IconName::SquareTerminal,
-                        "MCP",
-                        format!("{enabled_mcp}/{total_mcp}"),
-                        AgentTab::Mcp,
-                        cx,
-                    ));
+                    .child(mcp_box);
                 content = content.child(resources);
 
                 div()
@@ -8931,6 +9188,17 @@ fn truncate_chars(s: &str, max: usize) -> String {
     }
 }
 
+fn mcp_group_name(name: &str) -> String {
+    let trimmed = name.trim();
+    if trimmed.is_empty() {
+        "mcp".to_string()
+    } else if trimmed.to_ascii_lowercase().ends_with("mcp") {
+        trimmed.to_string()
+    } else {
+        format!("{trimmed} mcp")
+    }
+}
+
 fn sort_activity_desc(entries: &mut [ActivityEntry]) {
     entries.sort_by(|a, b| {
         b.created_at
@@ -9316,10 +9584,16 @@ mod tests {
             assert!(window.try_find("send-message").is_some());
             window.click("tab-agent", cx);
             window.render_frame(cx);
+            assert!(window.try_find("agent-panel-config").is_some());
             assert!(window.try_find("panel-agent-agents").is_some());
             assert!(window.try_find("panel-agent-skills").is_some());
             assert!(window.try_find("panel-agent-memory").is_some());
             assert!(window.try_find("panel-agent-mcp").is_some());
+            // Agent tab is read-only: clicking resource rows must not navigate away.
+            window.click("panel-agent-skills", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("new-agent-sidebar").is_none());
+            assert!(window.try_find("agent-panel-config").is_some());
 
             // Sidebar can be folded into an icon rail and expanded again.
             window.click("toggle-sidebar", cx);
@@ -9976,5 +10250,12 @@ mod tests {
                 gpui_kit::rgb(0x2A2F37).into()
             );
         });
+    }
+    #[test]
+    fn mcp_group_labels_only_use_server_names() {
+        assert_eq!(super::mcp_group_name("github"), "github mcp");
+        assert_eq!(super::mcp_group_name("github mcp"), "github mcp");
+        assert_eq!(super::mcp_group_name("Filesystem"), "Filesystem mcp");
+        assert_eq!(super::mcp_group_name(""), "mcp");
     }
 }
