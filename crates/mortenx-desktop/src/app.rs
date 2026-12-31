@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use clap::Parser;
 use futures::StreamExt;
 use gpui_kit::assets::IconName;
+use gpui_kit::base::SelectableText;
 use gpui_kit::component::hover_card::HoverCard;
 use gpui_kit::component::{
     button::{Button, ButtonVariants},
@@ -28,6 +29,25 @@ use mortenx_core::AppConfig;
 use crate::bridge::{Bridge, WorkerCommand, WorkerEvent};
 use crate::i18n::{load_language, messages, save_language, tf, Lang, Messages};
 use crate::types::*;
+
+thread_local! {
+    static SELECTABLE_TEXT_SEQ: Cell<usize> = const { Cell::new(0) };
+}
+
+fn reset_selectable_text_ids() {
+    SELECTABLE_TEXT_SEQ.with(|seq| seq.set(0));
+}
+
+/// Render text as a selectable run in the window-wide text selection layer so
+/// it can be copied with the mouse and Cmd/Ctrl+C anywhere in the app.
+fn st(text: impl Into<SharedString>) -> SelectableText {
+    let seq = SELECTABLE_TEXT_SEQ.with(|seq| {
+        let current = seq.get();
+        seq.set(current + 1);
+        current
+    });
+    SelectableText::new(("mortenx-text", seq), text).in_paint_order()
+}
 
 #[derive(Parser, Debug)]
 #[command(name = "mortenx-desktop", version, about = "mortenx desktop agent")]
@@ -2113,7 +2133,7 @@ impl MortenxApp {
                     .py_4()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(tr.no_projects),
+                    .child(st(tr.no_projects)),
             );
         }
         for project in projects {
@@ -2192,7 +2212,7 @@ impl MortenxApp {
                                     })
                                     .text_color(row_fg)
                                     .text_ellipsis()
-                                    .child(project.name.clone()),
+                                    .child(st(project.name.clone())),
                             )
                             .child(
                                 div()
@@ -2203,11 +2223,11 @@ impl MortenxApp {
                                         status_color
                                     })
                                     .text_ellipsis()
-                                    .child(format!(
+                                    .child(st(format!(
                                         "{} · {}",
                                         status_label,
                                         short_time(&project.updated_at)
-                                    )),
+                                    ))),
                             ),
                     ),
             );
@@ -2254,7 +2274,7 @@ impl MortenxApp {
                     .py_4()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(tr.agents_empty),
+                    .child(st(tr.agents_empty)),
             );
         }
         for agent in agents {
@@ -2339,7 +2359,7 @@ impl MortenxApp {
                                             })
                                             .text_color(row_fg)
                                             .text_ellipsis()
-                                            .child(display_agent_name(&agent, tr)),
+                                            .child(st(display_agent_name(&agent, tr))),
                                     )
                                     .when(agent.is_builtin, |this| {
                                         this.child(
@@ -2349,7 +2369,7 @@ impl MortenxApp {
                                                 .rounded_full()
                                                 .bg(theme.primary.opacity(0.15))
                                                 .text_color(theme.primary)
-                                                .child(tr.default_badge),
+                                                .child(st(tr.default_badge)),
                                         )
                                     }),
                             )
@@ -2362,7 +2382,7 @@ impl MortenxApp {
                                         theme.muted_foreground
                                     })
                                     .text_ellipsis()
-                                    .child(subtitle),
+                                    .child(st(subtitle)),
                             ),
                     ),
             );
@@ -2474,7 +2494,7 @@ impl MortenxApp {
                                                             .sidebar_accent_foreground
                                                             .opacity(0.35),
                                                     )
-                                                    .child(tr.search_chats),
+                                                    .child(st(tr.search_chats)),
                                             ),
                                     )
                                 })
@@ -2572,7 +2592,7 @@ impl MortenxApp {
                                 FontWeight::NORMAL
                             })
                             .text_color(item_fg)
-                            .child(label),
+                            .child(st(label)),
                     ),
             );
         }
@@ -2626,13 +2646,13 @@ impl MortenxApp {
                                     div()
                                         .text_base()
                                         .font_weight(FontWeight::BOLD)
-                                        .child("mortenx"),
+                                        .child(st("mortenx")),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(theme.muted_foreground)
-                                        .child(tr.app_tagline),
+                                        .child(st(tr.app_tagline)),
                                 ),
                         ),
                 )
@@ -2695,11 +2715,11 @@ impl MortenxApp {
                             .py_4()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(if query.is_empty() {
+                            .child(st(if query.is_empty() {
                                 tr.no_conversations
                             } else {
                                 tr.no_matching_conversations
-                            }),
+                            })),
                     );
                 }
                 for thread in threads {
@@ -2736,80 +2756,80 @@ impl MortenxApp {
                         None => subtitle,
                     };
                     let row_group = SharedString::from(format!("thread-group-{}", thread.id));
-                    list =
-                        list.child(
-                            h_flex()
-                                .id(SharedString::from(format!("thread-row-{}", thread.id)))
-                                .group(row_group.clone())
-                                .w_full()
-                                .items_center()
-                                .gap_1()
-                                .px_2()
-                                .py_2()
-                                .rounded(theme.radius)
-                                .border_1()
-                                .border_color(if selected {
-                                    theme.list_active_border
-                                } else {
-                                    theme.transparent
-                                })
-                                .bg(row_bg)
-                                .text_color(row_fg)
-                                .hover(move |this| this.bg(row_hover))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                    this.select_thread(tid.clone(), cx);
-                                }))
-                                .child(
-                                    div().flex_1().min_w_0().overflow_hidden().child(
-                                        v_flex()
-                                            .gap_0()
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_weight(if selected {
-                                                        FontWeight::MEDIUM
-                                                    } else {
-                                                        FontWeight::NORMAL
-                                                    })
-                                                    .text_ellipsis()
-                                                    .child(display_thread_title(&thread.title, tr)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(if selected {
-                                                        row_fg.opacity(0.75)
-                                                    } else {
-                                                        theme.muted_foreground
-                                                    })
-                                                    .text_ellipsis()
-                                                    .child(subtitle),
-                                            ),
-                                    ),
-                                )
-                                .child(
-                                    h_flex()
-                                        .items_center()
+                    list = list.child(
+                        h_flex()
+                            .id(SharedString::from(format!("thread-row-{}", thread.id)))
+                            .group(row_group.clone())
+                            .w_full()
+                            .items_center()
+                            .gap_1()
+                            .px_2()
+                            .py_2()
+                            .rounded(theme.radius)
+                            .border_1()
+                            .border_color(if selected {
+                                theme.list_active_border
+                            } else {
+                                theme.transparent
+                            })
+                            .bg(row_bg)
+                            .text_color(row_fg)
+                            .hover(move |this| this.bg(row_hover))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                this.select_thread(tid.clone(), cx);
+                            }))
+                            .child(
+                                div().flex_1().min_w_0().overflow_hidden().child(
+                                    v_flex()
                                         .gap_0()
-                                        .flex_shrink_0()
-                                        .when(selected, |this| this.visible())
-                                        .when(!selected, |this| {
-                                            this.invisible()
-                                                .group_hover(row_group, |style| style.visible())
-                                        })
                                         .child(
-                                            Button::new(SharedString::from(format!(
-                                                "move-{}",
-                                                thread.id
-                                            )))
-                                            .ghost()
-                                            .xsmall()
-                                            .min_w(px(26.))
-                                            .min_h(px(26.))
-                                            .icon(IconName::Folder)
-                                            .tooltip(tr.move_to_project)
-                                            .accessibility_label(tr.move_to_project)
-                                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                            div()
+                                                .text_sm()
+                                                .font_weight(if selected {
+                                                    FontWeight::MEDIUM
+                                                } else {
+                                                    FontWeight::NORMAL
+                                                })
+                                                .text_ellipsis()
+                                                .child(st(display_thread_title(&thread.title, tr))),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(if selected {
+                                                    row_fg.opacity(0.75)
+                                                } else {
+                                                    theme.muted_foreground
+                                                })
+                                                .text_ellipsis()
+                                                .child(st(subtitle)),
+                                        ),
+                                ),
+                            )
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_0()
+                                    .flex_shrink_0()
+                                    .when(selected, |this| this.visible())
+                                    .when(!selected, |this| {
+                                        this.invisible()
+                                            .group_hover(row_group, |style| style.visible())
+                                    })
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "move-{}",
+                                            thread.id
+                                        )))
+                                        .ghost()
+                                        .xsmall()
+                                        .min_w(px(26.))
+                                        .min_h(px(26.))
+                                        .icon(IconName::Folder)
+                                        .tooltip(tr.move_to_project)
+                                        .accessibility_label(tr.move_to_project)
+                                        .on_click(
+                                            cx.listener(move |this, _, _window, cx| {
                                                 cx.stop_propagation();
                                                 if this.thread_project_menu.as_deref()
                                                     == Some(tid_move.as_str())
@@ -2820,27 +2840,30 @@ impl MortenxApp {
                                                         Some(tid_move.clone());
                                                 }
                                                 cx.notify();
-                                            })),
-                                        )
-                                        .child(
-                                            Button::new(SharedString::from(format!(
-                                                "del-{}",
-                                                thread.id
-                                            )))
-                                            .ghost()
-                                            .xsmall()
-                                            .min_w(px(26.))
-                                            .min_h(px(26.))
-                                            .icon(IconName::Delete)
-                                            .tooltip(tr.delete_chat)
-                                            .accessibility_label(tr.delete_chat)
-                                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                            }),
+                                        ),
+                                    )
+                                    .child(
+                                        Button::new(SharedString::from(format!(
+                                            "del-{}",
+                                            thread.id
+                                        )))
+                                        .ghost()
+                                        .xsmall()
+                                        .min_w(px(26.))
+                                        .min_h(px(26.))
+                                        .icon(IconName::Delete)
+                                        .tooltip(tr.delete_chat)
+                                        .accessibility_label(tr.delete_chat)
+                                        .on_click(
+                                            cx.listener(move |this, _, _window, cx| {
                                                 cx.stop_propagation();
                                                 this.delete_thread(tid_del.clone(), cx);
-                                            })),
+                                            }),
                                         ),
-                                ),
-                        );
+                                    ),
+                            ),
+                    );
                     if menu_open {
                         let current_project = thread.project_id.clone();
                         let mut menu = v_flex()
@@ -2856,7 +2879,7 @@ impl MortenxApp {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(tr.move_to_project),
+                                .child(st(tr.move_to_project)),
                         );
                         // Move out of any project.
                         let out_tid = thread.id.clone();
@@ -2898,7 +2921,7 @@ impl MortenxApp {
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(tr.no_projects),
+                                    .child(st(tr.no_projects)),
                             );
                         }
                         for project in projects {
@@ -3284,7 +3307,7 @@ impl MortenxApp {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(title_color)
                                             .text_ellipsis()
-                                            .child(title_text),
+                                            .child(st(title_text)),
                                     ),
                             ),
                         )
@@ -3298,7 +3321,7 @@ impl MortenxApp {
                                     .whitespace_nowrap()
                                     .overflow_hidden()
                                     .text_ellipsis()
-                                    .child(preview_text),
+                                    .child(st(preview_text)),
                             )
                         }),
                 )
@@ -3324,6 +3347,7 @@ impl MortenxApp {
                                 SharedString::from(format!("md-{}", msg.id)),
                                 msg.content.clone(),
                             )
+                            .selectable(true)
                             .text_color(theme.primary_foreground),
                         ),
                 )
@@ -3357,7 +3381,7 @@ impl MortenxApp {
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.foreground)
-                                            .child(tf(tr.tool_call, &[&call.name])),
+                                            .child(st(tf(tr.tool_call, &[&call.name]))),
                                     )
                                     .child(
                                         div()
@@ -3365,7 +3389,7 @@ impl MortenxApp {
                                             .font_family(theme.mono_font_family.clone())
                                             .text_color(theme.muted_foreground)
                                             .text_ellipsis()
-                                            .child(args_short),
+                                            .child(st(args_short)),
                                     ),
                             ),
                     );
@@ -3374,6 +3398,7 @@ impl MortenxApp {
                     content = content.child(
                         div().w_full().min_w_0().text_color(theme.foreground).child(
                             TextView::markdown(id.to_string(), msg.content.clone())
+                                .selectable(true)
                                 .text_color(theme.foreground),
                         ),
                     );
@@ -3382,7 +3407,7 @@ impl MortenxApp {
                         div()
                             .text_sm()
                             .text_color(theme.muted_foreground)
-                            .child(tr.empty_response),
+                            .child(st(tr.empty_response)),
                     );
                 }
                 let toggle_id = msg.id.clone();
@@ -3464,11 +3489,11 @@ impl MortenxApp {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(title_color)
-                                    .child(if msg.is_error {
+                                    .child(st(if msg.is_error {
                                         tf(tr.tool_error, &[&name])
                                     } else {
                                         tf(tr.tool_result, &[&name])
-                                    }),
+                                    })),
                             ),
                     )
                     .child(
@@ -3476,7 +3501,7 @@ impl MortenxApp {
                             .text_xs()
                             .font_family(theme.mono_font_family.clone())
                             .text_color(theme.foreground)
-                            .child(content),
+                            .child(st(content)),
                     );
                 h_flex()
                     .id(SharedString::from(format!("msg-{}", msg.id)))
@@ -3496,7 +3521,7 @@ impl MortenxApp {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(format!("[{}] {}", msg.role, msg.content)),
+                        .child(st(format!("[{}] {}", msg.role, msg.content))),
                 )
                 .into_any_element(),
         }
@@ -3534,7 +3559,12 @@ impl MortenxApp {
                             .update(cx, |state, cx| state.set_value(text, window, cx));
                         cx.notify();
                     }))
-                    .child(div().text_sm().text_color(theme.foreground).child(*text))
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(theme.foreground)
+                            .child(st(*text)),
+                    )
                     .child(
                         Icon::new(IconName::ArrowRight)
                             .xsmall()
@@ -3569,13 +3599,13 @@ impl MortenxApp {
                             .text_xl()
                             .font_weight(FontWeight::BOLD)
                             .text_color(theme.foreground)
-                            .child(tr.welcome_title),
+                            .child(st(tr.welcome_title)),
                     )
                     .child(
                         div()
                             .text_sm()
                             .text_color(theme.muted_foreground)
-                            .child(tr.welcome_subtitle),
+                            .child(st(tr.welcome_subtitle)),
                     ),
             )
             .child(cards)
@@ -3643,7 +3673,7 @@ impl MortenxApp {
                                 .items_center()
                                 .gap_2()
                                 .child(Icon::new(IconName::Replace).xsmall().text_color(fg))
-                                .child(div().text_sm().child(tr.rename_chat))
+                                .child(div().text_sm().child(st(tr.rename_chat)))
                         })
                         .accessibility_label(tr.rename_chat)
                         .on_click(move |_, window, cx| {
@@ -3660,7 +3690,7 @@ impl MortenxApp {
                                 .items_center()
                                 .gap_2()
                                 .child(Icon::new(IconName::Network).xsmall().text_color(fg))
-                                .child(div().text_sm().child(tr.fork_chat))
+                                .child(div().text_sm().child(st(tr.fork_chat)))
                         })
                         .accessibility_label(tr.fork_chat)
                         .on_click(move |_, window, cx| {
@@ -3677,7 +3707,7 @@ impl MortenxApp {
                                 .items_center()
                                 .gap_2()
                                 .child(Icon::new(IconName::ExternalLink).xsmall().text_color(fg))
-                                .child(div().text_sm().child(tr.export_chat))
+                                .child(div().text_sm().child(st(tr.export_chat)))
                         })
                         .accessibility_label(tr.export_chat)
                         .on_click(move |_, window, cx| {
@@ -3729,8 +3759,10 @@ impl MortenxApp {
                                     .items_center()
                                     .justify_between()
                                     .gap_4()
-                                    .child(div().text_sm().child(display.clone()))
-                                    .child(div().text_xs().text_color(muted).child(wire.clone()))
+                                    .child(div().text_sm().child(st(display.clone())))
+                                    .child(
+                                        div().text_xs().text_color(muted).child(st(wire.clone())),
+                                    )
                             })
                             .accessibility_label(label)
                             .checked(idx == selected_idx)
@@ -3767,7 +3799,7 @@ impl MortenxApp {
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
                             .text_ellipsis()
-                            .child(display_thread_title(&self.active_thread_title, tr)),
+                            .child(st(display_thread_title(&self.active_thread_title, tr))),
                     )
                     .child(
                         h_flex()
@@ -3783,7 +3815,7 @@ impl MortenxApp {
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(status),
+                                    .child(st(status)),
                             ),
                     )
                     .child(thread_actions),
@@ -3876,7 +3908,7 @@ impl MortenxApp {
                                             div()
                                                 .text_sm()
                                                 .text_color(theme.muted_foreground)
-                                                .child(tr.working_indicator),
+                                                .child(st(tr.working_indicator)),
                                         ),
                                 )
                             }),
@@ -3903,7 +3935,7 @@ impl MortenxApp {
                     .pb_2()
                     .text_color(theme.danger)
                     .child(Icon::new(IconName::CircleAlert).small())
-                    .child(div().text_xs().child(err.clone())),
+                    .child(div().text_xs().child(st(err.clone()))),
             );
         }
         if let Some(err) = &self.error_banner {
@@ -3915,7 +3947,7 @@ impl MortenxApp {
                     .pb_2()
                     .text_color(theme.danger)
                     .child(Icon::new(IconName::CircleAlert).small())
-                    .child(div().text_xs().child(err.clone())),
+                    .child(div().text_xs().child(st(err.clone()))),
             );
         }
         if let Some(notice) = &self.notice_banner {
@@ -3927,7 +3959,7 @@ impl MortenxApp {
                     .pb_2()
                     .text_color(theme.success)
                     .child(Icon::new(IconName::CircleCheck).small())
-                    .child(div().text_xs().child(notice.clone())),
+                    .child(div().text_xs().child(st(notice.clone()))),
             );
         }
         composer_box = composer_box
@@ -3955,16 +3987,18 @@ impl MortenxApp {
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(tr.composer_hint),
+                                    .child(st(tr.composer_hint)),
                             )
                             .when_some(self.usage, |this, usage| {
                                 this.child(
-                                    div().text_xs().text_color(theme.muted_foreground).child(tf(
-                                        tr.tokens_usage,
-                                        &[
-                                            &usage.input_tokens.to_string(),
-                                            &usage.output_tokens.to_string(),
-                                        ],
+                                    div().text_xs().text_color(theme.muted_foreground).child(st(
+                                        tf(
+                                            tr.tokens_usage,
+                                            &[
+                                                &usage.input_tokens.to_string(),
+                                                &usage.output_tokens.to_string(),
+                                            ],
+                                        ),
                                     )),
                                 )
                             }),
@@ -4044,14 +4078,14 @@ impl MortenxApp {
                     .min_w_0()
                     .text_sm()
                     .text_color(theme.foreground)
-                    .child(label),
+                    .child(st(label)),
             )
             .child(
                 div()
                     .flex_shrink_0()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(value),
+                    .child(st(value)),
             )
             .into_any_element()
     }
@@ -4073,7 +4107,7 @@ impl MortenxApp {
                     .flex_shrink_0()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(label),
+                    .child(st(label)),
             )
             .child(
                 div()
@@ -4082,7 +4116,7 @@ impl MortenxApp {
                     .text_xs()
                     .text_color(theme.foreground)
                     .text_ellipsis()
-                    .child(value),
+                    .child(st(value)),
             )
             .into_any_element()
     }
@@ -4215,7 +4249,7 @@ impl MortenxApp {
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.muted_foreground)
-                                        .child(tr.current_run),
+                                        .child(st(tr.current_run)),
                                 )
                                 .child(
                                     div()
@@ -4232,7 +4266,7 @@ impl MortenxApp {
                             div()
                                 .text_sm()
                                 .text_color(theme.foreground)
-                                .child(model.clone()),
+                                .child(st(model.clone())),
                         )
                         .when_some(self.usage, |this, usage| {
                             this.child(
@@ -4245,13 +4279,13 @@ impl MortenxApp {
                                                 div()
                                                     .text_xs()
                                                     .text_color(theme.muted_foreground)
-                                                    .child(tr.input),
+                                                    .child(st(tr.input)),
                                             )
                                             .child(
                                                 div()
                                                     .text_sm()
                                                     .text_color(theme.foreground)
-                                                    .child(format!("{}", usage.input_tokens)),
+                                                    .child(st(format!("{}", usage.input_tokens))),
                                             ),
                                     )
                                     .child(
@@ -4261,13 +4295,13 @@ impl MortenxApp {
                                                 div()
                                                     .text_xs()
                                                     .text_color(theme.muted_foreground)
-                                                    .child(tr.output),
+                                                    .child(st(tr.output)),
                                             )
                                             .child(
                                                 div()
                                                     .text_sm()
                                                     .text_color(theme.foreground)
-                                                    .child(format!("{}", usage.output_tokens)),
+                                                    .child(st(format!("{}", usage.output_tokens))),
                                             ),
                                     )
                                     .child(
@@ -4277,14 +4311,14 @@ impl MortenxApp {
                                                 div()
                                                     .text_xs()
                                                     .text_color(theme.muted_foreground)
-                                                    .child(tr.total),
+                                                    .child(st(tr.total)),
                                             )
                                             .child(
                                                 div()
                                                     .text_sm()
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(theme.primary)
-                                                    .child(format!("{}", usage.total_tokens)),
+                                                    .child(st(format!("{}", usage.total_tokens))),
                                             ),
                                     ),
                             )
@@ -4304,7 +4338,7 @@ impl MortenxApp {
                                 .text_xs()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.muted_foreground)
-                                .child(tr.plan),
+                                .child(st(tr.plan)),
                         );
                     for todo in &self.todos {
                         let mark = match todo.status.as_str() {
@@ -4324,7 +4358,7 @@ impl MortenxApp {
                             h_flex()
                                 .items_start()
                                 .gap_2()
-                                .child(div().text_sm().text_color(color).child(mark))
+                                .child(div().text_sm().text_color(color).child(st(mark)))
                                 .child(
                                     div()
                                         .flex_1()
@@ -4334,7 +4368,7 @@ impl MortenxApp {
                                         } else {
                                             theme.foreground
                                         })
-                                        .child(todo.content.clone()),
+                                        .child(st(todo.content.clone())),
                                 ),
                         );
                     }
@@ -4345,7 +4379,10 @@ impl MortenxApp {
                         .text_xs()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.muted_foreground)
-                        .child(tf(tr.timeline_count, &[&self.activity.len().to_string()])),
+                        .child(st(tf(
+                            tr.timeline_count,
+                            &[&self.activity.len().to_string()],
+                        ))),
                 );
                 if self.activity.is_empty() {
                     let root_display = self.root_display.clone();
@@ -4373,7 +4410,7 @@ impl MortenxApp {
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.foreground)
-                                            .child(tr.run_activity_empty),
+                                            .child(st(tr.run_activity_empty)),
                                     ),
                             )
                             .child(
@@ -4383,7 +4420,7 @@ impl MortenxApp {
                                         div()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(tr.project_root),
+                                            .child(st(tr.project_root)),
                                     )
                                     .child(
                                         div()
@@ -4392,7 +4429,7 @@ impl MortenxApp {
                                             .text_color(theme.foreground)
                                             .overflow_hidden()
                                             .text_ellipsis()
-                                            .child(root_display),
+                                            .child(st(root_display)),
                                     ),
                             )
                             .child(
@@ -4402,13 +4439,13 @@ impl MortenxApp {
                                         div()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(tr.model),
+                                            .child(st(tr.model)),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
                                             .text_color(theme.foreground)
-                                            .child(empty_model),
+                                            .child(st(empty_model)),
                                     ),
                             )
                             .child(
@@ -4493,7 +4530,7 @@ impl MortenxApp {
                                             theme.foreground
                                         })
                                         .text_ellipsis()
-                                        .child(title),
+                                        .child(st(title)),
                                 )
                                 .when(!created_at.is_empty(), |this| {
                                     this.child(
@@ -4501,7 +4538,7 @@ impl MortenxApp {
                                             .flex_shrink_0()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(created_at),
+                                            .child(st(created_at)),
                                     )
                                 })
                                 .when(can_expand, |this| {
@@ -4527,7 +4564,7 @@ impl MortenxApp {
                                 .text_xs()
                                 .font_family(theme.mono_font_family.clone())
                                 .text_color(theme.muted_foreground)
-                                .child(expanded_content),
+                                .child(st(expanded_content)),
                         );
                     }
                     content = content.child(card);
@@ -4560,7 +4597,7 @@ impl MortenxApp {
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(tr.no_files),
+                                    .child(st(tr.no_files)),
                             ),
                     );
                 }
@@ -4610,13 +4647,13 @@ impl MortenxApp {
                                             .text_xs()
                                             .text_color(theme.foreground)
                                             .text_ellipsis()
-                                            .child(artifact.path.clone()),
+                                            .child(st(artifact.path.clone())),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(format_size(artifact.size)),
+                                            .child(st(format_size(artifact.size))),
                                     ),
                             ),
                     );
@@ -4638,7 +4675,7 @@ impl MortenxApp {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.foreground)
                                         .text_ellipsis()
-                                        .child(path),
+                                        .child(st(path)),
                                 ),
                             )
                             .child(
@@ -4651,7 +4688,7 @@ impl MortenxApp {
                                             .text_xs()
                                             .font_family(theme.mono_font_family.clone())
                                             .text_color(theme.foreground)
-                                            .child(preview),
+                                            .child(st(preview)),
                                     ),
                             ),
                     );
@@ -4699,13 +4736,13 @@ impl MortenxApp {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.muted_foreground)
-                                    .child(tr.context_total),
+                                    .child(st(tr.context_total)),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(summary_text),
+                                    .child(st(summary_text)),
                             ),
                     )
                     .child(
@@ -4717,14 +4754,14 @@ impl MortenxApp {
                                     .text_xl()
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(theme.foreground)
-                                    .child(format!("~{total_tokens}")),
+                                    .child(st(format!("~{total_tokens}"))),
                             )
                             .child(
                                 div()
                                     .pb_0p5()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child("tokens"),
+                                    .child(st("tokens")),
                             ),
                     );
                 let max_tokens = self.config.summarization.max_context_tokens;
@@ -4756,7 +4793,7 @@ impl MortenxApp {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(tf(tr.context_limit, &[&max_tokens.to_string()])),
+                                .child(st(tf(tr.context_limit, &[&max_tokens.to_string()]))),
                         );
                 }
                 content = content.child(summary_card);
@@ -4788,13 +4825,13 @@ impl MortenxApp {
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(color)
-                                            .child(role),
+                                            .child(st(role)),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(count.to_string()),
+                                            .child(st(count.to_string())),
                                     ),
                             )
                             .child(
@@ -4802,13 +4839,13 @@ impl MortenxApp {
                                     .text_xs()
                                     .font_family(theme.mono_font_family.clone())
                                     .text_color(theme.foreground)
-                                    .child(format!("~{tokens} tokens")),
+                                    .child(st(format!("~{tokens} tokens"))),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(format_size(bytes as u64)),
+                                    .child(st(format_size(bytes as u64))),
                             )
                             .into_any_element(),
                     );
@@ -4848,7 +4885,7 @@ impl MortenxApp {
                                 .min_w_0()
                                 .text_xs()
                                 .text_color(theme.foreground)
-                                .child(tr.context_empty_content)
+                                .child(st(tr.context_empty_content))
                         } else if is_long && !expanded {
                             let single_line = msg.content.replace(['\n', '\r'], " ");
                             div()
@@ -4859,14 +4896,14 @@ impl MortenxApp {
                                 .whitespace_nowrap()
                                 .overflow_hidden()
                                 .text_ellipsis()
-                                .child(single_line)
+                                .child(st(single_line))
                         } else {
                             div()
                                 .w_full()
                                 .min_w_0()
                                 .text_xs()
                                 .text_color(theme.foreground)
-                                .child(msg.content.clone())
+                                .child(st(msg.content.clone()))
                         };
                         let size_label = tf(
                             tr.context_msg_size,
@@ -4880,7 +4917,7 @@ impl MortenxApp {
                                 .rounded(theme.radius)
                                 .bg(color.opacity(0.12))
                                 .text_color(color)
-                                .child(msg.role.clone()),
+                                .child(st(msg.role.clone())),
                         );
                         if msg.hidden {
                             head = head.child(
@@ -4891,7 +4928,7 @@ impl MortenxApp {
                                     .rounded(theme.radius)
                                     .bg(theme.muted)
                                     .text_color(theme.muted_foreground)
-                                    .child(tr.context_hidden),
+                                    .child(st(tr.context_hidden)),
                             );
                         }
                         if let Some(ts) = &msg.created_at {
@@ -4900,7 +4937,7 @@ impl MortenxApp {
                                     div()
                                         .text_xs()
                                         .text_color(theme.muted_foreground)
-                                        .child(short_time(ts)),
+                                        .child(st(short_time(ts))),
                                 );
                             }
                         }
@@ -4919,7 +4956,7 @@ impl MortenxApp {
                                     .text_xs()
                                     .font_family(theme.mono_font_family.clone())
                                     .text_color(theme.muted_foreground)
-                                    .child(size_label),
+                                    .child(st(size_label)),
                             )
                             .child(content_element);
                         if is_long {
@@ -4937,13 +4974,13 @@ impl MortenxApp {
                                     h_flex()
                                         .items_center()
                                         .gap_1()
-                                        .child(div().text_xs().text_color(theme.primary).child(
+                                        .child(div().text_xs().text_color(theme.primary).child(st(
                                             if expanded {
                                                 tr.context_collapse
                                             } else {
                                                 tr.context_expand
                                             },
-                                        ))
+                                        )))
                                         .child(
                                             Icon::new(if expanded {
                                                 IconName::ChevronUp
@@ -5044,7 +5081,7 @@ impl MortenxApp {
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.foreground)
                                         .text_ellipsis()
-                                        .child(name),
+                                        .child(st(name)),
                                 )
                                 .child(
                                     div()
@@ -5054,7 +5091,7 @@ impl MortenxApp {
                                         .rounded_full()
                                         .bg(accent.opacity(0.12))
                                         .text_color(accent)
-                                        .child(kind_label),
+                                        .child(st(kind_label)),
                                 )
                                 .when(agent.is_builtin, |this| {
                                     this.child(
@@ -5065,17 +5102,17 @@ impl MortenxApp {
                                             .rounded_full()
                                             .bg(theme.primary.opacity(0.12))
                                             .text_color(theme.primary)
-                                            .child(tr.default_badge),
+                                            .child(st(tr.default_badge)),
                                     )
                                 }),
                         )
-                        .child(div().text_xs().text_color(theme.muted_foreground).child(
+                        .child(div().text_xs().text_color(theme.muted_foreground).child(st(
                             if description.trim().is_empty() {
                                 tr.not_set.to_string()
                             } else {
                                 description
                             },
-                        )),
+                        ))),
                 );
 
                 let mut config = v_flex()
@@ -5098,7 +5135,7 @@ impl MortenxApp {
                                     .text_xs()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.muted_foreground)
-                                    .child(tr.agent_config),
+                                    .child(st(tr.agent_config)),
                             )
                             .child(
                                 div()
@@ -5108,7 +5145,7 @@ impl MortenxApp {
                                     .rounded_full()
                                     .bg(theme.muted)
                                     .text_color(theme.muted_foreground)
-                                    .child(tr.agent_readonly),
+                                    .child(st(tr.agent_readonly)),
                             ),
                     )
                     .child(self.agent_config_row(tr.agent_type, kind_label.to_string(), cx))
@@ -5157,7 +5194,7 @@ impl MortenxApp {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(tr.agent_system_prompt),
+                                .child(st(tr.agent_system_prompt)),
                         )
                         .child(
                             div()
@@ -5169,11 +5206,11 @@ impl MortenxApp {
                                 } else {
                                     theme.foreground
                                 })
-                                .child(if agent.system_prompt.trim().is_empty() {
+                                .child(st(if agent.system_prompt.trim().is_empty() {
                                     tr.not_set.to_string()
                                 } else {
                                     agent.system_prompt.clone()
-                                }),
+                                })),
                         ),
                 );
                 content = content.child(config);
@@ -5215,7 +5252,7 @@ impl MortenxApp {
                                 div()
                                     .text_sm()
                                     .text_color(theme.foreground)
-                                    .child(tr.mcp_tools),
+                                    .child(st(tr.mcp_tools)),
                             ),
                     );
                 if mcp_groups.is_empty() {
@@ -5223,7 +5260,7 @@ impl MortenxApp {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(tr.not_set),
+                            .child(st(tr.not_set)),
                     );
                 } else {
                     mcp_box = mcp_box.child(h_flex().w_full().flex_wrap().gap_1().children(
@@ -5235,7 +5272,7 @@ impl MortenxApp {
                                 .rounded_full()
                                 .bg(theme.primary.opacity(0.12))
                                 .text_color(theme.primary)
-                                .child(group)
+                                .child(st(group))
                                 .into_any_element()
                         }),
                     ));
@@ -5253,7 +5290,7 @@ impl MortenxApp {
                             .text_xs()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.muted_foreground)
-                            .child(tr.agent_resources),
+                            .child(st(tr.agent_resources)),
                     )
                     .child(self.agent_readonly_row(
                         "panel-agent-skills",
@@ -5330,14 +5367,14 @@ impl MortenxApp {
                                     .text_base()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.foreground)
-                                    .child(title.to_string()),
+                                    .child(st(title.to_string())),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
                                     .text_ellipsis()
-                                    .child(subtitle.to_string()),
+                                    .child(st(subtitle.to_string())),
                             ),
                     ),
             )
@@ -5364,13 +5401,13 @@ impl MortenxApp {
                     .text_sm()
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.foreground)
-                    .child(title.to_string()),
+                    .child(st(title.to_string())),
             )
             .child(
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(detail.to_string()),
+                    .child(st(detail.to_string())),
             )
             .into_any_element()
     }
@@ -5702,13 +5739,13 @@ impl MortenxApp {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
-                            .child(label),
+                            .child(st(label)),
                     )
                     .child(
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(desc),
+                            .child(st(desc)),
                     ),
             )
             .into_any_element()
@@ -5756,13 +5793,13 @@ impl MortenxApp {
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.foreground)
-                                .child(display_agent_name(&agent, tr)),
+                                .child(st(display_agent_name(&agent, tr))),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(tr.agent_sessions_hint),
+                                .child(st(tr.agent_sessions_hint)),
                         ),
                 )
                 .child(
@@ -5819,13 +5856,13 @@ impl MortenxApp {
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(theme.foreground)
                                     .text_ellipsis()
-                                    .child(display_thread_title(&thread.title, tr)),
+                                    .child(st(display_thread_title(&thread.title, tr))),
                             )
                             .child(
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(short_time(&thread.updated_at)),
+                                    .child(st(short_time(&thread.updated_at))),
                             ),
                     )
                     .child(
@@ -5918,11 +5955,11 @@ impl MortenxApp {
                                                         .text_sm()
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .text_color(theme.foreground)
-                                                        .child(if editing {
+                                                        .child(st(if editing {
                                                             tr.agent_form_edit
                                                         } else {
                                                             tr.agent_form_new
-                                                        }),
+                                                        })),
                                                 )
                                                 .child(
                                                     div()
@@ -5932,14 +5969,14 @@ impl MortenxApp {
                                                         .rounded_full()
                                                         .bg(accent.opacity(0.15))
                                                         .text_color(accent)
-                                                        .child(kind_label),
+                                                        .child(st(kind_label)),
                                                 ),
                                         )
                                         .child(
                                             div()
                                                 .text_xs()
                                                 .text_color(theme.muted_foreground)
-                                                .child(kind_desc),
+                                                .child(st(kind_desc)),
                                         ),
                                 ),
                         )
@@ -5962,7 +5999,7 @@ impl MortenxApp {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(tr.agent_type),
+                                .child(st(tr.agent_type)),
                         )
                         .child(
                             h_flex()
@@ -5998,7 +6035,7 @@ impl MortenxApp {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(tr.agent_name),
+                                .child(st(tr.agent_name)),
                         )
                         .child(
                             Input::new(&self.agent_name_input)
@@ -6013,7 +6050,7 @@ impl MortenxApp {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(tr.agent_description),
+                                .child(st(tr.agent_description)),
                         )
                         .child(
                             Input::new(&self.agent_desc_input)
@@ -6031,7 +6068,7 @@ impl MortenxApp {
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(tr.agent_endpoint),
+                                    .child(st(tr.agent_endpoint)),
                             )
                             .child(
                                 Input::new(&self.agent_endpoint_input)
@@ -6052,7 +6089,7 @@ impl MortenxApp {
                                         div()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(tr.agent_remote_agent),
+                                            .child(st(tr.agent_remote_agent)),
                                     )
                                     .child(
                                         Input::new(&self.agent_remote_agent_input)
@@ -6069,7 +6106,7 @@ impl MortenxApp {
                                         div()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(tr.agent_api_key),
+                                            .child(st(tr.agent_api_key)),
                                     )
                                     .child(
                                         Input::new(&self.agent_api_key_input)
@@ -6093,7 +6130,7 @@ impl MortenxApp {
                                         div()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(tr.model),
+                                            .child(st(tr.model)),
                                     )
                                     .child(
                                         Input::new(&self.agent_model_input)
@@ -6110,7 +6147,7 @@ impl MortenxApp {
                                         div()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(tr.agent_max_turns),
+                                            .child(st(tr.agent_max_turns)),
                                     )
                                     .child(
                                         Input::new(&self.agent_max_turns_input)
@@ -6126,7 +6163,7 @@ impl MortenxApp {
                                 div()
                                     .text_xs()
                                     .text_color(theme.muted_foreground)
-                                    .child(tr.agent_system_prompt),
+                                    .child(st(tr.agent_system_prompt)),
                             )
                             .child(
                                 Textarea::new(&self.agent_system_prompt_input)
@@ -6241,7 +6278,7 @@ impl MortenxApp {
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(theme.foreground)
                                                     .text_ellipsis()
-                                                    .child(display_agent_name(&agent, tr)),
+                                                    .child(st(display_agent_name(&agent, tr))),
                                             )
                                             .child(
                                                 div()
@@ -6251,7 +6288,7 @@ impl MortenxApp {
                                                     .rounded_full()
                                                     .bg(accent.opacity(0.12))
                                                     .text_color(accent)
-                                                    .child(kind_label),
+                                                    .child(st(kind_label)),
                                             )
                                             .when(agent.is_builtin, |this| {
                                                 this.child(
@@ -6262,7 +6299,7 @@ impl MortenxApp {
                                                         .rounded_full()
                                                         .bg(theme.primary.opacity(0.15))
                                                         .text_color(theme.primary)
-                                                        .child(tr.default_badge),
+                                                        .child(st(tr.default_badge)),
                                                 )
                                             }),
                                     )
@@ -6272,11 +6309,11 @@ impl MortenxApp {
                                         let description = display_agent_desc(&agent, tr);
                                         let description = description.trim();
                                         div().text_xs().text_color(theme.muted_foreground).child(
-                                            if description.is_empty() {
+                                            st(if description.is_empty() {
                                                 updated
                                             } else {
                                                 format!("{description} · {updated}")
-                                            },
+                                            }),
                                         )
                                     }),
                             )
@@ -6361,7 +6398,7 @@ impl MortenxApp {
                         .text_xs()
                         .font_family(theme.mono_font_family.clone())
                         .text_color(theme.muted_foreground)
-                        .child(detail_line),
+                        .child(st(detail_line)),
                 );
                 body = body.child(card);
             }
@@ -6428,7 +6465,7 @@ impl MortenxApp {
                                             .text_sm()
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.foreground)
-                                            .child(server.name.clone()),
+                                            .child(st(server.name.clone())),
                                     ),
                             )
                             .child(
@@ -6443,7 +6480,7 @@ impl MortenxApp {
                                             .rounded_full()
                                             .bg(theme.muted)
                                             .text_color(theme.muted_foreground)
-                                            .child("stdio"),
+                                            .child(st("stdio")),
                                     )
                                     .child(
                                         div()
@@ -6453,11 +6490,11 @@ impl MortenxApp {
                                             .rounded_full()
                                             .bg(theme.muted)
                                             .text_color(status_color)
-                                            .child(if server.enabled {
+                                            .child(st(if server.enabled {
                                                 tr.enabled
                                             } else {
                                                 tr.disabled
-                                            }),
+                                            })),
                                     ),
                             ),
                     )
@@ -6465,32 +6502,32 @@ impl MortenxApp {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(tr.mcp_command),
+                            .child(st(tr.mcp_command)),
                     )
                     .child(
                         div()
                             .text_xs()
                             .font_family(theme.mono_font_family.clone())
                             .text_color(theme.foreground)
-                            .child(command_line),
+                            .child(st(command_line)),
                     );
                 if !env_keys.is_empty() {
                     card = card.child(
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(format!("{}: {}", tr.mcp_env, env_keys.join(", "))),
+                            .child(st(format!("{}: {}", tr.mcp_env, env_keys.join(", ")))),
                     );
                 }
                 body = body.child(card);
             }
-            body = body.child(div().text_xs().text_color(theme.muted_foreground).child(
+            body = body.child(div().text_xs().text_color(theme.muted_foreground).child(st(
                 if scoped {
                     tr.mcp_note_scoped
                 } else {
                     tr.mcp_note
                 },
-            ));
+            )));
         }
         body.into_any_element()
     }
@@ -6514,7 +6551,7 @@ impl MortenxApp {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
-                            .child(tr.create_skill),
+                            .child(st(tr.create_skill)),
                     )
                     .child(Input::new(&self.skill_name).small())
                     .child(Input::new(&self.skill_desc).small())
@@ -6617,7 +6654,7 @@ impl MortenxApp {
                                                     .text_sm()
                                                     .font_weight(FontWeight::SEMIBOLD)
                                                     .text_color(theme.foreground)
-                                                    .child(skill.name.clone()),
+                                                    .child(st(skill.name.clone())),
                                             )
                                             .child(
                                                 div()
@@ -6627,23 +6664,23 @@ impl MortenxApp {
                                                     .rounded_full()
                                                     .bg(theme.muted)
                                                     .text_color(theme.muted_foreground)
-                                                    .child(format!("/{}", skill.name)),
+                                                    .child(st(format!("/{}", skill.name))),
                                             ),
                                     )
                                     .child(
                                         div().text_xs().text_color(theme.muted_foreground).child(
-                                            if skill.description.is_empty() {
+                                            st(if skill.description.is_empty() {
                                                 tr.no_description.into()
                                             } else {
                                                 skill.description.clone()
-                                            },
+                                            }),
                                         ),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(tf(tr.allowed_tools, &[&allowed])),
+                                            .child(st(tf(tr.allowed_tools, &[&allowed]))),
                                     ),
                             ),
                     )
@@ -6695,7 +6732,7 @@ impl MortenxApp {
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.foreground)
-                                    .child(tf(tr.skill_detail_title, &[&skill.name])),
+                                    .child(st(tf(tr.skill_detail_title, &[&skill.name]))),
                             )
                             .child(
                                 Button::new("close-skill-detail")
@@ -6712,7 +6749,7 @@ impl MortenxApp {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(skill.description.clone()),
+                            .child(st(skill.description.clone())),
                     )
                     .child(
                         div()
@@ -6727,7 +6764,7 @@ impl MortenxApp {
                                     .text_xs()
                                     .font_family(theme.mono_font_family.clone())
                                     .text_color(theme.foreground)
-                                    .child(skill.body.clone()),
+                                    .child(st(skill.body.clone())),
                             ),
                     ),
             );
@@ -6753,7 +6790,7 @@ impl MortenxApp {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.foreground)
-                    .child(tr.add_memory),
+                    .child(st(tr.add_memory)),
             )
             .child(
                 h_flex()
@@ -6831,7 +6868,7 @@ impl MortenxApp {
                                     div()
                                         .text_sm()
                                         .text_color(theme.foreground)
-                                        .child(memory.content.clone()),
+                                        .child(st(memory.content.clone())),
                                 )
                                 .child(
                                     h_flex()
@@ -6846,14 +6883,14 @@ impl MortenxApp {
                                                     .rounded_full()
                                                     .bg(theme.muted)
                                                     .text_color(theme.muted_foreground)
-                                                    .child(cat),
+                                                    .child(st(cat)),
                                             )
                                         })
                                         .child(
                                             div()
                                                 .text_xs()
                                                 .text_color(theme.muted_foreground)
-                                                .child(short_time(&memory.created_at)),
+                                                .child(st(short_time(&memory.created_at))),
                                         ),
                                 ),
                         )
@@ -6934,7 +6971,7 @@ impl MortenxApp {
                                 .text_sm()
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .text_color(theme.foreground)
-                                .child(tr.new_project),
+                                .child(st(tr.new_project)),
                         ),
                 );
             if !self.projects.is_empty() {
@@ -7037,7 +7074,7 @@ impl MortenxApp {
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .text_color(theme.foreground)
                                             .text_ellipsis()
-                                            .child(project.name.clone()),
+                                            .child(st(project.name.clone())),
                                     )
                                     .child(
                                         div()
@@ -7047,7 +7084,7 @@ impl MortenxApp {
                                             .rounded_full()
                                             .bg(theme.muted)
                                             .text_color(status_color)
-                                            .child(status_label),
+                                            .child(st(status_label)),
                                     ),
                             )
                             .child({
@@ -7117,13 +7154,13 @@ impl MortenxApp {
                                     })
                             }),
                     )
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(
+                    .child(div().text_xs().text_color(theme.muted_foreground).child(st(
                         if project.description.trim().is_empty() {
                             tr.no_description.into()
                         } else {
                             project.description.clone()
                         },
-                    ))
+                    )))
                     .when(!project.instructions.trim().is_empty(), |this| {
                         this.child(
                             v_flex()
@@ -7137,13 +7174,13 @@ impl MortenxApp {
                                     div()
                                         .text_xs()
                                         .text_color(theme.muted_foreground)
-                                        .child(tr.project_instructions),
+                                        .child(st(tr.project_instructions)),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(theme.foreground)
-                                        .child(project.instructions.clone()),
+                                        .child(st(project.instructions.clone())),
                                 ),
                         )
                     })
@@ -7151,7 +7188,7 @@ impl MortenxApp {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(tf(tr.updated_at, &[&short_time(&project.updated_at)])),
+                            .child(st(tf(tr.updated_at, &[&short_time(&project.updated_at)]))),
                     );
                 body = body.child(overview);
 
@@ -7176,7 +7213,7 @@ impl MortenxApp {
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.foreground)
-                                    .child(tr.project_shared_files),
+                                    .child(st(tr.project_shared_files)),
                             )
                             .child(
                                 Button::new(SharedString::from(format!("project-upload-{}", pid)))
@@ -7200,7 +7237,7 @@ impl MortenxApp {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(tr.project_no_shared_files),
+                            .child(st(tr.project_no_shared_files)),
                     );
                 } else {
                     for upload in uploads {
@@ -7235,13 +7272,13 @@ impl MortenxApp {
                                         .text_xs()
                                         .text_color(theme.foreground)
                                         .text_ellipsis()
-                                        .child(upload.path.clone()),
+                                        .child(st(upload.path.clone())),
                                 )
                                 .child(
                                     div()
                                         .text_xs()
                                         .text_color(theme.muted_foreground)
-                                        .child(format_size(upload.size.max(0) as u64)),
+                                        .child(st(format_size(upload.size.max(0) as u64))),
                                 )
                                 .child(
                                     Button::new(SharedString::from(format!(
@@ -7356,7 +7393,7 @@ impl MortenxApp {
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.foreground)
-                                    .child(tr.project_agents),
+                                    .child(st(tr.project_agents)),
                             )
                             .child(add_control),
                     );
@@ -7365,7 +7402,7 @@ impl MortenxApp {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(tr.project_no_agents),
+                            .child(st(tr.project_no_agents)),
                     );
                 } else {
                     for agent in project_agents {
@@ -7420,7 +7457,7 @@ impl MortenxApp {
                                                         .font_weight(FontWeight::MEDIUM)
                                                         .text_color(theme.foreground)
                                                         .text_ellipsis()
-                                                        .child(display_agent_name(&agent, tr)),
+                                                        .child(st(display_agent_name(&agent, tr))),
                                                 )
                                                 .child(
                                                     div()
@@ -7430,7 +7467,7 @@ impl MortenxApp {
                                                         .rounded_full()
                                                         .bg(accent.opacity(0.12))
                                                         .text_color(accent)
-                                                        .child(kind_label),
+                                                        .child(st(kind_label)),
                                                 )
                                                 .when(agent.is_builtin, |this| {
                                                     this.child(
@@ -7441,7 +7478,7 @@ impl MortenxApp {
                                                             .rounded_full()
                                                             .bg(theme.primary.opacity(0.15))
                                                             .text_color(theme.primary)
-                                                            .child(tr.default_badge),
+                                                            .child(st(tr.default_badge)),
                                                     )
                                                 }),
                                         )
@@ -7450,7 +7487,7 @@ impl MortenxApp {
                                                 .text_xs()
                                                 .text_color(theme.muted_foreground)
                                                 .text_ellipsis()
-                                                .child(desc),
+                                                .child(st(desc)),
                                         ),
                                 )
                                 .child(
@@ -7490,7 +7527,7 @@ impl MortenxApp {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
-                            .child(tr.project_threads),
+                            .child(st(tr.project_threads)),
                     );
                 let threads: Vec<ThreadSummary> = self
                     .threads
@@ -7503,7 +7540,7 @@ impl MortenxApp {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(tr.no_conversations),
+                            .child(st(tr.no_conversations)),
                     );
                 } else {
                     for t in threads {
@@ -7520,7 +7557,7 @@ impl MortenxApp {
                                 .bg(theme.background)
                                 .border_1()
                                 .border_color(theme.border)
-                                .child(div().flex_1().min_w_0().text_sm().child(title))
+                                .child(div().flex_1().min_w_0().text_sm().child(st(title)))
                                 .child(
                                     Button::new(SharedString::from(format!(
                                         "project-thread-{}-{}",
@@ -7583,7 +7620,7 @@ impl MortenxApp {
                     .flex_shrink_0()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(label.to_string()),
+                    .child(st(label.to_string())),
             )
             .child(
                 div()
@@ -7592,7 +7629,7 @@ impl MortenxApp {
                     .text_xs()
                     .font_family(theme.mono_font_family.clone())
                     .text_color(theme.foreground)
-                    .child(value),
+                    .child(st(value)),
             )
             .into_any_element()
     }
@@ -7619,7 +7656,7 @@ impl MortenxApp {
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.foreground)
                     .pb_1()
-                    .child(title.to_string()),
+                    .child(st(title.to_string())),
             )
             .children(children)
             .into_any_element()
@@ -7681,7 +7718,7 @@ impl MortenxApp {
                                     .text_sm()
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(theme.foreground)
-                                    .child(display),
+                                    .child(st(display)),
                             )
                             .child(
                                 div()
@@ -7691,7 +7728,7 @@ impl MortenxApp {
                                     .rounded_full()
                                     .bg(theme.muted)
                                     .text_color(theme.muted_foreground)
-                                    .child(tf(tr.model_badge, &[&name])),
+                                    .child(st(tf(tr.model_badge, &[&name]))),
                             )
                             .when(is_default, |this| {
                                 this.child(
@@ -7702,7 +7739,7 @@ impl MortenxApp {
                                         .rounded_full()
                                         .bg(theme.primary.opacity(0.15))
                                         .text_color(theme.primary)
-                                        .child(tr.default_badge),
+                                        .child(st(tr.default_badge)),
                                 )
                             }),
                     )
@@ -7710,14 +7747,14 @@ impl MortenxApp {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(tf(tr.provider_upstream, &[&provider, &wire])),
+                            .child(st(tf(tr.provider_upstream, &[&provider, &wire]))),
                     )
                     .child(
                         div()
                             .text_xs()
                             .font_family(theme.mono_font_family.clone())
                             .text_color(theme.muted_foreground)
-                            .child(tf(tr.base_url, &[&base])),
+                            .child(st(tf(tr.base_url, &[&base]))),
                     )
                     .child(
                         div()
@@ -7733,7 +7770,7 @@ impl MortenxApp {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(tr.no_models)
+                    .child(st(tr.no_models))
                     .into_any_element(),
             );
         }
@@ -7742,7 +7779,7 @@ impl MortenxApp {
             div()
                 .text_xs()
                 .text_color(theme.muted_foreground)
-                .child(tr.models_note),
+                .child(st(tr.models_note)),
         );
 
         let bool_str = |b: bool| if b { tr.yes } else { tr.no };
@@ -7886,7 +7923,7 @@ impl MortenxApp {
                     .bg(theme.danger.opacity(0.08))
                     .text_color(theme.danger)
                     .child(Icon::new(IconName::CircleAlert).small())
-                    .child(div().text_xs().child(err.clone()))
+                    .child(div().text_xs().child(st(err.clone())))
                     .into_any_element(),
             );
         }
@@ -7902,7 +7939,7 @@ impl MortenxApp {
                     .bg(theme.success.opacity(0.08))
                     .text_color(theme.success)
                     .child(Icon::new(IconName::CircleCheck).small())
-                    .child(div().text_xs().child(notice.clone()))
+                    .child(div().text_xs().child(st(notice.clone())))
                     .into_any_element(),
             );
         }
@@ -7933,7 +7970,7 @@ impl MortenxApp {
                     .text_sm()
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(theme.foreground)
-                    .child(title.to_string()),
+                    .child(st(title.to_string())),
             );
         if let Some(banner) = self.render_banner(cx) {
             panel = panel.child(banner);
@@ -7981,7 +8018,7 @@ impl MortenxApp {
                                     div()
                                         .text_xs()
                                         .text_color(theme.muted_foreground)
-                                        .child(tr.fork_max_messages),
+                                        .child(st(tr.fork_max_messages)),
                                 ),
                             ),
                         )
@@ -8015,7 +8052,7 @@ impl MortenxApp {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(tr.export_format.to_string()),
+                                .child(st(tr.export_format.to_string())),
                         )
                         .child(
                             Button::new("export-format-markdown")
@@ -8045,7 +8082,7 @@ impl MortenxApp {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(tr.export_path.to_string()),
+                                .child(st(tr.export_path.to_string())),
                         )
                         .child(
                             div()
@@ -8124,7 +8161,10 @@ impl MortenxApp {
                 div()
                     .text_xs()
                     .text_color(theme.muted_foreground)
-                    .child(tf(tr.search_result_count, &[&count.to_string(), &query])),
+                    .child(st(tf(
+                        tr.search_result_count,
+                        &[&count.to_string(), &query],
+                    ))),
             );
             if self.search_results.is_empty() {
                 body = body.child(self.empty_state(
@@ -8151,7 +8191,7 @@ impl MortenxApp {
                             .rounded_full()
                             .bg(theme.muted)
                             .text_color(theme.muted_foreground)
-                            .child(label.to_string()),
+                            .child(st(label.to_string())),
                     );
                 }
                 body = body.child(
@@ -8182,14 +8222,14 @@ impl MortenxApp {
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.foreground)
-                                        .child(display_thread_title(&result.title, tr)),
+                                        .child(st(display_thread_title(&result.title, tr))),
                                 )
                                 .child(
                                     h_flex().items_center().gap_2().child(chips).child(
                                         div()
                                             .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(short_time(&result.updated_at)),
+                                            .child(st(short_time(&result.updated_at))),
                                     ),
                                 ),
                         )
@@ -8197,7 +8237,7 @@ impl MortenxApp {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(result.snippet.clone()),
+                                .child(st(result.snippet.clone())),
                         ),
                 );
             }
@@ -8313,21 +8353,21 @@ impl MortenxApp {
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(label),
+                            .child(st(label)),
                     )
                     .child(
                         div()
                             .text_size(px(24.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
-                            .child(value),
+                            .child(st(value)),
                     );
                 if !detail.is_empty() {
                     card = card.child(
                         div()
                             .text_xs()
                             .text_color(theme.muted_foreground)
-                            .child(detail),
+                            .child(st(detail)),
                     );
                 }
                 grid = grid.child(card);
@@ -8345,14 +8385,14 @@ impl MortenxApp {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(status_text(tr, status).to_string()),
+                                .child(st(status_text(tr, status).to_string())),
                         )
                         .child(
                             div()
                                 .text_xs()
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(theme.foreground)
-                                .child(count.to_string()),
+                                .child(st(count.to_string())),
                         )
                         .into_any_element(),
                 );
@@ -8371,14 +8411,14 @@ impl MortenxApp {
                         .text_sm()
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.foreground)
-                        .child(tr.stat_by_status.to_string()),
+                        .child(st(tr.stat_by_status.to_string())),
                 );
             if status_rows.is_empty() {
                 status_card = status_card.child(
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child("-"),
+                        .child(st("-")),
                 );
             } else {
                 status_card = status_card.children(status_rows);
@@ -8400,7 +8440,7 @@ impl MortenxApp {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(theme.foreground)
                         .pb_1()
-                        .child(tr.stat_models.to_string()),
+                        .child(st(tr.stat_models.to_string())),
                 )
                 .child(
                     h_flex()
@@ -8414,35 +8454,35 @@ impl MortenxApp {
                                 .flex_1()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(tr.stat_model.to_string()),
+                                .child(st(tr.stat_model.to_string())),
                         )
                         .child(
                             div()
                                 .w(px(70.))
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(tr.stat_runs_col.to_string()),
+                                .child(st(tr.stat_runs_col.to_string())),
                         )
                         .child(
                             div()
                                 .w(px(100.))
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(tr.stat_input_col.to_string()),
+                                .child(st(tr.stat_input_col.to_string())),
                         )
                         .child(
                             div()
                                 .w(px(100.))
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(tr.stat_output_col.to_string()),
+                                .child(st(tr.stat_output_col.to_string())),
                         )
                         .child(
                             div()
                                 .w(px(110.))
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(tr.stat_total_col.to_string()),
+                                .child(st(tr.stat_total_col.to_string())),
                         ),
                 );
             if stats.models.is_empty() {
@@ -8450,7 +8490,7 @@ impl MortenxApp {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(tr.stat_no_models.to_string()),
+                        .child(st(tr.stat_no_models.to_string())),
                 );
             }
             for model in &stats.models {
@@ -8464,35 +8504,35 @@ impl MortenxApp {
                                 .flex_1()
                                 .text_xs()
                                 .text_color(theme.foreground)
-                                .child(model.model_name.clone()),
+                                .child(st(model.model_name.clone())),
                         )
                         .child(
                             div()
                                 .w(px(70.))
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(model.runs.to_string()),
+                                .child(st(model.runs.to_string())),
                         )
                         .child(
                             div()
                                 .w(px(100.))
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(model.input_tokens.to_string()),
+                                .child(st(model.input_tokens.to_string())),
                         )
                         .child(
                             div()
                                 .w(px(100.))
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(model.output_tokens.to_string()),
+                                .child(st(model.output_tokens.to_string())),
                         )
                         .child(
                             div()
                                 .w(px(110.))
                                 .text_xs()
                                 .text_color(theme.foreground)
-                                .child(model.total_tokens.to_string()),
+                                .child(st(model.total_tokens.to_string())),
                         ),
                 );
             }
@@ -8503,7 +8543,7 @@ impl MortenxApp {
                     .py_8()
                     .text_sm()
                     .text_color(theme.muted_foreground)
-                    .child("…"),
+                    .child(st("…")),
             );
         }
         v_flex()
@@ -8577,7 +8617,7 @@ impl MortenxApp {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
-                            .child(tr.create_task.to_string()),
+                            .child(st(tr.create_task.to_string())),
                     )
                     .child(Input::new(&self.task_name).small())
                     .child(Input::new(&self.task_schedule).small())
@@ -8671,7 +8711,7 @@ impl MortenxApp {
                                         .text_sm()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(theme.foreground)
-                                        .child(task.name.clone()),
+                                        .child(st(task.name.clone())),
                                 )
                                 .child(
                                     div()
@@ -8681,7 +8721,7 @@ impl MortenxApp {
                                         .rounded_full()
                                         .bg(theme.muted)
                                         .text_color(badge_color)
-                                        .child(status_badge.to_string()),
+                                        .child(st(status_badge.to_string())),
                                 )
                                 .child(
                                     div()
@@ -8691,7 +8731,7 @@ impl MortenxApp {
                                         .rounded_full()
                                         .bg(theme.muted)
                                         .text_color(theme.muted_foreground)
-                                        .child(task.schedule.clone()),
+                                        .child(st(task.schedule.clone())),
                                 ),
                         )
                         .child(
@@ -8767,7 +8807,7 @@ impl MortenxApp {
                     div()
                         .text_xs()
                         .text_color(theme.muted_foreground)
-                        .child(task.prompt.clone()),
+                        .child(st(task.prompt.clone())),
                 );
             }
             let mut meta = format!("{} · {}", tf(tr.task_next_run, &[&next_run]), last_run);
@@ -8863,6 +8903,7 @@ impl MortenxApp {
 
 impl Render for MortenxApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        reset_selectable_text_ids();
         self.render_root(cx)
     }
 }
@@ -9274,6 +9315,7 @@ mod tests {
     use gpui_kit::base::Root;
     use gpui_kit::component::ThemeMode;
     use gpui_kit::test::TestWindowExt;
+    use gpui_kit::{div, IntoElement, ParentElement as _, Styled as _};
     use gpui_kit::{
         px, size, AnyWindowHandle, App, AppContext as _, Context, Entity, Pixels, Render, Size,
         TestAppContext, Window, WindowHandle,
@@ -10250,5 +10292,40 @@ mod tests {
         assert_eq!(super::mcp_group_name("github mcp"), "github mcp");
         assert_eq!(super::mcp_group_name("Filesystem"), "Filesystem mcp");
         assert_eq!(super::mcp_group_name(""), "mcp");
+    }
+    struct CopyTestView;
+
+    impl Render for CopyTestView {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                div()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .child(super::st("alpha beta"))
+                    .child(super::st("gamma delta")),
+            )
+        }
+    }
+
+    #[gpui_kit::test]
+    fn all_text_runs_are_selectable_and_copyable(cx: &mut TestAppContext) {
+        use gpui_kit::base::TextSelection;
+        use gpui_kit::point;
+
+        cx.update(gpui_kit::init);
+        let (handle, _view) = open_window(cx, Some(size(px(400.), px(200.))), |_, cx| {
+            cx.new(|_| CopyTestView)
+        });
+        cx.update_window(AnyWindowHandle::from(handle), |_, window, cx| {
+            window.render_frame(cx);
+            window.drag(point(px(8.), px(18.)), point(px(220.), px(52.)), cx);
+            let selected = TextSelection::selected_text(window, cx);
+            assert!(
+                selected.contains("alpha beta") && selected.contains("gamma delta"),
+                "expected selectable text, got {selected:?}"
+            );
+        })
+        .unwrap();
     }
 }
