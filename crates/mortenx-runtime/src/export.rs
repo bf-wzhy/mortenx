@@ -29,6 +29,7 @@ pub fn build_thread_export(
     let thread = store.get_thread(thread_id)?;
     let messages = visible_messages(store, thread_id)?;
     let runs = store.list_runs(thread_id, 1000)?;
+    let events = store.list_thread_events(thread_id)?;
     let checkpoint = store.latest_checkpoint(thread_id)?;
     Ok(json!({
         "export_version": 1,
@@ -42,6 +43,7 @@ pub fn build_thread_export(
         "messages": messages,
         "message_count": messages.len(),
         "runs": runs,
+        "events": events,
     }))
 }
 

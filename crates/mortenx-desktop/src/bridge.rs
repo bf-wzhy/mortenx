@@ -353,6 +353,10 @@ pub enum WorkerEvent {
         thread_id: String,
         entry: ActivityEntry,
     },
+    ActivityTimeline {
+        thread_id: String,
+        entries: Vec<ActivityEntry>,
+    },
     Usage {
         thread_id: String,
         run_id: String,
@@ -761,6 +765,61 @@ impl Worker {
         }
     }
 
+    fn load_activity(&self, thread_id: &str) {
+        match self.manager.store().list_thread_events(thread_id) {
+            Ok(events) => {
+                let mut pending_deltas: std::collections::HashMap<(String, String), Vec<i64>> =
+                    std::collections::HashMap::new();
+                let mut delta_parents: std::collections::HashMap<i64, i64> =
+                    std::collections::HashMap::new();
+                for event in events.iter().rev() {
+                    if event.event_type == "message.delta" {
+                        pending_deltas
+                            .entry((event.run_id.clone(), event_turn_key(event)))
+                            .or_default()
+                            .push(event.seq);
+                    } else if event.event_type == "message.assistant" {
+                        let key = (event.run_id.clone(), event_turn_key(event));
+                        let mut deltas = pending_deltas.remove(&key).unwrap_or_default();
+                        if deltas.is_empty() {
+                            let keys: Vec<_> = pending_deltas
+                                .keys()
+                                .filter(|(run_id, _)| run_id == &event.run_id)
+                                .cloned()
+                                .collect();
+                            for key in keys {
+                                if let Some(seqs) = pending_deltas.remove(&key) {
+                                    deltas.extend(seqs);
+                                }
+                            }
+                        }
+                        deltas.sort_unstable();
+                        for seq in deltas {
+                            delta_parents.insert(seq, event.seq);
+                        }
+                    }
+                }
+                let entries = events
+                    .iter()
+                    .map(|event| {
+                        let mut entry = activity_entry_from_run_event(event);
+                        if let Some(parent) = delta_parents.get(&event.seq) {
+                            entry.group_id = Some(format!("event-{parent}"));
+                        }
+                        entry
+                    })
+                    .collect();
+                self.emit(WorkerEvent::ActivityTimeline {
+                    thread_id: thread_id.to_string(),
+                    entries,
+                });
+            }
+            Err(e) => self.emit(WorkerEvent::Error {
+                message: e.to_string(),
+            }),
+        }
+    }
+
     fn load_agents(&self) {
         match self.manager.store().list_agents() {
             Ok(agents) => self.emit(WorkerEvent::Agents {
@@ -1120,6 +1179,7 @@ impl Worker {
                         });
                         self.load_subagents(&thread_id);
                         self.load_approvals(&thread_id);
+                        self.load_activity(&thread_id);
                     }
                     Err(e) => self.emit(WorkerEvent::Error {
                         message: e.to_string(),
@@ -1611,7 +1671,19 @@ impl Worker {
                 .store()
                 .create_agent(&name, &description, &kind, config)
             {
-                Ok(_) => self.load_agents(),
+                Ok(agent) => {
+                    for server in &self.config.mcp.servers {
+                        let _ = self.manager.store().save_agent_mcp_server(
+                            &agent.id,
+                            &server.name,
+                            &server.command,
+                            &server.args,
+                            &server.env,
+                            server.enabled,
+                        );
+                    }
+                    self.load_agents();
+                }
                 Err(e) => self.emit(WorkerEvent::Error {
                     message: e.to_string(),
                 }),
@@ -1801,6 +1873,7 @@ impl Worker {
             thread_id: thread_id.clone(),
             messages,
         });
+        self.load_activity(&thread_id);
 
         let mut configurable = std::collections::HashMap::new();
         if let Some(m) = model {
@@ -1871,9 +1944,232 @@ impl Worker {
             thread_id: thread_id.clone(),
             messages: context,
         });
+        self.load_activity(&thread_id);
         self.load_threads();
         let _ = last_usage;
         self.load_artifacts(&thread_id);
+    }
+}
+
+fn value_string(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        other => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+fn value_pretty(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        other => serde_json::to_string_pretty(other).unwrap_or_default(),
+    }
+}
+
+fn event_turn_key(event: &mortenx_core::RunEvent) -> String {
+    event
+        .content
+        .get("metadata")
+        .and_then(|metadata| metadata.get("turn"))
+        .map(|turn| turn.to_string())
+        .unwrap_or_else(|| "0".to_string())
+}
+
+fn activity_entry_from_run_event(event: &mortenx_core::RunEvent) -> ActivityEntry {
+    let content = &event.content;
+    let mut kind = "event";
+    let mut title = event.event_type.clone();
+    let mut detail = String::new();
+    let mut is_error = matches!(event.category, mortenx_core::event::EventCategory::Error);
+    match event.event_type.as_str() {
+        "run.start" => {
+            kind = "run";
+            title = String::new();
+            detail = content.get("model").map(value_string).unwrap_or_default();
+        }
+        "run.end" => {
+            kind = "finished";
+            let status = content
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("success");
+            title = status.to_string();
+            if status == "error" {
+                is_error = true;
+            }
+            let error = content
+                .get("error")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.is_empty());
+            let stop = content
+                .get("stop_reason")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.is_empty());
+            detail = error.or(stop).unwrap_or("").to_string();
+        }
+        "run.error" => {
+            kind = "error";
+            title = content
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("RunError")
+                .to_string();
+            detail = content
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            is_error = true;
+        }
+        "tool.start" => {
+            kind = "tool_start";
+            title = content
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("tool")
+                .to_string();
+            detail = content
+                .get("arguments")
+                .map(value_pretty)
+                .unwrap_or_default();
+        }
+        "tool.result" => {
+            kind = "tool";
+            title = content
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("tool")
+                .to_string();
+            detail = content.get("content").map(value_string).unwrap_or_default();
+            is_error = content
+                .get("is_error")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+        }
+        "graph.update" => {
+            let node = content.get("node").and_then(|v| v.as_str()).unwrap_or("");
+            if node == "tools" {
+                kind = "tools";
+                title = String::new();
+                detail = content.get("update").map(value_pretty).unwrap_or_default();
+            } else {
+                title = format!("graph.update · {}", node);
+                detail = content.get("update").map(value_pretty).unwrap_or_default();
+            }
+        }
+        "message.assistant" => {
+            kind = "message";
+            detail = content
+                .get("message")
+                .and_then(|m| m.get("content"))
+                .map(value_string)
+                .unwrap_or_default();
+        }
+        "message.delta" => {
+            kind = "delta";
+            detail = content.get("delta").map(value_string).unwrap_or_default();
+        }
+        "state.values" => {
+            kind = "state";
+            detail = content.get("values").map(value_pretty).unwrap_or_default();
+        }
+        _ => {
+            if let Some(name) = content.get("name").and_then(|v| v.as_str()) {
+                let data = content.get("data").cloned().unwrap_or(Value::Null);
+                match name {
+                    "tool_start" => {
+                        kind = "tool_start";
+                        title = data
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("tool")
+                            .to_string();
+                        detail = data.get("arguments").map(value_pretty).unwrap_or_default();
+                    }
+                    "tool_result" => {
+                        kind = "tool";
+                        title = data
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("tool")
+                            .to_string();
+                        detail = data.get("content").map(value_string).unwrap_or_default();
+                        is_error = data
+                            .get("is_error")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                    }
+                    "tool_error" => {
+                        kind = "tool_error";
+                        title = data
+                            .get("name")
+                            .or_else(|| data.get("tool"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("tool")
+                            .to_string();
+                        detail = data.get("error").map(value_string).unwrap_or_default();
+                        is_error = true;
+                    }
+                    "approval_request" => {
+                        kind = "approval";
+                        title = data
+                            .get("tool")
+                            .or_else(|| data.get("name"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("tool")
+                            .to_string();
+                    }
+                    "mcp_tools" => {
+                        kind = "mcp";
+                        title = String::new();
+                        detail = data.get("tools").map(value_pretty).unwrap_or_default();
+                    }
+                    "context_compacted" => {
+                        kind = "context";
+                        title = String::new();
+                        detail = data
+                            .get("summarized_messages")
+                            .map(value_string)
+                            .unwrap_or_default();
+                    }
+                    _ => {
+                        title = name.to_string();
+                        detail = value_pretty(&data);
+                    }
+                }
+            } else {
+                detail = value_pretty(content);
+            }
+        }
+    }
+    let mut raw_value = json!({
+        "thread_id": event.thread_id,
+        "run_id": event.run_id,
+        "seq": event.seq,
+        "event_type": event.event_type,
+        "category": event.category,
+        "created_at": event.created_at,
+        "content": event.content,
+        "metadata": event.metadata,
+    });
+    if let Some(raw) = &event.raw_json {
+        if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+            raw_value["raw"] = parsed;
+        } else {
+            raw_value["raw"] = Value::String(raw.clone());
+        }
+    }
+    ActivityEntry {
+        id: format!("event-{}", event.seq),
+        kind: kind.to_string(),
+        title,
+        detail,
+        is_error,
+        created_at: event.created_at.clone(),
+        raw: serde_json::to_string_pretty(&raw_value).unwrap_or_default(),
+        seq: Some(event.seq),
+        group_id: None,
     }
 }
 
@@ -2290,6 +2586,52 @@ fn pick_local_file() -> Option<PathBuf> {
     }
 }
 
+fn sync_agent_mcp_defaults(manager: &RunManager, config: &AppConfig) {
+    let store = manager.store();
+    // The built-in default agent mirrors the global config MCP servers so
+    // activity/tools and the agent info tab always agree.
+    if let Ok(existing) = store.list_agent_mcp_servers(mortenx_runtime::BUILTIN_AGENT_ID) {
+        for old in existing {
+            if !config.mcp.servers.iter().any(|s| s.name == old.name) {
+                let _ = store.delete_agent_mcp_server(mortenx_runtime::BUILTIN_AGENT_ID, &old.name);
+            }
+        }
+    }
+    for server in &config.mcp.servers {
+        let _ = store.save_agent_mcp_server(
+            mortenx_runtime::BUILTIN_AGENT_ID,
+            &server.name,
+            &server.command,
+            &server.args,
+            &server.env,
+            server.enabled,
+        );
+    }
+    // Backfill agents created before per-agent MCP records existed.
+    for agent in store.list_agents().unwrap_or_default() {
+        if agent.id == mortenx_runtime::BUILTIN_AGENT_ID {
+            continue;
+        }
+        let empty = store
+            .list_agent_mcp_servers(&agent.id)
+            .map(|servers| servers.is_empty())
+            .unwrap_or(false);
+        if !empty {
+            continue;
+        }
+        for server in &config.mcp.servers {
+            let _ = store.save_agent_mcp_server(
+                &agent.id,
+                &server.name,
+                &server.command,
+                &server.args,
+                &server.env,
+                server.enabled,
+            );
+        }
+    }
+}
+
 async fn worker_main(
     config: AppConfig,
     root: PathBuf,
@@ -2306,6 +2648,7 @@ async fn worker_main(
             return;
         }
     };
+    sync_agent_mcp_defaults(&manager, &config);
     let skill_store = Arc::new(SkillStore::from_config(&config.skills, &root));
     let memory_store = if config.memory.enabled {
         let path = root.join(&config.memory.path);
@@ -2872,6 +3215,127 @@ default_model: "mock"
             &mut events,
             |ev| matches!(ev, WorkerEvent::McpServers { agent_id: Some(id), servers } if id == &agent_id && servers.is_empty()),
         )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn bridge_emits_persisted_activity_timeline_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let Bridge {
+            commands,
+            mut events,
+        } = Bridge::spawn(mock_config(), dir.path().to_path_buf());
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Ready { .. })).await;
+        let _ = commands.unbounded_send(WorkerCommand::SendMessage {
+            thread_id: None,
+            text: "activity audit".into(),
+            model: None,
+            agent_id: None,
+        });
+        let _ = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::RunFinished { .. })
+        })
+        .await;
+        let ev = wait_for(
+            &mut events,
+            |ev| matches!(ev, WorkerEvent::ActivityTimeline { entries, .. } if entries.len() >= 2),
+        )
+        .await;
+        if let WorkerEvent::ActivityTimeline { entries, .. } = ev {
+            assert!(entries
+                .windows(2)
+                .all(|pair| pair[0].created_at >= pair[1].created_at));
+            assert!(entries.iter().any(|entry| entry.kind == "run"));
+            assert!(entries.iter().any(|entry| entry.kind == "finished"));
+            assert!(entries.iter().all(|entry| !entry.raw.is_empty()));
+            assert!(entries.iter().any(|entry| entry.raw.contains("\"kind\"")));
+            assert!(entries.iter().all(|entry| entry.seq.is_some()));
+            let deltas: Vec<_> = entries
+                .iter()
+                .filter(|entry| entry.kind == "delta")
+                .collect();
+            assert!(!deltas.is_empty());
+            let message_ids: Vec<_> = entries
+                .iter()
+                .filter(|entry| entry.kind == "message")
+                .map(|entry| entry.id.as_str())
+                .collect();
+            assert!(!message_ids.is_empty());
+            for delta in deltas {
+                assert!(delta
+                    .group_id
+                    .as_deref()
+                    .is_some_and(|parent| message_ids.contains(&parent)));
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn bridge_syncs_configured_mcp_to_agents() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = mortenx_core::config::parse_config_str(
+            r#"
+models:
+  - name: "mock"
+    provider: "mock"
+    model: "mock-1"
+default_model: "mock"
+mcp:
+  servers:
+    - name: "demo"
+      command: "echo"
+      args: ["hello"]
+      enabled: true
+"#,
+        )
+        .unwrap();
+        let Bridge {
+            commands,
+            mut events,
+        } = Bridge::spawn(config, dir.path().to_path_buf());
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Ready { .. })).await;
+
+        let _ = commands.unbounded_send(WorkerCommand::RefreshMcp {
+            agent_id: Some(mortenx_runtime::BUILTIN_AGENT_ID.to_string()),
+        });
+        let ev = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::McpServers { agent_id: Some(id), servers }
+                if id == mortenx_runtime::BUILTIN_AGENT_ID && !servers.is_empty())
+        })
+        .await;
+        if let WorkerEvent::McpServers { servers, .. } = ev {
+            assert_eq!(servers[0].name, "demo");
+            assert_eq!(servers[0].command, "echo");
+            assert_eq!(servers[0].args, vec!["hello".to_string()]);
+        }
+
+        let _ = commands.unbounded_send(WorkerCommand::CreateAgent {
+            name: "Inheriting".into(),
+            description: String::new(),
+            kind: "managed".into(),
+            config: json!({}),
+        });
+        let ev = wait_for(
+            &mut events,
+            |ev| matches!(ev, WorkerEvent::Agents { agents } if agents.iter().any(|a| a.name == "Inheriting")),
+        )
+        .await;
+        let agent_id = if let WorkerEvent::Agents { agents } = ev {
+            agents
+                .into_iter()
+                .find(|a| a.name == "Inheriting")
+                .unwrap()
+                .id
+        } else {
+            unreachable!()
+        };
+        let _ = commands.unbounded_send(WorkerCommand::RefreshMcp {
+            agent_id: Some(agent_id.clone()),
+        });
+        let _ = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::McpServers { agent_id: Some(id), servers }
+                if id == &agent_id && servers.len() == 1 && servers[0].name == "demo")
+        })
         .await;
     }
 

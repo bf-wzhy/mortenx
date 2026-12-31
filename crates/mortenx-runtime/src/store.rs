@@ -48,6 +48,7 @@ CREATE TABLE IF NOT EXISTS run_events (
     category TEXT NOT NULL,
     content_json TEXT NOT NULL,
     metadata_json TEXT NOT NULL DEFAULT '{}',
+    raw_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL,
     PRIMARY KEY (thread_id, seq)
 );
@@ -405,6 +406,11 @@ impl SqliteStore {
         conn.pragma_update(None, "foreign_keys", "ON").ok();
         conn.execute_batch(SCHEMA)
             .map_err(|e| MortenxError::Storage(format!("failed to init schema: {e}")))?;
+        // Backward-compatible migration for pre-audit databases.
+        let _ = conn.execute(
+            "ALTER TABLE run_events ADD COLUMN raw_json TEXT NOT NULL DEFAULT '{}'",
+            [],
+        );
         let now = now_rfc3339();
         conn.execute(
             "INSERT OR IGNORE INTO agents (id, name, description, kind, config_json, created_at, updated_at)
@@ -771,6 +777,23 @@ impl SqliteStore {
         content: Value,
         metadata: Value,
     ) -> Result<RunEvent> {
+        self.append_event_with_raw(
+            thread_id, run_id, event_type, category, content, metadata, None,
+        )
+    }
+
+    /// Append an event while persisting the verbatim source payload for audit.
+    #[allow(clippy::too_many_arguments)]
+    pub fn append_event_with_raw(
+        &self,
+        thread_id: &str,
+        run_id: &str,
+        event_type: &str,
+        category: EventCategory,
+        content: Value,
+        metadata: Value,
+        raw_payload: Option<String>,
+    ) -> Result<RunEvent> {
         let mut conn = self.conn.lock();
         let tx = conn
             .transaction()
@@ -793,14 +816,26 @@ impl SqliteStore {
         .map_err(|e| MortenxError::Storage(e.to_string()))?;
         let created_at = now_rfc3339();
         let content_json = content.to_string();
-        let metadata_json = if metadata.is_null() {
-            serde_json::json!({}).to_string()
+        let metadata = if metadata.is_null() {
+            serde_json::json!({})
         } else {
-            metadata.to_string()
+            metadata
         };
+        let metadata_json = metadata.to_string();
+        let raw_json = raw_payload
+            .filter(|raw| !raw.trim().is_empty())
+            .unwrap_or_else(|| {
+                serde_json::json!({
+                    "event_type": event_type,
+                    "category": category.as_str(),
+                    "content": content,
+                    "metadata": metadata,
+                })
+                .to_string()
+            });
         tx.execute(
-            "INSERT INTO run_events (thread_id, run_id, seq, event_type, category, content_json, metadata_json, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            "INSERT INTO run_events (thread_id, run_id, seq, event_type, category, content_json, metadata_json, raw_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
             params![
                 thread_id,
                 run_id,
@@ -809,6 +844,7 @@ impl SqliteStore {
                 category.as_str(),
                 content_json,
                 metadata_json,
+                raw_json,
                 created_at
             ],
         )
@@ -822,12 +858,9 @@ impl SqliteStore {
             event_type: event_type.to_string(),
             category,
             content,
-            metadata: if metadata.is_null() {
-                serde_json::json!({})
-            } else {
-                metadata
-            },
+            metadata,
             created_at,
+            raw_json: Some(raw_json),
         })
     }
 
@@ -841,7 +874,7 @@ impl SqliteStore {
         let conn = self.conn.lock();
         let mut stmt = conn
             .prepare(
-                "SELECT thread_id, run_id, seq, event_type, category, content_json, metadata_json, created_at
+                "SELECT thread_id, run_id, seq, event_type, category, content_json, metadata_json, created_at, raw_json
                  FROM run_events
                  WHERE thread_id = ?1 AND seq > ?2 AND (?3 IS NULL OR run_id = ?3)
                  ORDER BY seq ASC LIMIT ?4",
@@ -852,6 +885,13 @@ impl SqliteStore {
                 let category_str: String = row.get(4)?;
                 let content_str: String = row.get(5)?;
                 let metadata_str: String = row.get(6)?;
+                let created_at: String = row.get(7)?;
+                let raw_str: String = row.get(8)?;
+                let raw_json = if raw_str.trim().is_empty() || raw_str == "{}" {
+                    None
+                } else {
+                    Some(raw_str)
+                };
                 Ok(RunEvent {
                     thread_id: row.get(0)?,
                     run_id: row.get(1)?,
@@ -860,13 +900,57 @@ impl SqliteStore {
                     category: parse_category(&category_str),
                     content: serde_json::from_str(&content_str).unwrap_or(Value::Null),
                     metadata: serde_json::from_str(&metadata_str).unwrap_or(Value::Null),
-                    created_at: row.get(7)?,
+                    created_at,
+                    raw_json,
                 })
             })
             .map_err(|e| MortenxError::Storage(e.to_string()))?;
         let mut out = Vec::new();
         for r in rows {
             out.push(r.map_err(|e| MortenxError::Storage(e.to_string()))?);
+        }
+        Ok(out)
+    }
+
+    /// List every persisted event for a thread, newest first (for audit/activity).
+    pub fn list_thread_events(&self, thread_id: &str) -> Result<Vec<RunEvent>> {
+        let conn = self.conn.lock();
+        let mut stmt = conn
+            .prepare(
+                "SELECT thread_id, run_id, seq, event_type, category, content_json, metadata_json, created_at, raw_json
+                 FROM run_events
+                 WHERE thread_id = ?1
+                 ORDER BY created_at DESC, seq DESC",
+            )
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        let rows = stmt
+            .query_map(params![thread_id], |row| {
+                let category_str: String = row.get(4)?;
+                let content_str: String = row.get(5)?;
+                let metadata_str: String = row.get(6)?;
+                let created_at: String = row.get(7)?;
+                let raw_str: String = row.get(8)?;
+                let raw_json = if raw_str.trim().is_empty() || raw_str == "{}" {
+                    None
+                } else {
+                    Some(raw_str)
+                };
+                Ok(RunEvent {
+                    thread_id: row.get(0)?,
+                    run_id: row.get(1)?,
+                    seq: row.get(2)?,
+                    event_type: row.get(3)?,
+                    category: parse_category(&category_str),
+                    content: serde_json::from_str(&content_str).unwrap_or(Value::Null),
+                    metadata: serde_json::from_str(&metadata_str).unwrap_or(Value::Null),
+                    created_at,
+                    raw_json,
+                })
+            })
+            .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row.map_err(|e| MortenxError::Storage(e.to_string()))?);
         }
         Ok(out)
     }
@@ -2654,6 +2738,44 @@ mod tests {
         let after = store.list_events(&t.id, None, 1, 100).unwrap();
         assert_eq!(after.len(), 2);
         assert_eq!(after[0].seq, 2);
+    }
+
+    #[test]
+    fn thread_events_preserve_raw_payload_and_desc_order() {
+        let store = SqliteStore::open_in_memory().unwrap();
+        let t = store.create_thread(NewThread::default()).unwrap();
+        let raw = r#"{"kind":"custom","name":"tool_start","data":{"name":"read_file"}}"#;
+        let first = store
+            .append_event_with_raw(
+                &t.id,
+                "r1",
+                "custom.tool_start",
+                EventCategory::Middleware,
+                serde_json::json!({"name": "tool_start", "data": {"name": "read_file"}}),
+                serde_json::json!({}),
+                Some(raw.to_string()),
+            )
+            .unwrap();
+        assert_eq!(first.raw_json.as_deref(), Some(raw));
+        let second = store
+            .append_event(
+                &t.id,
+                "r1",
+                "run.end",
+                EventCategory::Trace,
+                serde_json::json!({"status": "success"}),
+                serde_json::json!({}),
+            )
+            .unwrap();
+        assert!(second.raw_json.as_deref().unwrap().contains("run.end"));
+        let all = store.list_thread_events(&t.id).unwrap();
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].seq, second.seq);
+        assert_eq!(all[1].seq, first.seq);
+        assert_eq!(all[1].raw_json.as_deref(), Some(raw));
+        let asc = store.list_events(&t.id, None, 0, 100).unwrap();
+        assert_eq!(asc.len(), 2);
+        assert_eq!(asc[0].raw_json.as_deref(), Some(raw));
     }
 
     #[test]

@@ -44,6 +44,9 @@ pub struct RunEvent {
     #[serde(default)]
     pub metadata: Value,
     pub created_at: String,
+    /// Verbatim payload of the original emitted event for audit.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub raw_json: Option<String>,
 }
 
 impl RunEvent {
@@ -64,6 +67,7 @@ impl RunEvent {
             content,
             metadata: Value::Object(Default::default()),
             created_at: crate::now_rfc3339(),
+            raw_json: None,
         }
     }
 }
