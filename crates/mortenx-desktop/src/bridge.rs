@@ -245,6 +245,10 @@ pub enum WorkerEvent {
         thread_id: String,
         entry: ActivityEntry,
     },
+    ActivityTimeline {
+        thread_id: String,
+        entries: Vec<ActivityEntry>,
+    },
     Usage {
         thread_id: String,
         run_id: String,
@@ -486,6 +490,21 @@ impl Worker {
                     })
                     .collect();
                 self.emit(WorkerEvent::Projects { projects: items });
+            }
+            Err(e) => self.emit(WorkerEvent::Error {
+                message: e.to_string(),
+            }),
+        }
+    }
+
+    fn load_activity(&self, thread_id: &str) {
+        match self.manager.store().list_thread_events(thread_id) {
+            Ok(events) => {
+                let entries = events.iter().map(activity_entry_from_run_event).collect();
+                self.emit(WorkerEvent::ActivityTimeline {
+                    thread_id: thread_id.to_string(),
+                    entries,
+                });
             }
             Err(e) => self.emit(WorkerEvent::Error {
                 message: e.to_string(),
@@ -850,6 +869,7 @@ impl Worker {
                             thread_id: thread_id.clone(),
                             messages: context,
                         });
+                        self.load_activity(&thread_id);
                     }
                     Err(e) => self.emit(WorkerEvent::Error {
                         message: e.to_string(),
@@ -1317,6 +1337,7 @@ impl Worker {
             thread_id: thread_id.clone(),
             messages,
         });
+        self.load_activity(&thread_id);
 
         let mut configurable = std::collections::HashMap::new();
         if let Some(m) = model {
@@ -1384,9 +1405,222 @@ impl Worker {
             thread_id: thread_id.clone(),
             messages: context,
         });
+        self.load_activity(&thread_id);
         self.load_threads();
         let _ = last_usage;
         self.load_artifacts(&thread_id);
+    }
+}
+
+fn value_string(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        other => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+fn value_pretty(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        other => serde_json::to_string_pretty(other).unwrap_or_default(),
+    }
+}
+
+fn activity_entry_from_run_event(event: &mortenx_core::RunEvent) -> ActivityEntry {
+    let content = &event.content;
+    let mut kind = "event";
+    let mut title = event.event_type.clone();
+    let mut detail = String::new();
+    let mut is_error = matches!(event.category, mortenx_core::event::EventCategory::Error);
+    match event.event_type.as_str() {
+        "run.start" => {
+            kind = "run";
+            title = String::new();
+            detail = content.get("model").map(value_string).unwrap_or_default();
+        }
+        "run.end" => {
+            kind = "finished";
+            let status = content
+                .get("status")
+                .and_then(|v| v.as_str())
+                .unwrap_or("success");
+            title = status.to_string();
+            if status == "error" {
+                is_error = true;
+            }
+            let error = content
+                .get("error")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.is_empty());
+            let stop = content
+                .get("stop_reason")
+                .and_then(|v| v.as_str())
+                .filter(|v| !v.is_empty());
+            detail = error.or(stop).unwrap_or("").to_string();
+        }
+        "run.error" => {
+            kind = "error";
+            title = content
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("RunError")
+                .to_string();
+            detail = content
+                .get("message")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            is_error = true;
+        }
+        "tool.start" => {
+            kind = "tool_start";
+            title = content
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("tool")
+                .to_string();
+            detail = content
+                .get("arguments")
+                .map(value_pretty)
+                .unwrap_or_default();
+        }
+        "tool.result" => {
+            kind = "tool";
+            title = content
+                .get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("tool")
+                .to_string();
+            detail = content.get("content").map(value_string).unwrap_or_default();
+            is_error = content
+                .get("is_error")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+        }
+        "graph.update" => {
+            let node = content.get("node").and_then(|v| v.as_str()).unwrap_or("");
+            if node == "tools" {
+                kind = "tools";
+                title = String::new();
+                detail = content.get("update").map(value_pretty).unwrap_or_default();
+            } else {
+                title = format!("graph.update · {}", node);
+                detail = content.get("update").map(value_pretty).unwrap_or_default();
+            }
+        }
+        "message.assistant" => {
+            kind = "message";
+            detail = content
+                .get("message")
+                .and_then(|m| m.get("content"))
+                .map(value_string)
+                .unwrap_or_default();
+        }
+        "message.delta" => {
+            kind = "delta";
+            detail = content.get("delta").map(value_string).unwrap_or_default();
+        }
+        "state.values" => {
+            kind = "state";
+            detail = content.get("values").map(value_pretty).unwrap_or_default();
+        }
+        _ => {
+            if let Some(name) = content.get("name").and_then(|v| v.as_str()) {
+                let data = content.get("data").cloned().unwrap_or(Value::Null);
+                match name {
+                    "tool_start" => {
+                        kind = "tool_start";
+                        title = data
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("tool")
+                            .to_string();
+                        detail = data.get("arguments").map(value_pretty).unwrap_or_default();
+                    }
+                    "tool_result" => {
+                        kind = "tool";
+                        title = data
+                            .get("name")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("tool")
+                            .to_string();
+                        detail = data.get("content").map(value_string).unwrap_or_default();
+                        is_error = data
+                            .get("is_error")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false);
+                    }
+                    "tool_error" => {
+                        kind = "tool_error";
+                        title = data
+                            .get("name")
+                            .or_else(|| data.get("tool"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("tool")
+                            .to_string();
+                        detail = data.get("error").map(value_string).unwrap_or_default();
+                        is_error = true;
+                    }
+                    "approval_request" => {
+                        kind = "approval";
+                        title = data
+                            .get("tool")
+                            .or_else(|| data.get("name"))
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("tool")
+                            .to_string();
+                    }
+                    "mcp_tools" => {
+                        kind = "mcp";
+                        title = String::new();
+                        detail = data.get("tools").map(value_pretty).unwrap_or_default();
+                    }
+                    "context_compacted" => {
+                        kind = "context";
+                        title = String::new();
+                        detail = data
+                            .get("summarized_messages")
+                            .map(value_string)
+                            .unwrap_or_default();
+                    }
+                    _ => {
+                        title = name.to_string();
+                        detail = value_pretty(&data);
+                    }
+                }
+            } else {
+                detail = value_pretty(content);
+            }
+        }
+    }
+    let mut raw_value = json!({
+        "thread_id": event.thread_id,
+        "run_id": event.run_id,
+        "seq": event.seq,
+        "event_type": event.event_type,
+        "category": event.category,
+        "created_at": event.created_at,
+        "content": event.content,
+        "metadata": event.metadata,
+    });
+    if let Some(raw) = &event.raw_json {
+        if let Ok(parsed) = serde_json::from_str::<Value>(raw) {
+            raw_value["raw"] = parsed;
+        } else {
+            raw_value["raw"] = Value::String(raw.clone());
+        }
+    }
+    ActivityEntry {
+        id: format!("event-{}", event.seq),
+        kind: kind.to_string(),
+        title,
+        detail,
+        is_error,
+        created_at: event.created_at.clone(),
+        raw: serde_json::to_string_pretty(&raw_value).unwrap_or_default(),
+        seq: Some(event.seq),
     }
 }
 
@@ -2316,6 +2550,41 @@ default_model: "mock"
             |ev| matches!(ev, WorkerEvent::McpServers { agent_id: Some(id), servers } if id == &agent_id && servers.is_empty()),
         )
         .await;
+    }
+
+    #[tokio::test]
+    async fn bridge_emits_persisted_activity_timeline_newest_first() {
+        let dir = tempfile::tempdir().unwrap();
+        let Bridge {
+            commands,
+            mut events,
+        } = Bridge::spawn(mock_config(), dir.path().to_path_buf());
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Ready { .. })).await;
+        let _ = commands.unbounded_send(WorkerCommand::SendMessage {
+            thread_id: None,
+            text: "activity audit".into(),
+            model: None,
+            agent_id: None,
+        });
+        let _ = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::RunFinished { .. })
+        })
+        .await;
+        let ev = wait_for(
+            &mut events,
+            |ev| matches!(ev, WorkerEvent::ActivityTimeline { entries, .. } if entries.len() >= 2),
+        )
+        .await;
+        if let WorkerEvent::ActivityTimeline { entries, .. } = ev {
+            assert!(entries
+                .windows(2)
+                .all(|pair| pair[0].created_at >= pair[1].created_at));
+            assert!(entries.iter().any(|entry| entry.kind == "run"));
+            assert!(entries.iter().any(|entry| entry.kind == "finished"));
+            assert!(entries.iter().all(|entry| !entry.raw.is_empty()));
+            assert!(entries.iter().any(|entry| entry.raw.contains("\"kind\"")));
+            assert!(entries.iter().all(|entry| entry.seq.is_some()));
+        }
     }
 
     #[tokio::test]

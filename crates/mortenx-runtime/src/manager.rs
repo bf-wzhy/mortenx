@@ -236,14 +236,16 @@ struct RunEventSink {
 
 impl EventSink for RunEventSink {
     fn emit(&self, event: AgentEvent) {
+        let raw_payload = serde_json::to_string(&event).ok();
         let (event_type, category, content) = agent_event_to_run_event(&event);
-        match self.store.append_event(
+        match self.store.append_event_with_raw(
             &self.thread_id,
             &self.run_id,
             &event_type,
             category,
             content,
             json!({}),
+            raw_payload,
         ) {
             Ok(stored) => {
                 if let Some(frame) = run_event_to_frame(&stored) {

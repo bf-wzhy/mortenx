@@ -117,6 +117,7 @@ pub struct MortenxApp {
     context_messages: Vec<ContextMessage>,
     expanded_context_messages: HashSet<String>,
     expanded_chat_messages: HashSet<String>,
+    expanded_activity: HashSet<String>,
     message_scroll: ScrollHandle,
     composer: Entity<TextareaState>,
 
@@ -424,6 +425,7 @@ impl MortenxApp {
             context_messages: Vec::new(),
             expanded_context_messages: HashSet::new(),
             expanded_chat_messages: HashSet::new(),
+            expanded_activity: HashSet::new(),
             message_scroll: ScrollHandle::default(),
             composer,
             is_running: false,
@@ -563,6 +565,7 @@ impl MortenxApp {
                 self.context_messages.clear();
                 self.expanded_context_messages.clear();
                 self.expanded_chat_messages.clear();
+                self.expanded_activity.clear();
                 self.active_thread_title = thread.title.clone();
                 self.artifacts = artifacts;
                 if let Some(existing) = self.threads.iter_mut().find(|t| t.id == thread.id) {
@@ -708,9 +711,9 @@ impl MortenxApp {
                     self.run_status = "running".into();
                     self.run_error = None;
                     self.run_started_at = Some(Instant::now());
-                    self.activity.clear();
                     self.todos.clear();
                     self.activity.push(ActivityEntry::new("run", "", model));
+                    sort_activity_desc(&mut self.activity);
                 }
             }
             WorkerEvent::Activity { thread_id, entry } => {
@@ -720,10 +723,13 @@ impl MortenxApp {
                     } else {
                         self.activity.push(entry);
                     }
-                    if self.activity.len() > 300 {
-                        let overflow = self.activity.len() - 300;
-                        self.activity.drain(0..overflow);
-                    }
+                    sort_activity_desc(&mut self.activity);
+                }
+            }
+            WorkerEvent::ActivityTimeline { thread_id, entries } => {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    self.activity = entries;
+                    sort_activity_desc(&mut self.activity);
                 }
             }
             WorkerEvent::Usage {
@@ -756,6 +762,7 @@ impl MortenxApp {
                     self.run_error = Some(format!("{name}: {message}"));
                     self.activity
                         .push(ActivityEntry::new("error", name, message).error());
+                    sort_activity_desc(&mut self.activity);
                 }
             }
             WorkerEvent::RunFinished {
@@ -799,6 +806,7 @@ impl MortenxApp {
                         entry = entry.error();
                     }
                     self.activity.push(entry);
+                    sort_activity_desc(&mut self.activity);
                 }
             }
             WorkerEvent::Skills { agent_id, skills } => {
@@ -918,6 +926,7 @@ impl MortenxApp {
         self.context_messages.clear();
         self.expanded_context_messages.clear();
         self.expanded_chat_messages.clear();
+        self.expanded_activity.clear();
         self.is_running = false;
         self.active_run_id = None;
         self.run_status = "idle".into();
@@ -1389,7 +1398,6 @@ impl MortenxApp {
         self.error_banner = None;
         self.run_error = None;
         self.usage = None;
-        self.activity.clear();
         self.todos.clear();
         self.artifact_preview = None;
         self.is_running = true;
@@ -4362,14 +4370,27 @@ impl MortenxApp {
                             ),
                     );
                 }
-                for entry in self.activity.iter().rev() {
+                for entry in self.activity.clone() {
                     let color = if entry.is_error {
                         theme.danger
                     } else {
                         theme.primary
                     };
-                    let (title, detail) = localize_activity(tr, entry);
+                    let expanded = self.expanded_activity.contains(&entry.id);
+                    let (title, detail) = localize_activity(tr, &entry);
+                    let expanded_content = if !entry.raw.is_empty() {
+                        entry.raw.clone()
+                    } else {
+                        detail
+                    };
+                    let can_expand = !expanded_content.is_empty();
+                    let toggle_id = entry.id.clone();
+                    let created_at = short_time(&entry.created_at);
                     let mut card = v_flex()
+                        .id(SharedString::from(format!("activity-{}", entry.id)))
+                        .test_support()
+                        .role(Role::Button)
+                        .w_full()
                         .gap_1()
                         .p_2()
                         .rounded(theme.radius)
@@ -4380,13 +4401,26 @@ impl MortenxApp {
                         } else {
                             theme.border
                         })
+                        .when(can_expand, |this| {
+                            this.cursor_pointer()
+                                .hover(|this| this.bg(theme.list_hover))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                                    if !this.expanded_activity.remove(&toggle_id) {
+                                        this.expanded_activity.insert(toggle_id.clone());
+                                    }
+                                    cx.notify();
+                                }))
+                        })
                         .child(
                             h_flex()
+                                .w_full()
                                 .items_center()
                                 .gap_2()
                                 .child(div().size(px(6.)).rounded_full().bg(color))
                                 .child(
                                     div()
+                                        .flex_1()
+                                        .min_w_0()
                                         .text_xs()
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(if entry.is_error {
@@ -4394,16 +4428,42 @@ impl MortenxApp {
                                         } else {
                                             theme.foreground
                                         })
+                                        .text_ellipsis()
                                         .child(title),
-                                ),
+                                )
+                                .when(!created_at.is_empty(), |this| {
+                                    this.child(
+                                        div()
+                                            .flex_shrink_0()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(created_at),
+                                    )
+                                })
+                                .when(can_expand, |this| {
+                                    this.child(
+                                        Icon::new(if expanded {
+                                            IconName::ChevronDown
+                                        } else {
+                                            IconName::ChevronRight
+                                        })
+                                        .xsmall()
+                                        .text_color(theme.muted_foreground),
+                                    )
+                                }),
                         );
-                    if !detail.is_empty() {
+                    if expanded && can_expand {
                         card = card.child(
                             div()
+                                .w_full()
+                                .min_w_0()
+                                .pt_2()
+                                .border_t_1()
+                                .border_color(theme.border.opacity(0.6))
                                 .text_xs()
                                 .font_family(theme.mono_font_family.clone())
                                 .text_color(theme.muted_foreground)
-                                .child(truncate_chars(&detail, 400)),
+                                .child(expanded_content),
                         );
                     }
                     content = content.child(card);
@@ -8871,6 +8931,14 @@ fn truncate_chars(s: &str, max: usize) -> String {
     }
 }
 
+fn sort_activity_desc(entries: &mut [ActivityEntry]) {
+    entries.sort_by(|a, b| {
+        b.created_at
+            .cmp(&a.created_at)
+            .then_with(|| b.seq.cmp(&a.seq))
+    });
+}
+
 fn short_time(ts: &str) -> String {
     let t = ts.replace('T', " ");
     t.chars().take(16).collect()
@@ -8941,7 +9009,7 @@ pub fn run() {
 mod tests {
     use super::{apply_theme, MortenxApp, NavPlane};
     use crate::bridge::{Bridge, WorkerCommand, WorkerEvent};
-    use crate::types::default_desktop_config;
+    use crate::types::{default_desktop_config, ActivityEntry};
     use gpui_kit::base::Root;
     use gpui_kit::component::ThemeMode;
     use gpui_kit::test::TestWindowExt;
@@ -9422,6 +9490,26 @@ mod tests {
         cx.run_until_parked();
         cx.run_until_parked();
 
+        let mut old_activity =
+            ActivityEntry::new("tool_start", "read_file", "{\"path\":\"a.txt\"}");
+        old_activity.id = "event-1".into();
+        old_activity.created_at = "2099-01-01T00:00:01.000Z".into();
+        old_activity.raw = "{\"seq\":1,\"event_type\":\"tool.start\",\"content\":{}}".into();
+        old_activity.seq = Some(1);
+        let mut new_activity = ActivityEntry::new("mcp", "", "filesystem");
+        new_activity.id = "event-2".into();
+        new_activity.created_at = "2099-01-01T00:00:02.000Z".into();
+        new_activity.raw = "{\"seq\":2,\"event_type\":\"custom.mcp\",\"content\":{}}".into();
+        new_activity.seq = Some(2);
+        evt_tx
+            .unbounded_send(WorkerEvent::ActivityTimeline {
+                thread_id: "thread_ui_test".into(),
+                entries: vec![old_activity, new_activity],
+            })
+            .unwrap();
+        cx.run_until_parked();
+        cx.run_until_parked();
+
         let state = cx.update(|cx| {
             let app = app.read(cx);
             (
@@ -9439,7 +9527,6 @@ mod tests {
         assert!(state.3);
         assert!(state.4 > 0);
         assert!(!state.5);
-
         // Re-render after completion to assert the final chat UI stays healthy.
         cx.update_window(AnyWindowHandle::from(handle), |_, window, cx| {
             window.render_frame(cx);
@@ -9447,6 +9534,23 @@ mod tests {
             assert!(window.try_find("tab-files").is_some());
             assert!(window.try_find("tab-context").is_some());
             assert!(window.try_find("toggle-right-panel").is_some());
+            window.click("tab-activity", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("activity-event-1").is_some());
+            assert!(window.try_find("activity-event-2").is_some());
+            assert!(!app.read(cx).expanded_activity.contains("event-2"));
+            let y_new = window.find("activity-event-2").bounds().origin.y;
+            let y_old = window.find("activity-event-1").bounds().origin.y;
+            assert!(y_new < y_old, "newer activity must render on top");
+            let collapsed_height = window.find("activity-event-2").bounds().size.height;
+            window.click("activity-event-2", cx);
+            window.render_frame(cx);
+            assert!(app.read(cx).expanded_activity.contains("event-2"));
+            let expanded_height = window.find("activity-event-2").bounds().size.height;
+            assert!(expanded_height > collapsed_height);
+            window.click("activity-event-2", cx);
+            window.render_frame(cx);
+            assert!(!app.read(cx).expanded_activity.contains("event-2"));
 
             // Historical intermediate assistant/tool messages collapse by default;
             // user question and final answer stay expanded.

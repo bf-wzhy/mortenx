@@ -470,6 +470,10 @@ pub struct ActivityEntry {
     pub detail: String,
     pub is_error: bool,
     pub created_at: String,
+    /// Full raw event payload for audit display.
+    pub raw: String,
+    /// Thread-global sequence number for persisted events.
+    pub seq: Option<i64>,
 }
 
 impl ActivityEntry {
@@ -485,6 +489,8 @@ impl ActivityEntry {
             detail: detail.into(),
             is_error: false,
             created_at: mortenx_core::now_rfc3339(),
+            raw: String::new(),
+            seq: None,
         }
     }
 
