@@ -4,7 +4,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use dashmap::DashMap;
-use mortenx_core::config::ModelConfig;
+use mortenx_core::config::{McpAppConfig, McpServerConfig, ModelConfig};
 use mortenx_core::event::EventCategory;
 use mortenx_core::{
     AppConfig, Message, MortenxError, Result, Role, RunEvent, RunStatus, StreamFrame,
@@ -601,6 +601,23 @@ impl RunManager {
         }
     }
 
+    fn mcp_config_for_agent(&self, agent_id: &str) -> McpAppConfig {
+        let servers = self
+            .store
+            .list_agent_mcp_servers(agent_id)
+            .unwrap_or_default()
+            .into_iter()
+            .map(|record| McpServerConfig {
+                name: record.name,
+                command: record.command,
+                args: record.args,
+                env: record.env,
+                enabled: record.enabled,
+            })
+            .collect();
+        McpAppConfig { servers }
+    }
+
     #[allow(clippy::too_many_arguments)]
     async fn execute_run_inner(
         self: Arc<Self>,
@@ -625,6 +642,12 @@ impl RunManager {
 
         let (mut workspace_dir, _uploads, _outputs) = self.paths.ensure_thread_dirs(thread_id)?;
         let thread_record = self.store.get_thread(thread_id)?;
+        let thread_agent_id = thread_record
+            .metadata
+            .get("agent_id")
+            .and_then(|v| v.as_str())
+            .unwrap_or(crate::store::BUILTIN_AGENT_ID);
+        let mcp_config = self.mcp_config_for_agent(thread_agent_id);
         let mut project_section: Option<String> = None;
         if let Some(pid) = thread_record.project_id.as_deref() {
             if let Ok(project) = self.store.get_project(pid) {
@@ -652,7 +675,7 @@ impl RunManager {
             Some(model_name),
             Some(plan_mode),
         );
-        let mcp_tools = agent.register_mcp_servers(&self.config.mcp).await;
+        let mcp_tools = agent.register_mcp_servers(&mcp_config).await;
         if !mcp_tools.is_empty() {
             self.publish_event(
                 thread_id,
@@ -1046,6 +1069,41 @@ storage:
             .created_at
             .as_deref()
             .is_some_and(|t| !t.is_empty()));
+    }
+
+    #[test]
+    fn per_agent_mcp_config_is_isolated() {
+        let dir = tempfile::tempdir().unwrap();
+        let manager = RunManager::new(test_config(), dir.path()).unwrap();
+        let store = manager.store();
+        let a = store
+            .create_agent("Mcp Alpha", "", "managed", json!({}))
+            .unwrap();
+        let b = store
+            .create_agent("Mcp Beta", "", "managed", json!({}))
+            .unwrap();
+        let mut env = HashMap::new();
+        env.insert("TOKEN".to_string(), "secret".to_string());
+        store
+            .save_agent_mcp_server(
+                &a.id,
+                "filesystem",
+                "npx",
+                &["server-fs".into()],
+                &env,
+                true,
+            )
+            .unwrap();
+        let cfg_a = manager.mcp_config_for_agent(&a.id);
+        assert_eq!(cfg_a.servers.len(), 1);
+        assert_eq!(cfg_a.servers[0].name, "filesystem");
+        assert_eq!(cfg_a.servers[0].command, "npx");
+        assert_eq!(cfg_a.servers[0].args, vec!["server-fs".to_string()]);
+        assert_eq!(
+            cfg_a.servers[0].env.get("TOKEN").map(String::as_str),
+            Some("secret")
+        );
+        assert!(manager.mcp_config_for_agent(&b.id).servers.is_empty());
     }
 
     #[tokio::test]

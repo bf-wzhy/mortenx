@@ -1116,7 +1116,19 @@ impl Worker {
                 .store()
                 .create_agent(&name, &description, &kind, config)
             {
-                Ok(_) => self.load_agents(),
+                Ok(agent) => {
+                    for server in &self.config.mcp.servers {
+                        let _ = self.manager.store().save_agent_mcp_server(
+                            &agent.id,
+                            &server.name,
+                            &server.command,
+                            &server.args,
+                            &server.env,
+                            server.enabled,
+                        );
+                    }
+                    self.load_agents();
+                }
                 Err(e) => self.emit(WorkerEvent::Error {
                     message: e.to_string(),
                 }),
@@ -1687,6 +1699,52 @@ fn pick_local_file() -> Option<PathBuf> {
     }
 }
 
+fn sync_agent_mcp_defaults(manager: &RunManager, config: &AppConfig) {
+    let store = manager.store();
+    // The built-in default agent mirrors the global config MCP servers so
+    // activity/tools and the agent info tab always agree.
+    if let Ok(existing) = store.list_agent_mcp_servers(mortenx_runtime::BUILTIN_AGENT_ID) {
+        for old in existing {
+            if !config.mcp.servers.iter().any(|s| s.name == old.name) {
+                let _ = store.delete_agent_mcp_server(mortenx_runtime::BUILTIN_AGENT_ID, &old.name);
+            }
+        }
+    }
+    for server in &config.mcp.servers {
+        let _ = store.save_agent_mcp_server(
+            mortenx_runtime::BUILTIN_AGENT_ID,
+            &server.name,
+            &server.command,
+            &server.args,
+            &server.env,
+            server.enabled,
+        );
+    }
+    // Backfill agents created before per-agent MCP records existed.
+    for agent in store.list_agents().unwrap_or_default() {
+        if agent.id == mortenx_runtime::BUILTIN_AGENT_ID {
+            continue;
+        }
+        let empty = store
+            .list_agent_mcp_servers(&agent.id)
+            .map(|servers| servers.is_empty())
+            .unwrap_or(false);
+        if !empty {
+            continue;
+        }
+        for server in &config.mcp.servers {
+            let _ = store.save_agent_mcp_server(
+                &agent.id,
+                &server.name,
+                &server.command,
+                &server.args,
+                &server.env,
+                server.enabled,
+            );
+        }
+    }
+}
+
 async fn worker_main(
     config: AppConfig,
     root: PathBuf,
@@ -1703,6 +1761,7 @@ async fn worker_main(
             return;
         }
     };
+    sync_agent_mcp_defaults(&manager, &config);
     let skill_store = Arc::new(SkillStore::from_config(&config.skills, &root));
     let memory_store = if config.memory.enabled {
         let path = root.join(&config.memory.path);
@@ -2256,6 +2315,75 @@ default_model: "mock"
             &mut events,
             |ev| matches!(ev, WorkerEvent::McpServers { agent_id: Some(id), servers } if id == &agent_id && servers.is_empty()),
         )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn bridge_syncs_configured_mcp_to_agents() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = mortenx_core::config::parse_config_str(
+            r#"
+models:
+  - name: "mock"
+    provider: "mock"
+    model: "mock-1"
+default_model: "mock"
+mcp:
+  servers:
+    - name: "demo"
+      command: "echo"
+      args: ["hello"]
+      enabled: true
+"#,
+        )
+        .unwrap();
+        let Bridge {
+            commands,
+            mut events,
+        } = Bridge::spawn(config, dir.path().to_path_buf());
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Ready { .. })).await;
+
+        let _ = commands.unbounded_send(WorkerCommand::RefreshMcp {
+            agent_id: Some(mortenx_runtime::BUILTIN_AGENT_ID.to_string()),
+        });
+        let ev = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::McpServers { agent_id: Some(id), servers }
+                if id == mortenx_runtime::BUILTIN_AGENT_ID && !servers.is_empty())
+        })
+        .await;
+        if let WorkerEvent::McpServers { servers, .. } = ev {
+            assert_eq!(servers[0].name, "demo");
+            assert_eq!(servers[0].command, "echo");
+            assert_eq!(servers[0].args, vec!["hello".to_string()]);
+        }
+
+        let _ = commands.unbounded_send(WorkerCommand::CreateAgent {
+            name: "Inheriting".into(),
+            description: String::new(),
+            kind: "managed".into(),
+            config: json!({}),
+        });
+        let ev = wait_for(
+            &mut events,
+            |ev| matches!(ev, WorkerEvent::Agents { agents } if agents.iter().any(|a| a.name == "Inheriting")),
+        )
+        .await;
+        let agent_id = if let WorkerEvent::Agents { agents } = ev {
+            agents
+                .into_iter()
+                .find(|a| a.name == "Inheriting")
+                .unwrap()
+                .id
+        } else {
+            unreachable!()
+        };
+        let _ = commands.unbounded_send(WorkerCommand::RefreshMcp {
+            agent_id: Some(agent_id.clone()),
+        });
+        let _ = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::McpServers { agent_id: Some(id), servers }
+                if id == &agent_id && servers.len() == 1 && servers[0].name == "demo")
+        })
         .await;
     }
 

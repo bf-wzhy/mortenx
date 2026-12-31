@@ -6174,12 +6174,13 @@ impl MortenxApp {
                 }
                 body = body.child(card);
             }
-            body = body.child(
-                div()
-                    .text_xs()
-                    .text_color(theme.muted_foreground)
-                    .child(tr.mcp_note),
-            );
+            body = body.child(div().text_xs().text_color(theme.muted_foreground).child(
+                if scoped {
+                    tr.mcp_note_scoped
+                } else {
+                    tr.mcp_note
+                },
+            ));
         }
         body.into_any_element()
     }
