@@ -926,3 +926,160 @@ async fn stats_endpoint_summarizes_workspace_usage() {
     assert!(body["checkpoints"].as_i64().unwrap() >= 1);
     assert_eq!(body["tokens"]["input"], 0);
 }
+
+#[tokio::test]
+async fn auth_flow_and_agent_crud_endpoints() {
+    let (_d, app, _state) = setup();
+    let (status, _, bytes) = send(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/auth/register",
+            json!({
+                "username": "alice",
+                "email": "alice@example.com",
+                "password": "secret123",
+                "display_name": "Alice"
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let body = parse_body(&bytes).await;
+    assert_eq!(body["user"]["username"], "alice");
+    let token = body["token"].as_str().unwrap().to_string();
+    assert!(!token.is_empty());
+
+    // Duplicate registration is rejected.
+    let (status, _, _) = send(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/auth/register",
+            json!({"username": "alice", "email": "a2@example.com", "password": "secret123"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    // Login by email.
+    let (status, _, bytes) = send(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/auth/login",
+            json!({"email": "alice@example.com", "password": "secret123"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let login = parse_body(&bytes).await;
+    assert_eq!(login["user"]["username"], "alice");
+
+    // /me with bearer token.
+    let (status, _, bytes) = send(
+        &app,
+        Request::builder()
+            .uri("/api/auth/me")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        parse_body(&bytes).await["user"]["email"],
+        "alice@example.com"
+    );
+
+    // Logout invalidates the session token.
+    let (status, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::POST)
+            .uri("/api/auth/logout")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, _) = send(
+        &app,
+        Request::builder()
+            .uri("/api/auth/me")
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+
+    // Agents CRUD + ACP discovery endpoint.
+    let (status, _, bytes) = send(
+        &app,
+        json_req(
+            Method::POST,
+            "/api/agents",
+            json!({
+                "name": "Proxy One",
+                "description": "test",
+                "kind": "proxy",
+                "config": {"protocol": "acp", "command": "nonexistent-acp-cli"}
+            }),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let agent = parse_body(&bytes).await;
+    let id = agent["id"].as_str().unwrap().to_string();
+    assert_eq!(agent["kind"], "proxy");
+    let (status, _, bytes) = send(
+        &app,
+        Request::builder()
+            .uri("/api/agents")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!parse_body(&bytes).await["agents"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+    let (status, _, _) = send(
+        &app,
+        json_req(
+            Method::PATCH,
+            &format!("/api/agents/{id}"),
+            json!({"description": "updated"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, bytes) = send(
+        &app,
+        Request::builder()
+            .uri("/api/agents/discover-acp")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(parse_body(&bytes).await["candidates"].is_array());
+    let (status, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::DELETE)
+            .uri(format!("/api/agents/{id}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+}

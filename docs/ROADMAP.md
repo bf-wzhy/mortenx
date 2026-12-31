@@ -19,3 +19,8 @@
 | 40 | 想在终端管理并手动执行定时任务 | 定时任务运行时复用 + CLI `tasks list/create/delete/trigger` | ✅ | [40-tasks-cli.md](roadmap/40-tasks-cli.md) |
 | 41 | 配置了定时任务却不会自动运行 | 后台调度循环（轮询到期任务、回写状态与下次时间） | ✅ | [41-background-scheduler.md](roadmap/41-background-scheduler.md) |
 | 42 | 修复 Windows 下两个 harness 测试失败 | 符号链接/junction 测试跨平台；shell cwd 断言兼容 MSYS 路径映射 | ✅ | [42-windows-test-portability.md](roadmap/42-windows-test-portability.md) |
+| 43 | 增加用户注册登录与下次免密登录 | 用户/会话存储抽象 + Gateway Auth API + 桌面账户视图与本地会话缓存 | ✅ | [43-user-system.md](roadmap/43-user-system.md) |
+| 44 | 所有工具调用权限控制、暂停、手动/一键授权与恢复 | 工具权限策略、运行时审批代理、暂停/恢复、审批 API 与桌面审批条 | ✅ | [44-tool-approval-pause.md](roadmap/44-tool-approval-pause.md) |
+| 45 | 发现本地 ACP agent CLI 并作为代理智能体调用 | ACP stdio 客户端、CLI 发现探测、代理 Agent 存储/调用与桌面发现入口 | ✅ | [45-acp-proxy-agents.md](roadmap/45-acp-proxy-agents.md) |
+| 46 | 子智能体继承上下文、隔离运行、自动回收与会话选项卡 | 上下文继承副本、生命周期事件、自动回收、运行时持久化与桌面 Subagents 选项卡 | ✅ | [46-subagents-lifecycle.md](roadmap/46-subagents-lifecycle.md) |
+| 47 | 全局技能库 CRUD、全局知识库文件树管理与智能体资源选择 | 标准化 SKILL.md、技能 CRUD/编辑、知识库/文件树视图、Agent 选择技能与知识库并在运行时生效 | ✅ | [47-global-skills-knowledge.md](roadmap/47-global-skills-knowledge.md) |

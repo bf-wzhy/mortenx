@@ -37,6 +37,7 @@ pub struct RunContext {
     pub workspace_root: Option<PathBuf>,
     pub dynamic_sections: Vec<String>,
     pub approver: Option<Arc<dyn ApprovalCallback>>,
+    pub gate: Option<Arc<dyn RunGate>>,
     pub todo: Arc<Mutex<Vec<TodoItem>>>,
     pub last_user_query: Option<String>,
 }
@@ -67,6 +68,7 @@ impl RunContext {
             workspace_root: None,
             dynamic_sections: Vec::new(),
             approver: None,
+            gate: None,
             todo: Arc::new(Mutex::new(Vec::new())),
             last_user_query: None,
         }
@@ -81,11 +83,20 @@ impl RunContext {
     }
 }
 
+/// Cooperative run gate used for pause / resume checkpoints.
+#[async_trait]
+pub trait RunGate: Send + Sync {
+    /// Wait until the run may proceed; returns Cancelled if the run was stopped.
+    async fn checkpoint(&self) -> Result<()>;
+}
+
 /// Decision returned by `before_tool` middleware.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolDecision {
     Allow,
     Deny(String),
+    /// Policy hard stop: abort the whole run instead of feeding an error back to the model.
+    Stop(String),
 }
 
 /// Middleware hooks around model and tool execution.
@@ -306,6 +317,7 @@ impl Middleware for TokenBudgetMiddleware {
 pub struct ApprovalMiddleware {
     pub mode: mortenx_core::config::ApprovalMode,
     pub rules: Vec<mortenx_core::config::ApprovalRule>,
+    pub tool_permissions: Vec<mortenx_core::config::ToolPermissionRule>,
 }
 
 impl ApprovalMiddleware {
@@ -313,7 +325,15 @@ impl ApprovalMiddleware {
         Self {
             mode: tools.approval_mode,
             rules: tools.approval_rules.clone(),
+            tool_permissions: tools.tool_permissions.clone(),
         }
+    }
+
+    pub fn permission_for(&self, tool: &str) -> Option<mortenx_core::config::ToolPermissionAction> {
+        self.tool_permissions
+            .iter()
+            .find(|r| r.tool == tool || r.tool == "*")
+            .map(|r| r.action)
     }
 
     pub fn matches_rule(&self, call: &ToolCall) -> bool {
@@ -346,40 +366,54 @@ impl Middleware for ApprovalMiddleware {
     }
 
     async fn before_tool(&self, ctx: &mut RunContext, call: &ToolCall) -> Result<ToolDecision> {
-        use mortenx_core::config::ApprovalMode;
+        use mortenx_core::config::{ApprovalMode, ToolPermissionAction};
+        let permission = self.permission_for(&call.name);
+        match permission {
+            Some(ToolPermissionAction::Allow) => return Ok(ToolDecision::Allow),
+            Some(ToolPermissionAction::Deny) => {
+                return Ok(ToolDecision::Stop(format!(
+                    "tool call denied by policy: tool `{}` is blocked by tool permission policy",
+                    call.name
+                )));
+            }
+            _ => {}
+        }
         let dangerous =
             call.name == "bash" || matches!(call.name.as_str(), "delete_file" | "write_file");
-        let needs_approval = match self.mode {
-            ApprovalMode::Always => true,
-            ApprovalMode::Never => dangerous || self.matches_rule(call),
-            ApprovalMode::Auto => self.matches_rule(call),
+        let needs_approval = match permission {
+            Some(ToolPermissionAction::Ask) => true,
+            _ => match self.mode {
+                ApprovalMode::Always => true,
+                ApprovalMode::Never => dangerous || self.matches_rule(call),
+                ApprovalMode::Auto => self.matches_rule(call),
+            },
         };
         if !needs_approval {
             return Ok(ToolDecision::Allow);
         }
-        if self.mode == ApprovalMode::Never && ctx.approver.is_none() {
-            return Ok(ToolDecision::Deny(format!(
-                "tool `{}` is denied by approval policy (approval_mode=never)",
+        if self.mode == ApprovalMode::Never && permission != Some(ToolPermissionAction::Ask) {
+            return Ok(ToolDecision::Stop(format!(
+                "tool call denied by policy: tool `{}` is denied by approval policy (approval_mode=never)",
                 call.name
             )));
         }
         match &ctx.approver {
             Some(approver) => {
-                ctx.emit(crate::events::AgentEvent::Custom {
-                    name: "approval_request".into(),
-                    data: json!({
-                        "tool_call_id": call.id,
-                        "tool": call.name,
-                        "arguments": call.arguments,
-                    }),
-                });
-                match approver.approve(call).await {
+                let approved = tokio::select! {
+                    _ = ctx.cancel.cancelled() => Err(MortenxError::Cancelled(
+                        "run cancelled while awaiting approval".into(),
+                    )),
+                    res = approver.approve(call) => res,
+                };
+                match approved {
                     Ok(()) => Ok(ToolDecision::Allow),
                     Err(e) => Ok(ToolDecision::Deny(format!("approval denied: {e}"))),
                 }
             }
             None => {
-                if self.mode == ApprovalMode::Always {
+                if self.mode == ApprovalMode::Always
+                    || permission == Some(ToolPermissionAction::Ask)
+                {
                     Ok(ToolDecision::Deny(format!(
                         "tool `{}` requires approval but no approval handler is configured",
                         call.name
@@ -715,11 +749,18 @@ mod tests {
         let never = ApprovalMiddleware {
             mode: ApprovalMode::Never,
             rules: vec![],
+            tool_permissions: vec![],
         };
         let mut ctx2 = RunContext::new("t", "r");
         assert!(matches!(
             never.before_tool(&mut ctx2, &risky).await.unwrap(),
-            ToolDecision::Deny(_)
+            ToolDecision::Stop(_)
+        ));
+        // Never-denied shell stops even when an approver exists.
+        ctx2.approver = Some(Arc::new(AllowAll));
+        assert!(matches!(
+            never.before_tool(&mut ctx2, &risky).await.unwrap(),
+            ToolDecision::Stop(_)
         ));
     }
 
@@ -775,5 +816,64 @@ mod tests {
             .unwrap();
         assert_eq!(ctx.title.as_deref(), Some("explain rust ownership please"));
         assert_eq!(derive_title("", ""), "New Conversation");
+    }
+
+    struct AllowAll;
+    #[async_trait]
+    impl ApprovalCallback for AllowAll {
+        async fn approve(&self, _call: &ToolCall) -> Result<()> {
+            Ok(())
+        }
+    }
+
+    #[tokio::test]
+    async fn tool_permission_rules_control_allow_ask_deny() {
+        use mortenx_core::config::{ToolPermissionAction, ToolPermissionRule};
+        let tools = ToolsConfig {
+            approval_mode: ApprovalMode::Always,
+            tool_permissions: vec![
+                ToolPermissionRule {
+                    tool: "read_file".into(),
+                    action: ToolPermissionAction::Allow,
+                },
+                ToolPermissionRule {
+                    tool: "bash".into(),
+                    action: ToolPermissionAction::Deny,
+                },
+                ToolPermissionRule {
+                    tool: "write_file".into(),
+                    action: ToolPermissionAction::Ask,
+                },
+            ],
+            ..Default::default()
+        };
+        let mw = ApprovalMiddleware::new(&tools);
+        let mut ctx = RunContext::new("t", "r");
+        let read = ToolCall::new("1", "read_file", json!({"path": "a"}));
+        assert_eq!(
+            mw.before_tool(&mut ctx, &read).await.unwrap(),
+            ToolDecision::Allow
+        );
+        let bash = ToolCall::new("2", "bash", json!({"command": "echo hi"}));
+        assert!(matches!(
+            mw.before_tool(&mut ctx, &bash).await.unwrap(),
+            ToolDecision::Stop(_)
+        ));
+        let write = ToolCall::new("3", "write_file", json!({"path": "a"}));
+        // Explicit ask without a handler is denied rather than silently allowed.
+        assert!(matches!(
+            mw.before_tool(&mut ctx, &write).await.unwrap(),
+            ToolDecision::Deny(_)
+        ));
+        ctx.approver = Some(Arc::new(DenyAll));
+        assert!(matches!(
+            mw.before_tool(&mut ctx, &write).await.unwrap(),
+            ToolDecision::Deny(_)
+        ));
+        ctx.approver = Some(Arc::new(AllowAll));
+        assert_eq!(
+            mw.before_tool(&mut ctx, &write).await.unwrap(),
+            ToolDecision::Allow
+        );
     }
 }

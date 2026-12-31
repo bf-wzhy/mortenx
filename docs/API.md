@@ -225,3 +225,31 @@ data: <json>
 | 500 | 内部错误 |
 | 502 | 模型提供者错误 |
 | 503 | 服务不可用（如记忆被禁用） |
+
+## 用户 / 审批 / 智能体（新增）
+
+### 用户认证
+- `POST /api/auth/register` — `{username, email, password, display_name?}` → `{user, token, expires_at}`
+- `POST /api/auth/login` — `{username|email, password}` → `{user, token, expires_at}`
+- `GET /api/auth/me` — `Authorization: Bearer <token>` → `{user}`
+- `POST /api/auth/logout` — 注销当前会话 token
+
+### 工具审批与暂停
+- `POST /api/threads/{id}/runs/{run_id}/pause` / `resume`
+- `GET /api/threads/{id}/runs/{run_id}/approvals` → `{approvals: [...]}`
+- `POST /api/approvals/{approval_id}/resolve` — `{approved: bool}`
+- `POST /api/threads/{id}/runs/{run_id}/approvals/approve-all` — 一键批准全部并开启自动授权
+
+### 智能体 / ACP
+- `GET/POST /api/agents`、`GET/PATCH/DELETE /api/agents/{id}`
+- `GET /api/agents/discover-acp` — 探测本地 ACP CLI 候选
+- `POST /api/agents/{id}/prompt` — `{prompt, cwd?}` 直接通过 ACP 调用本地 CLI
+
+### 知识库
+- `GET/POST /api/knowledge-bases` — 列出 / 创建知识库
+- `GET/DELETE /api/knowledge-bases/{id}` — 详情（含文件列表）/ 删除
+- `GET/POST /api/knowledge-bases/{id}/files` — 文件树 / 添加文件 `{path, content}`
+- `GET/DELETE /api/knowledge-bases/{id}/files/{*path}` — 读取预览 / 删除文件
+
+技能 API 新增可选字段 `license`、`compatibility`；SKILL.md frontmatter 要求非空 `name` 与 `description`。
+

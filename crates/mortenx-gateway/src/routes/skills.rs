@@ -15,6 +15,8 @@ pub fn skill_json(s: &Skill) -> Value {
         "body": s.body,
         "content": s.body,
         "allowed_tools": s.allowed_tools,
+        "license": s.license,
+        "compatibility": s.compatibility,
         "metadata": s.metadata,
         "path": s.path.as_ref().map(|p| p.to_string_lossy().to_string()),
     })
@@ -91,6 +93,18 @@ pub async fn create_skill(
             .unwrap_or("")
             .to_string(),
         allowed_tools: parse_allowed_tools(body.get("allowed_tools")),
+        license: body
+            .get("license")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from),
+        compatibility: body
+            .get("compatibility")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from),
         metadata: body.get("metadata").cloned().unwrap_or_else(|| json!({})),
         path: None,
     };
@@ -126,6 +140,20 @@ pub async fn update_skill(
             .get("allowed_tools")
             .map(|v| parse_allowed_tools(Some(v)))
             .unwrap_or(existing.allowed_tools),
+        license: body
+            .get("license")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or(existing.license),
+        compatibility: body
+            .get("compatibility")
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .or(existing.compatibility),
         metadata: body.get("metadata").cloned().unwrap_or(existing.metadata),
         path: existing.path,
     };

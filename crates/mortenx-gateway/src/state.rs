@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use mortenx_core::AppConfig;
-use mortenx_harness::{MemoryStore, SkillStore};
-use mortenx_runtime::{RunManager, RuntimePaths};
+use mortenx_harness::{KnowledgeBaseStore, MemoryStore, SkillStore};
+use mortenx_runtime::{RunManager, RuntimePaths, UserService};
 
 /// Shared gateway state injected into every handler.
 #[derive(Clone)]
@@ -12,6 +12,8 @@ pub struct AppState {
     pub paths: RuntimePaths,
     pub skill_store: Arc<SkillStore>,
     pub memory_store: Option<Arc<MemoryStore>>,
+    pub knowledge_store: Arc<KnowledgeBaseStore>,
+    pub users: Arc<UserService>,
     api_keys: Arc<Vec<String>>,
 }
 
@@ -47,12 +49,17 @@ impl AppState {
                 keys.push(k.key.clone());
             }
         }
+        let knowledge_store = Arc::new(KnowledgeBaseStore::from_project_root(project_root));
+        let repo: Arc<dyn mortenx_runtime::UserRepository> = manager.store().clone();
+        let users = Arc::new(UserService::new(repo));
         Self {
             manager,
             config,
             paths,
             skill_store,
             memory_store,
+            knowledge_store,
+            users,
             api_keys: Arc::new(keys),
         }
     }

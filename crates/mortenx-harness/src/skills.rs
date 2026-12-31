@@ -14,6 +14,13 @@ pub struct Skill {
     pub body: String,
     #[serde(default)]
     pub allowed_tools: Vec<String>,
+    /// Optional license identifier/name from the standard SKILL.md frontmatter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub license: Option<String>,
+    /// Optional compatibility/environment note from SKILL.md frontmatter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compatibility: Option<String>,
+    /// Additional frontmatter metadata (e.g. version, author or nested metadata map).
     #[serde(default)]
     pub metadata: Value,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -45,9 +52,14 @@ pub fn normalize_skill_name(name: &str) -> Result<String> {
 }
 
 /// Parse a `SKILL.md` document (YAML frontmatter + markdown body).
+///
+/// The frontmatter follows the common Agent Skill convention:
+/// `name` and `description` are required; `license`, `compatibility`,
+/// `allowed-tools` and `metadata` are optional.
 pub fn parse_skill(content: &str) -> Result<Skill> {
     let trimmed = content.strip_prefix('\u{feff}').unwrap_or(content);
-    let mut lines = trimmed.lines().peekable();
+    let normalized = trimmed.replace("\r\n", "\n");
+    let mut lines = normalized.lines().peekable();
     let first = lines.peek().copied().unwrap_or("").trim();
     if first != "---" {
         return Err(MortenxError::InvalidInput(
@@ -85,9 +97,14 @@ pub fn parse_skill(content: &str) -> Result<Skill> {
         .unwrap_or("")
         .trim()
         .to_string();
+    if description.is_empty() {
+        return Err(MortenxError::InvalidInput(
+            "skill frontmatter requires a non-empty `description`".into(),
+        ));
+    }
     let allowed_tools = match fm_json.get("allowed-tools") {
         Some(Value::String(s)) => s
-            .split(',')
+            .split(|c: char| c == ',' || c.is_whitespace())
             .map(|v| v.trim().to_string())
             .filter(|v| !v.is_empty())
             .collect(),
@@ -97,58 +114,115 @@ pub fn parse_skill(content: &str) -> Result<Skill> {
             .collect(),
         _ => Vec::new(),
     };
-    let mut metadata = fm_json.clone();
-    if let Some(obj) = metadata.as_object_mut() {
-        obj.remove("name");
-        obj.remove("description");
-        obj.remove("allowed-tools");
+    let opt_string = |key: &str| {
+        fm_json
+            .get(key)
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(String::from)
+    };
+    let license = opt_string("license");
+    let compatibility = opt_string("compatibility");
+    let mut metadata = Value::Object(Default::default());
+    // Merge structured metadata map first, then unknown top-level fields.
+    if let Some(Value::Object(map)) = fm_json.get("metadata") {
+        if let Some(dst) = metadata.as_object_mut() {
+            for (k, v) in map {
+                dst.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    if let Some(dst) = metadata.as_object_mut() {
+        if let Some(obj) = fm_json.as_object() {
+            for (k, v) in obj {
+                if matches!(
+                    k.as_str(),
+                    "name"
+                        | "description"
+                        | "allowed-tools"
+                        | "license"
+                        | "compatibility"
+                        | "metadata"
+                ) {
+                    continue;
+                }
+                dst.insert(k.clone(), v.clone());
+            }
+        }
     }
     Ok(Skill {
         name,
         description,
         body,
         allowed_tools,
+        license,
+        compatibility,
         metadata,
         path: None,
     })
 }
 
-/// Render a skill back to `SKILL.md` format.
+/// Render a skill back to canonical `SKILL.md` format (YAML frontmatter + Markdown).
 pub fn render_skill(skill: &Skill) -> String {
-    let mut out = String::from("---\n");
-    out.push_str(&format!("name: {}\n", skill.name));
-    out.push_str(&format!(
-        "description: {}\n",
-        yaml_scalar(&skill.description)
-    ));
+    let mut doc = serde_yaml::Mapping::new();
+    doc.insert(
+        serde_yaml::Value::String("name".into()),
+        serde_yaml::Value::String(skill.name.clone()),
+    );
+    doc.insert(
+        serde_yaml::Value::String("description".into()),
+        serde_yaml::Value::String(skill.description.clone()),
+    );
+    if let Some(license) = skill.license.as_deref().filter(|s| !s.trim().is_empty()) {
+        doc.insert(
+            serde_yaml::Value::String("license".into()),
+            serde_yaml::Value::String(license.trim().to_string()),
+        );
+    }
+    if let Some(compat) = skill
+        .compatibility
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+    {
+        doc.insert(
+            serde_yaml::Value::String("compatibility".into()),
+            serde_yaml::Value::String(compat.trim().to_string()),
+        );
+    }
     if !skill.allowed_tools.is_empty() {
-        out.push_str(&format!(
-            "allowed-tools: {}\n",
-            skill.allowed_tools.join(", ")
-        ));
+        doc.insert(
+            serde_yaml::Value::String("allowed-tools".into()),
+            serde_yaml::Value::String(skill.allowed_tools.join(", ")),
+        );
     }
     if let Some(obj) = skill.metadata.as_object() {
-        for (k, v) in obj {
-            let scalar = match v {
-                Value::String(s) => yaml_scalar(s),
-                other => other.to_string(),
-            };
-            out.push_str(&format!("{k}: {scalar}\n"));
+        if !obj.is_empty() {
+            let mut meta = serde_yaml::Mapping::new();
+            for (k, v) in obj {
+                let yv = serde_yaml::to_value(v).unwrap_or(serde_yaml::Value::Null);
+                meta.insert(serde_yaml::Value::String(k.clone()), yv);
+            }
+            doc.insert(
+                serde_yaml::Value::String("metadata".into()),
+                serde_yaml::Value::Mapping(meta),
+            );
         }
+    }
+    let mut yaml = serde_yaml::to_string(&serde_yaml::Value::Mapping(doc))
+        .unwrap_or_else(|_| format!("name: {}\n", skill.name));
+    if let Some(stripped) = yaml.strip_prefix("---\n") {
+        yaml = stripped.to_string();
+    }
+    let mut out = String::from("---\n");
+    out.push_str(&yaml);
+    if !yaml.ends_with('\n') {
+        out.push('\n');
     }
     out.push_str("---\n\n");
     out.push_str(skill.body.trim());
     out.push('\n');
     out
-}
-
-fn yaml_scalar(s: &str) -> String {
-    if s.contains(':') || s.contains('#') || s.contains('\n') || s.starts_with(' ') || s.is_empty()
-    {
-        serde_json::to_string(s).unwrap_or_else(|_| format!("\"{s}\""))
-    } else {
-        s.to_string()
-    }
 }
 
 /// Discovers and manages skills on disk.
@@ -246,6 +320,11 @@ impl SkillStore {
                 "skill `{name}` already exists"
             )));
         }
+        if skill.description.trim().is_empty() {
+            return Err(MortenxError::InvalidInput(
+                "skill description must not be empty".into(),
+            ));
+        }
         let dir = self.primary_dir()?.join(&name);
         std::fs::create_dir_all(&dir)?;
         let mut s = skill.clone();
@@ -275,6 +354,81 @@ impl SkillStore {
         Ok(s)
     }
 
+    /// Update an existing skill, optionally renaming it.
+    pub fn update(&self, original_name: &str, skill: &Skill) -> Result<Skill> {
+        let old_name = normalize_skill_name(original_name)?;
+        let existing = self
+            .get(&old_name)
+            .ok_or_else(|| MortenxError::NotFound(format!("skill `{original_name}`")))?;
+        let new_name = normalize_skill_name(&skill.name)?;
+        let mut updated = skill.clone();
+        updated.name = new_name.clone();
+        if new_name == old_name {
+            let target = existing
+                .path
+                .ok_or_else(|| MortenxError::Internal("skill path missing".into()))?;
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent)?;
+            }
+            if updated.description.trim().is_empty() {
+                return Err(MortenxError::InvalidInput(
+                    "skill description must not be empty".into(),
+                ));
+            }
+            std::fs::write(&target, render_skill(&updated))?;
+            updated.path = Some(target);
+            return Ok(updated);
+        }
+        if self.get(&new_name).is_some() {
+            return Err(MortenxError::Conflict(format!(
+                "skill `{new_name}` already exists"
+            )));
+        }
+        if updated.description.trim().is_empty() {
+            return Err(MortenxError::InvalidInput(
+                "skill description must not be empty".into(),
+            ));
+        }
+        let new_dir = self.primary_dir()?.join(&new_name);
+        std::fs::create_dir_all(&new_dir)?;
+        let new_path = new_dir.join("SKILL.md");
+        std::fs::write(&new_path, render_skill(&updated))?;
+        if let Some(old_path) = existing.path {
+            if let Some(dir) = old_path.parent() {
+                if dir.file_name().and_then(|n| n.to_str()) == Some(old_name.as_str()) {
+                    let _ = std::fs::remove_dir_all(dir);
+                } else {
+                    let _ = std::fs::remove_file(&old_path);
+                }
+            }
+        }
+        updated.path = Some(new_path);
+        Ok(updated)
+    }
+
+    /// Catalog section optionally restricted to a selected set of skill names.
+    pub fn catalog_section_for(&self, selected: Option<&[String]>) -> String {
+        let skills: Vec<Skill> = self
+            .discover()
+            .into_iter()
+            .filter(|s| {
+                selected
+                    .map(|names| names.iter().any(|n| n == &s.name))
+                    .unwrap_or(true)
+            })
+            .collect();
+        if skills.is_empty() {
+            return String::new();
+        }
+        let mut out = String::from(
+            "## Skills\nYou can activate a skill by starting your message with `/skill-name`:\n",
+        );
+        for s in skills {
+            out.push_str(&format!("- `{}`: {}\n", s.name, s.description));
+        }
+        out.trim_end().to_string()
+    }
+
     /// Delete a skill by name.
     pub fn delete(&self, name: &str) -> Result<()> {
         let normalized = normalize_skill_name(name)?;
@@ -296,17 +450,7 @@ impl SkillStore {
 
     /// Catalog section injected into the system prompt.
     pub fn catalog_section(&self) -> String {
-        let skills = self.discover();
-        if skills.is_empty() {
-            return String::new();
-        }
-        let mut out = String::from(
-            "## Skills\nYou can activate a skill by starting your message with `/skill-name`:\n",
-        );
-        for s in skills {
-            out.push_str(&format!("- `{}`: {}\n", s.name, s.description));
-        }
-        out.trim_end().to_string()
+        self.catalog_section_for(None)
     }
 
     /// Return the skill referenced by a leading `/name` slash command, if any.
@@ -369,6 +513,8 @@ mod tests {
             description: "Do research".into(),
             body: "Steps...".into(),
             allowed_tools: vec![],
+            license: None,
+            compatibility: None,
             metadata: serde_json::json!({}),
             path: None,
         };
@@ -388,5 +534,63 @@ mod tests {
         store.delete("research").unwrap();
         assert!(store.get("research").is_none());
         assert!(store.delete("research").is_err());
+    }
+
+    #[test]
+    fn standard_frontmatter_fields_and_filtered_catalog() {
+        let doc = r#"---
+name: release-helper
+description: Help prepare releases
+license: MIT
+compatibility: mortenx >= 0.1
+allowed-tools: read_file, grep
+metadata:
+  author: team
+version: 3
+---
+
+# Steps
+1. Run tests.
+"#;
+        let skill = parse_skill(doc).unwrap();
+        assert_eq!(skill.license.as_deref(), Some("MIT"));
+        assert_eq!(skill.compatibility.as_deref(), Some("mortenx >= 0.1"));
+        assert_eq!(skill.metadata["author"], "team");
+        assert_eq!(skill.metadata["version"], 3);
+        let rendered = render_skill(&skill);
+        let again = parse_skill(&rendered).unwrap();
+        assert_eq!(again, skill);
+
+        let dir = tempfile::tempdir().unwrap();
+        let store = SkillStore::new(vec![dir.path().join("skills")]);
+        store.create(&skill).unwrap();
+        let mut other = skill.clone();
+        other.name = "other-skill".into();
+        other.description = "Other".into();
+        store.create(&other).unwrap();
+        let catalog = store.catalog_section_for(Some(&["release-helper".to_string()]));
+        assert!(catalog.contains("release-helper"));
+        assert!(!catalog.contains("other-skill"));
+
+        let mut renamed = skill.clone();
+        renamed.name = "release-v2".into();
+        renamed.description = "Updated".into();
+        store.update("release-helper", &renamed).unwrap();
+        assert!(store.get("release-helper").is_none());
+        let saved = store.get("release-v2").unwrap();
+        assert_eq!(saved.description, "Updated");
+        assert_eq!(saved.license.as_deref(), Some("MIT"));
+        assert!(store
+            .create(&Skill {
+                name: "no-desc".into(),
+                description: "".into(),
+                body: "x".into(),
+                allowed_tools: vec![],
+                license: None,
+                compatibility: None,
+                metadata: serde_json::json!({}),
+                path: None,
+            })
+            .is_err());
     }
 }

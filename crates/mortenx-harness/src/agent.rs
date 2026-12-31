@@ -92,6 +92,8 @@ pub struct Agent {
     pub tools_enabled: bool,
     pub memory: Option<Arc<crate::memory::MemoryStore>>,
     pub skills: Option<Arc<crate::skills::SkillStore>>,
+    /// Optional whitelist of selected global skill names for this agent.
+    pub selected_skills: Option<Vec<String>>,
 }
 
 impl Agent {
@@ -110,22 +112,29 @@ impl Agent {
             tools_enabled: true,
             memory: None,
             skills: None,
+            selected_skills: None,
         }
     }
 
     /// Enrich a run context with skill catalog/active skill and relevant memories.
     pub fn enrich_context(&self, ctx: &mut RunContext, query: &str) {
         if let Some(skills) = &self.skills {
-            let catalog = skills.catalog_section();
+            let selected = self.selected_skills.as_deref();
+            let catalog = skills.catalog_section_for(selected);
             if !catalog.is_empty() {
                 ctx.dynamic_sections.push(catalog);
             }
             if let Some(active) = skills.active_from_query(query) {
-                ctx.dynamic_sections.push(format!(
-                    "## Active Skill: {}\n{}",
-                    active.name,
-                    active.body.trim()
-                ));
+                let allowed = selected
+                    .map(|names| names.iter().any(|n| n == &active.name))
+                    .unwrap_or(true);
+                if allowed {
+                    ctx.dynamic_sections.push(format!(
+                        "## Active Skill: {}\n{}",
+                        active.name,
+                        active.body.trim()
+                    ));
+                }
             }
         }
         if let Some(memory) = &self.memory {
@@ -270,6 +279,8 @@ impl Agent {
         tool_ctx.cancel = ctx.cancel.clone();
         tool_ctx.todo = Some(ctx.todo.clone());
         tool_ctx.sink = Some(ctx.sink.clone());
+        tool_ctx.approver = ctx.approver.clone();
+        tool_ctx.run_gate = ctx.gate.clone();
 
         loop {
             if ctx.turn >= ctx.max_turns {
@@ -282,6 +293,17 @@ impl Agent {
                 status = RunStatus::Cancelled;
                 error = Some("run cancelled".into());
                 break;
+            }
+            if let Some(gate) = &ctx.gate {
+                if let Err(e) = gate.checkpoint().await {
+                    status = if ctx.is_cancelled() || matches!(e, MortenxError::Cancelled(_)) {
+                        RunStatus::Cancelled
+                    } else {
+                        RunStatus::Error
+                    };
+                    error = Some(e.to_string());
+                    break;
+                }
             }
             ctx.turn += 1;
             turns = ctx.turn;
@@ -382,6 +404,21 @@ impl Agent {
                 break;
             }
 
+            if let Some(gate) = &ctx.gate {
+                if let Err(e) = gate.checkpoint().await {
+                    status = if ctx.is_cancelled() || matches!(e, MortenxError::Cancelled(_)) {
+                        RunStatus::Cancelled
+                    } else {
+                        RunStatus::Error
+                    };
+                    error = Some(e.to_string());
+                    break;
+                }
+            }
+            tool_ctx.parent_context = Some(Arc::new(visible_messages(&messages)));
+            tool_ctx.approver = ctx.approver.clone();
+            tool_ctx.run_gate = ctx.gate.clone();
+
             let mut calls = assistant.tool_calls.clone();
             let max_calls = self.settings.max_tool_calls_per_turn as usize;
             let total_calls = calls.len();
@@ -400,6 +437,7 @@ impl Agent {
             // allowed calls concurrently and stream status/results as they finish.
             let mut pending: FuturesUnordered<BoxFuture<'static, (usize, ToolResult)>> =
                 FuturesUnordered::new();
+            let mut policy_stop: Option<String> = None;
             for (index, call) in calls.iter().enumerate() {
                 let decision = if self.tools_enabled {
                     match self.middlewares.before_tool(&mut ctx, call).await {
@@ -436,7 +474,26 @@ impl Agent {
                         results_slots[index] =
                             Some(ToolResult::error(&call.id, &call.name, reason));
                     }
+                    ToolDecision::Stop(reason) => {
+                        ctx.emit(AgentEvent::Custom {
+                            name: "tool_policy_denied".into(),
+                            data: json!({
+                                "tool": call.name,
+                                "tool_call_id": call.id,
+                                "reason": reason,
+                            }),
+                        });
+                        policy_stop = Some(reason);
+                        break;
+                    }
                 }
+            }
+            if let Some(reason) = policy_stop {
+                status = RunStatus::Error;
+                error = Some(reason);
+                ctx.stop_reason = Some("tool_call_policy_denied".into());
+                ctx.stop_requested = Some("tool_call_policy_denied".into());
+                break;
             }
 
             // Emit immediately-completed (denied / overflow) results first.
@@ -920,6 +977,8 @@ default_model: "local-display-name"
                 description: "Research deeply".into(),
                 body: "Use multiple sources.".into(),
                 allowed_tools: vec![],
+                license: None,
+                compatibility: None,
                 metadata: json!({}),
                 path: None,
             })

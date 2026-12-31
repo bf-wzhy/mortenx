@@ -47,6 +47,7 @@ tools:
   shell_allowlist: []            # empty = any command (when shell enabled)
   approval_mode: "auto"          # auto | always | never
   approval_rules: []             # [{tool: "bash", argument_key: "command", patterns: ["rm -rf*"]}]
+  tool_permissions: []           # per-tool policy: [{tool: "read_file", action: "allow"}, {tool: "bash", action: "ask"}, {tool: "*", action: "deny"}]
   max_result_bytes: 16384
   max_concurrent: 4
 
@@ -70,6 +71,8 @@ subagents:
   max_concurrent: 3
   max_turns: 20
   max_depth: 2
+  inherit_context: true          # sub-agents inherit an isolated copy of recent parent context
+  max_context_messages: 20
 
 summarization:
   enabled: true
@@ -91,6 +94,11 @@ token_budget:
 storage:
   backend: "sqlite"
   path: ".mortenx/mortenx.db"
+
+# ACP local agent CLI discovery / proxy agents.
+acp:
+  enabled: true
+  agents: []                    # optional custom entries: [{name: "my-agent", command: "my-acp-cli", args: [], env: {}}]
 
 mcp:
   servers:

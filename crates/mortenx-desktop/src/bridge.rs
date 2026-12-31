@@ -5,8 +5,10 @@ use futures::channel::mpsc;
 use futures::StreamExt;
 use mortenx_core::{AppConfig, Message, RunStatus, StreamFrame};
 use mortenx_harness::skills::{normalize_skill_name, Skill, SkillStore};
-use mortenx_harness::{fs as fsw, MemoryStore, Workspace};
-use mortenx_runtime::{NewThread, RunCreateRequest, RunManager, RunRequestConfig, ThreadRecord};
+use mortenx_harness::{fs as fsw, KnowledgeBaseStore, MemoryStore, Workspace};
+use mortenx_runtime::{
+    NewThread, RunCreateRequest, RunManager, RunRequestConfig, ThreadRecord, UserService,
+};
 use serde_json::{json, Value};
 
 use crate::types::*;
@@ -74,6 +76,31 @@ pub enum WorkerCommand {
     CancelRun {
         run_id: String,
     },
+    PauseRun {
+        run_id: String,
+    },
+    ResumeRun {
+        run_id: String,
+    },
+    ResolveApproval {
+        approval_id: String,
+        approved: bool,
+    },
+    ApproveAllApprovals {
+        run_id: String,
+    },
+    Register {
+        username: String,
+        email: String,
+        password: String,
+        display_name: Option<String>,
+    },
+    Login {
+        identifier: String,
+        password: String,
+    },
+    Logout,
+    DiscoverAcpAgents,
     RefreshSkills {
         agent_id: Option<String>,
     },
@@ -82,10 +109,50 @@ pub enum WorkerCommand {
         name: String,
         description: String,
         body: String,
+        allowed_tools: Vec<String>,
+        license: Option<String>,
+        compatibility: Option<String>,
+    },
+    UpdateSkill {
+        agent_id: Option<String>,
+        original_name: String,
+        name: String,
+        description: String,
+        body: String,
+        allowed_tools: Vec<String>,
+        license: Option<String>,
+        compatibility: Option<String>,
     },
     DeleteSkill {
         agent_id: Option<String>,
         name: String,
+    },
+    RefreshKnowledgeBases,
+    CreateKnowledgeBase {
+        name: String,
+        description: String,
+    },
+    DeleteKnowledgeBase {
+        id: String,
+    },
+    RefreshKnowledgeFiles {
+        knowledge_base_id: String,
+    },
+    AddKnowledgeFile {
+        knowledge_base_id: String,
+        path: String,
+        content: String,
+    },
+    PickKnowledgeFile {
+        knowledge_base_id: String,
+    },
+    DeleteKnowledgeFile {
+        knowledge_base_id: String,
+        path: String,
+    },
+    ReadKnowledgeFile {
+        knowledge_base_id: String,
+        path: String,
     },
     RefreshMemory {
         agent_id: Option<String>,
@@ -216,6 +283,47 @@ pub enum WorkerEvent {
     Tasks {
         tasks: Vec<TaskItem>,
     },
+    AuthState {
+        user: Option<UserInfo>,
+    },
+    Approvals {
+        thread_id: String,
+        approvals: Vec<PendingApprovalItem>,
+    },
+    ApprovalRequested {
+        thread_id: String,
+        run_id: String,
+        approval: PendingApprovalItem,
+    },
+    ApprovalResolved {
+        thread_id: String,
+        run_id: String,
+        approval_id: String,
+        approved: bool,
+    },
+    RunPaused {
+        thread_id: String,
+        run_id: String,
+    },
+    RunResumed {
+        thread_id: String,
+        run_id: String,
+    },
+    Subagents {
+        thread_id: String,
+        subagents: Vec<SubagentItem>,
+    },
+    SubagentStarted {
+        thread_id: String,
+        subagent: SubagentItem,
+    },
+    SubagentUpdated {
+        thread_id: String,
+        subagent: SubagentItem,
+    },
+    AcpCandidates {
+        candidates: Vec<AcpCandidateItem>,
+    },
     TaskTriggered {
         task_id: String,
         thread_id: String,
@@ -276,6 +384,18 @@ pub enum WorkerEvent {
     Skills {
         agent_id: Option<String>,
         skills: Vec<SkillInfo>,
+    },
+    KnowledgeBases {
+        knowledge_bases: Vec<KnowledgeBaseItem>,
+    },
+    KnowledgeFiles {
+        knowledge_base_id: String,
+        files: Vec<KnowledgeFileItem>,
+    },
+    KnowledgeFileContent {
+        knowledge_base_id: String,
+        path: String,
+        content: String,
     },
     Memory {
         agent_id: Option<String>,
@@ -366,6 +486,8 @@ struct Worker {
     root: PathBuf,
     skill_store: Arc<SkillStore>,
     memory_store: Option<Arc<MemoryStore>>,
+    knowledge_store: Arc<KnowledgeBaseStore>,
+    users: Arc<UserService>,
     events: mpsc::UnboundedSender<WorkerEvent>,
 }
 
@@ -407,6 +529,152 @@ impl Worker {
                 .collect(),
         };
         self.emit(WorkerEvent::Skills { agent_id, skills });
+    }
+
+    fn session_path(&self) -> PathBuf {
+        self.root.join(".mortenx").join("session.json")
+    }
+
+    fn save_session(&self, token: &str, user: &UserInfo) -> Result<(), String> {
+        let path = self.session_path();
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        let value = json!({
+            "token": token,
+            "user": {
+                "id": user.id,
+                "username": user.username,
+                "email": user.email,
+                "display_name": user.display_name,
+                "created_at": user.created_at,
+            }
+        });
+        let tmp = path.with_extension("json.tmp");
+        std::fs::write(
+            &tmp,
+            serde_json::to_string_pretty(&value).map_err(|e| e.to_string())?,
+        )
+        .map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
+        Ok(())
+    }
+
+    fn read_session_token(&self) -> Option<String> {
+        let text = std::fs::read_to_string(self.session_path()).ok()?;
+        let value: Value = serde_json::from_str(&text).ok()?;
+        value
+            .get("token")
+            .and_then(|v| v.as_str())
+            .map(String::from)
+            .filter(|s| !s.trim().is_empty())
+    }
+
+    fn clear_session(&self) {
+        let _ = std::fs::remove_file(self.session_path());
+    }
+
+    async fn restore_session(&self) {
+        if let Some(token) = self.read_session_token() {
+            match self.users.authenticate(&token).await {
+                Ok(Some(user)) => {
+                    self.emit(WorkerEvent::AuthState {
+                        user: Some(UserInfo::from(&user)),
+                    });
+                    return;
+                }
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(error = %e, "failed to restore cached session");
+                }
+            }
+        }
+        self.clear_session();
+        self.emit(WorkerEvent::AuthState { user: None });
+    }
+
+    fn load_subagents(&self, thread_id: &str) {
+        let events = self
+            .manager
+            .store()
+            .list_events(thread_id, None, 0, 5000)
+            .unwrap_or_default();
+        let mut by_id: Vec<SubagentItem> = Vec::new();
+        for event in events {
+            let data = event.content.get("data").unwrap_or(&Value::Null);
+            match event.event_type.as_str() {
+                "custom.subagent_started" => {
+                    if let Some(item) = SubagentItem::from_started(data) {
+                        if let Some(existing) = by_id.iter_mut().find(|s| s.id == item.id) {
+                            *existing = item;
+                        } else {
+                            by_id.push(item);
+                        }
+                    }
+                }
+                "custom.subagent_completed" => {
+                    if let Some(id) = data.get("subagent_id").and_then(|v| v.as_str()) {
+                        if let Some(existing) = by_id.iter_mut().find(|s| s.id == id) {
+                            existing.apply_completed(data);
+                        } else if let Some(mut item) = SubagentItem::from_started(data) {
+                            item.apply_completed(data);
+                            by_id.push(item);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        by_id.sort_by(|a, b| b.started_at.cmp(&a.started_at));
+        self.emit(WorkerEvent::Subagents {
+            thread_id: thread_id.to_string(),
+            subagents: by_id,
+        });
+    }
+
+    fn load_approvals(&self, thread_id: &str) {
+        let approvals = self
+            .manager
+            .list_pending_approvals(None)
+            .into_iter()
+            .filter(|p| p.thread_id == thread_id)
+            .filter_map(|p| serde_json::to_value(p).ok())
+            .filter_map(|v| PendingApprovalItem::from_value(&v))
+            .collect();
+        self.emit(WorkerEvent::Approvals {
+            thread_id: thread_id.to_string(),
+            approvals,
+        });
+    }
+
+    fn load_knowledge_bases(&self) {
+        let knowledge_bases = self
+            .knowledge_store
+            .list()
+            .iter()
+            .map(KnowledgeBaseItem::from)
+            .collect();
+        self.emit(WorkerEvent::KnowledgeBases { knowledge_bases });
+    }
+
+    fn load_knowledge_files(&self, knowledge_base_id: &str) {
+        match self.knowledge_store.get(knowledge_base_id) {
+            Ok(_) => {
+                let files = self
+                    .knowledge_store
+                    .list_files(knowledge_base_id)
+                    .iter()
+                    .map(KnowledgeFileItem::from)
+                    .collect();
+                self.emit(WorkerEvent::KnowledgeFiles {
+                    knowledge_base_id: knowledge_base_id.to_string(),
+                    files,
+                });
+            }
+            Err(e) => self.emit(WorkerEvent::Error {
+                message: e.to_string(),
+            }),
+        }
     }
 
     fn load_memory(&self, query: Option<String>, agent_id: Option<String>) {
@@ -756,7 +1024,7 @@ impl Worker {
         });
     }
 
-    fn handle_command(self: &Arc<Self>, command: WorkerCommand) {
+    async fn handle_command(self: &Arc<Self>, command: WorkerCommand) {
         match command {
             WorkerCommand::RefreshThreads => self.load_threads(),
             WorkerCommand::CreateThread { title } => match self.manager.create_thread(NewThread {
@@ -850,6 +1118,8 @@ impl Worker {
                             thread_id: thread_id.clone(),
                             messages: context,
                         });
+                        self.load_subagents(&thread_id);
+                        self.load_approvals(&thread_id);
                     }
                     Err(e) => self.emit(WorkerEvent::Error {
                         message: e.to_string(),
@@ -992,6 +1262,92 @@ impl Worker {
                 self.clone()
                     .handle_send_message(thread_id, text, model, agent_id);
             }
+            WorkerCommand::PauseRun { run_id } => {
+                if let Err(e) = self.manager.pause_run(&run_id) {
+                    self.emit(WorkerEvent::Error {
+                        message: e.to_string(),
+                    });
+                }
+            }
+            WorkerCommand::ResumeRun { run_id } => {
+                if let Err(e) = self.manager.resume_run(&run_id) {
+                    self.emit(WorkerEvent::Error {
+                        message: e.to_string(),
+                    });
+                }
+            }
+            WorkerCommand::ResolveApproval {
+                approval_id,
+                approved,
+            } => {
+                if let Err(e) = self.manager.resolve_approval(&approval_id, approved) {
+                    self.emit(WorkerEvent::Error {
+                        message: e.to_string(),
+                    });
+                }
+            }
+            WorkerCommand::ApproveAllApprovals { run_id } => {
+                if let Err(e) = self.manager.approve_all_approvals(&run_id) {
+                    self.emit(WorkerEvent::Error {
+                        message: e.to_string(),
+                    });
+                }
+            }
+            WorkerCommand::Register {
+                username,
+                email,
+                password,
+                display_name,
+            } => match self
+                .users
+                .register(&username, &email, &password, display_name.as_deref())
+                .await
+            {
+                Ok(auth) => {
+                    let user = UserInfo::from(&auth.user);
+                    if let Err(e) = self.save_session(&auth.token, &user) {
+                        tracing::warn!(error = %e, "failed to cache login session");
+                    }
+                    self.emit(WorkerEvent::AuthState { user: Some(user) });
+                }
+                Err(e) => self.emit(WorkerEvent::Error {
+                    message: e.to_string(),
+                }),
+            },
+            WorkerCommand::Login {
+                identifier,
+                password,
+            } => match self.users.login(&identifier, &password).await {
+                Ok(auth) => {
+                    let user = UserInfo::from(&auth.user);
+                    if let Err(e) = self.save_session(&auth.token, &user) {
+                        tracing::warn!(error = %e, "failed to cache login session");
+                    }
+                    self.emit(WorkerEvent::AuthState { user: Some(user) });
+                }
+                Err(e) => self.emit(WorkerEvent::Error {
+                    message: e.to_string(),
+                }),
+            },
+            WorkerCommand::Logout => {
+                if let Some(token) = self.read_session_token() {
+                    if let Err(e) = self.users.logout(&token).await {
+                        tracing::warn!(error = %e, "failed to revoke session");
+                    }
+                }
+                self.clear_session();
+                self.emit(WorkerEvent::AuthState { user: None });
+            }
+            WorkerCommand::DiscoverAcpAgents => {
+                let discovered = mortenx_harness::acp::discover_and_probe_acp(
+                    &self.config.acp,
+                    std::time::Duration::from_secs(2),
+                )
+                .await;
+                self.emit(WorkerEvent::AcpCandidates {
+                    candidates: discovered.iter().map(AcpCandidateItem::from).collect(),
+                });
+            }
             WorkerCommand::CancelRun { run_id } => {
                 if let Err(e) = self.manager.cancel_run(&run_id) {
                     self.emit(WorkerEvent::Error {
@@ -1005,6 +1361,9 @@ impl Worker {
                 name,
                 description,
                 body,
+                allowed_tools,
+                license,
+                compatibility,
             } => {
                 let name = match normalize_skill_name(&name) {
                     Ok(n) => n,
@@ -1015,29 +1374,88 @@ impl Worker {
                         return;
                     }
                 };
-                let result = match &agent_id {
-                    Some(id) => self
-                        .manager
+                let result = if let Some(id) = &agent_id {
+                    self.manager
                         .store()
-                        .create_agent_skill(id, &name, &description, &body, &[])
-                        .map(|_| ()),
-                    None => {
-                        let skill = Skill {
-                            name,
-                            description,
-                            body,
-                            allowed_tools: Vec::new(),
-                            metadata: json!({}),
-                            path: None,
-                        };
-                        self.skill_store.create(&skill).map(|_| ())
-                    }
+                        .create_agent_skill(id, &name, &description, &body, &allowed_tools)
+                        .map(|_| ())
+                } else {
+                    let skill = Skill {
+                        name,
+                        description,
+                        body,
+                        allowed_tools,
+                        license: license.filter(|s| !s.trim().is_empty()),
+                        compatibility: compatibility.filter(|s| !s.trim().is_empty()),
+                        metadata: json!({}),
+                        path: None,
+                    };
+                    self.skill_store.create(&skill).map(|_| ())
                 };
                 match result {
                     Ok(()) => self.load_skills(agent_id),
                     Err(e) => self.emit(WorkerEvent::Error {
                         message: e.to_string(),
                     }),
+                }
+            }
+            WorkerCommand::UpdateSkill {
+                agent_id,
+                original_name,
+                name,
+                description,
+                body,
+                allowed_tools,
+                license,
+                compatibility,
+            } => {
+                if let Some(id) = &agent_id {
+                    let result = self
+                        .manager
+                        .store()
+                        .delete_agent_skill(id, &original_name)
+                        .and_then(|_| {
+                            self.manager
+                                .store()
+                                .create_agent_skill(id, &name, &description, &body, &allowed_tools)
+                                .map(|_| ())
+                        });
+                    match result {
+                        Ok(()) => self.load_skills(agent_id),
+                        Err(e) => self.emit(WorkerEvent::Error {
+                            message: e.to_string(),
+                        }),
+                    }
+                } else {
+                    let existing = self
+                        .skill_store
+                        .get(&original_name)
+                        .map(|s| s.metadata)
+                        .unwrap_or_else(|| json!({}));
+                    let skill = match normalize_skill_name(&name) {
+                        Ok(n) => Skill {
+                            name: n,
+                            description,
+                            body,
+                            allowed_tools,
+                            license: license.filter(|s| !s.trim().is_empty()),
+                            compatibility: compatibility.filter(|s| !s.trim().is_empty()),
+                            metadata: existing,
+                            path: None,
+                        },
+                        Err(e) => {
+                            self.emit(WorkerEvent::Error {
+                                message: e.to_string(),
+                            });
+                            return;
+                        }
+                    };
+                    match self.skill_store.update(&original_name, &skill) {
+                        Ok(_) => self.load_skills(None),
+                        Err(e) => self.emit(WorkerEvent::Error {
+                            message: e.to_string(),
+                        }),
+                    }
                 }
             }
             WorkerCommand::DeleteSkill { agent_id, name } => {
@@ -1052,6 +1470,83 @@ impl Worker {
                     }),
                 }
             }
+            WorkerCommand::RefreshKnowledgeBases => self.load_knowledge_bases(),
+            WorkerCommand::CreateKnowledgeBase { name, description } => {
+                match self.knowledge_store.create(&name, &description) {
+                    Ok(_) => self.load_knowledge_bases(),
+                    Err(e) => self.emit(WorkerEvent::Error {
+                        message: e.to_string(),
+                    }),
+                }
+            }
+            WorkerCommand::DeleteKnowledgeBase { id } => match self.knowledge_store.delete(&id) {
+                Ok(()) => self.load_knowledge_bases(),
+                Err(e) => self.emit(WorkerEvent::Error {
+                    message: e.to_string(),
+                }),
+            },
+            WorkerCommand::RefreshKnowledgeFiles { knowledge_base_id } => {
+                self.load_knowledge_files(&knowledge_base_id)
+            }
+            WorkerCommand::AddKnowledgeFile {
+                knowledge_base_id,
+                path,
+                content,
+            } => match self
+                .knowledge_store
+                .add_file(&knowledge_base_id, &path, &content)
+            {
+                Ok(_) => self.load_knowledge_files(&knowledge_base_id),
+                Err(e) => self.emit(WorkerEvent::Error {
+                    message: e.to_string(),
+                }),
+            },
+            WorkerCommand::PickKnowledgeFile { knowledge_base_id } => {
+                let Some(path) = pick_local_file() else {
+                    return;
+                };
+                let bytes = match std::fs::read(&path) {
+                    Ok(bytes) => bytes,
+                    Err(e) => {
+                        self.emit(WorkerEvent::Error {
+                            message: e.to_string(),
+                        });
+                        return;
+                    }
+                };
+                let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("file");
+                match self
+                    .knowledge_store
+                    .add_file_bytes(&knowledge_base_id, name, &bytes)
+                {
+                    Ok(_) => self.load_knowledge_files(&knowledge_base_id),
+                    Err(e) => self.emit(WorkerEvent::Error {
+                        message: e.to_string(),
+                    }),
+                }
+            }
+            WorkerCommand::DeleteKnowledgeFile {
+                knowledge_base_id,
+                path,
+            } => match self.knowledge_store.delete_file(&knowledge_base_id, &path) {
+                Ok(()) => self.load_knowledge_files(&knowledge_base_id),
+                Err(e) => self.emit(WorkerEvent::Error {
+                    message: e.to_string(),
+                }),
+            },
+            WorkerCommand::ReadKnowledgeFile {
+                knowledge_base_id,
+                path,
+            } => match self.knowledge_store.read_file(&knowledge_base_id, &path) {
+                Ok(content) => self.emit(WorkerEvent::KnowledgeFileContent {
+                    knowledge_base_id,
+                    path,
+                    content,
+                }),
+                Err(e) => self.emit(WorkerEvent::Error {
+                    message: e.to_string(),
+                }),
+            },
             WorkerCommand::RefreshMemory { agent_id } => self.load_memory(None, agent_id),
             WorkerCommand::SearchMemory { agent_id, query } => {
                 self.load_memory(Some(query), agent_id)
@@ -1266,6 +1761,7 @@ impl Worker {
             None => self.manager.create_thread(NewThread {
                 metadata: json!({
                     "agent_id": agent_id
+                        .clone()
                         .unwrap_or_else(|| mortenx_runtime::BUILTIN_AGENT_ID.to_string())
                 }),
                 ..Default::default()
@@ -1309,6 +1805,9 @@ impl Worker {
         let mut configurable = std::collections::HashMap::new();
         if let Some(m) = model {
             configurable.insert("model_name".to_string(), json!(m));
+        }
+        if let Some(agent_id) = agent_id {
+            configurable.insert("agent_id".to_string(), json!(agent_id));
         }
         let req = RunCreateRequest {
             input: json!({"messages": [{"role": "user", "content": text}]}),
@@ -1554,9 +2053,113 @@ fn handle_stream_frame(
                 }
                 "approval_request" => {
                     let tool = data.get("tool").and_then(|v| v.as_str()).unwrap_or("tool");
+                    if let Some(approval) = PendingApprovalItem::from_value(&data) {
+                        worker.emit(WorkerEvent::ApprovalRequested {
+                            thread_id: thread_id.to_string(),
+                            run_id: run_id.to_string(),
+                            approval,
+                        });
+                    }
+                    let mut entry = ActivityEntry::new("approval", tool, "");
+                    if let Some(id) = data.get("approval_id").and_then(|v| v.as_str()) {
+                        entry.id = id.to_string();
+                    }
                     worker.emit(WorkerEvent::Activity {
                         thread_id: thread_id.to_string(),
-                        entry: ActivityEntry::new("approval", tool, ""),
+                        entry,
+                    });
+                }
+                "approval_resolved" => {
+                    let approval_id = data
+                        .get("approval_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string();
+                    let approved = data
+                        .get("approved")
+                        .and_then(|v| v.as_bool())
+                        .unwrap_or(false);
+                    worker.emit(WorkerEvent::ApprovalResolved {
+                        thread_id: thread_id.to_string(),
+                        run_id: run_id.to_string(),
+                        approval_id: approval_id.clone(),
+                        approved,
+                    });
+                    let tool = data
+                        .get("tool")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("tool")
+                        .to_string();
+                    let mut entry = ActivityEntry::new(
+                        if approved { "approval" } else { "tool_error" },
+                        tool,
+                        if approved { "approved" } else { "denied" }.to_string(),
+                    );
+                    entry.id = approval_id;
+                    if !approved {
+                        entry = entry.error();
+                    }
+                    worker.emit(WorkerEvent::Activity {
+                        thread_id: thread_id.to_string(),
+                        entry,
+                    });
+                }
+                "run_paused" => {
+                    let rid = data
+                        .get("run_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(run_id)
+                        .to_string();
+                    worker.emit(WorkerEvent::RunPaused {
+                        thread_id: thread_id.to_string(),
+                        run_id: rid,
+                    });
+                }
+                "run_resumed" => {
+                    let rid = data
+                        .get("run_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(run_id)
+                        .to_string();
+                    worker.emit(WorkerEvent::RunResumed {
+                        thread_id: thread_id.to_string(),
+                        run_id: rid,
+                    });
+                }
+                "subagent_started" => {
+                    if let Some(subagent) = SubagentItem::from_started(&data) {
+                        worker.emit(WorkerEvent::SubagentStarted {
+                            thread_id: thread_id.to_string(),
+                            subagent,
+                        });
+                    }
+                }
+                "subagent_completed" => {
+                    if let Some(id) = data.get("subagent_id").and_then(|v| v.as_str()) {
+                        let mut item = SubagentItem::from_started(&data).unwrap_or(SubagentItem {
+                            id: id.to_string(),
+                            parent_thread_id: thread_id.to_string(),
+                            parent_run_id: run_id.to_string(),
+                            description: String::new(),
+                            task: String::new(),
+                            status: "running".into(),
+                            report: None,
+                            error: None,
+                            started_at: String::new(),
+                            finished_at: None,
+                            reclaimed: false,
+                        });
+                        item.apply_completed(&data);
+                        worker.emit(WorkerEvent::SubagentUpdated {
+                            thread_id: thread_id.to_string(),
+                            subagent: item,
+                        });
+                    }
+                }
+                "acp_start" => {
+                    worker.emit(WorkerEvent::Activity {
+                        thread_id: thread_id.to_string(),
+                        entry: ActivityEntry::new("acp", "ACP", data.to_string()),
                     });
                 }
                 "mcp_tools" => {
@@ -1714,12 +2317,17 @@ async fn worker_main(
     } else {
         None
     };
+    let repo: Arc<dyn mortenx_runtime::UserRepository> = manager.store().clone();
+    let users = Arc::new(UserService::new(repo));
+    let knowledge_store = Arc::new(KnowledgeBaseStore::from_project_root(&root));
     let worker = Arc::new(Worker {
         manager,
         config: config.clone(),
         root: root.clone(),
         skill_store,
         memory_store,
+        knowledge_store,
+        users,
         events,
     });
     let models = models_from_config(&config);
@@ -1735,10 +2343,12 @@ async fn worker_main(
     });
     worker.load_threads();
     worker.load_skills(None);
+    worker.load_knowledge_bases();
     worker.load_memory(None, None);
     worker.load_mcp(None);
     worker.load_projects();
     worker.load_agents();
+    worker.restore_session().await;
     let _scheduler = if config.scheduler.enabled {
         Some(mortenx_runtime::spawn_scheduler(worker.manager.clone()))
     } else {
@@ -1746,7 +2356,7 @@ async fn worker_main(
     };
 
     while let Some(cmd) = commands.next().await {
-        worker.handle_command(cmd);
+        worker.handle_command(cmd).await;
     }
 }
 
@@ -2001,6 +2611,9 @@ default_model: "mock"
             name: "Research".into(),
             description: "Deep research".into(),
             body: "Step 1".into(),
+            allowed_tools: vec!["read_file".into()],
+            license: Some("MIT".into()),
+            compatibility: Some("mortenx".into()),
         });
         let ev = wait_for(
             &mut events,
@@ -2216,6 +2829,9 @@ default_model: "mock"
             name: "Scoped-Skill".into(),
             description: "only here".into(),
             body: "body".into(),
+            allowed_tools: Vec::new(),
+            license: None,
+            compatibility: None,
         });
         let ev = wait_for(
             &mut events,
@@ -2489,6 +3105,216 @@ default_model: "mock"
         let _ = wait_for(
             &mut events,
             |ev| matches!(ev, WorkerEvent::Tasks { tasks } if tasks.is_empty()),
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn bridge_auth_register_login_cached_session_and_logout() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().to_path_buf();
+        let Bridge {
+            commands,
+            mut events,
+        } = Bridge::spawn(mock_config(), root.clone());
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Ready { .. })).await;
+        let _ = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::AuthState { user: None })
+        })
+        .await;
+
+        let _ = commands.unbounded_send(WorkerCommand::Register {
+            username: "Alice".into(),
+            email: "Alice@Example.com".into(),
+            password: "secret123".into(),
+            display_name: Some("Alice".into()),
+        });
+        let auth = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::AuthState { user: Some(_) })
+        })
+        .await;
+        if let WorkerEvent::AuthState { user: Some(user) } = auth {
+            assert_eq!(user.username, "alice");
+            assert_eq!(user.email, "alice@example.com");
+        }
+        let session_path = root.join(".mortenx").join("session.json");
+        assert!(session_path.exists());
+
+        // Simulate next launch: a fresh worker restores the cached token.
+        let Bridge {
+            commands: commands2,
+            events: mut events2,
+        } = Bridge::spawn(mock_config(), root.clone());
+        let _ = wait_for(&mut events2, |ev| matches!(ev, WorkerEvent::Ready { .. })).await;
+        let restored = wait_for(&mut events2, |ev| {
+            matches!(ev, WorkerEvent::AuthState { user: Some(_) })
+        })
+        .await;
+        if let WorkerEvent::AuthState { user: Some(user) } = restored {
+            assert_eq!(user.username, "alice");
+        }
+
+        let _ = commands2.unbounded_send(WorkerCommand::Logout);
+        let _ = wait_for(&mut events2, |ev| {
+            matches!(ev, WorkerEvent::AuthState { user: None })
+        })
+        .await;
+        assert!(!session_path.exists());
+
+        let _ = commands2.unbounded_send(WorkerCommand::Login {
+            identifier: "alice".into(),
+            password: "secret123".into(),
+        });
+        let login = wait_for(&mut events2, |ev| {
+            matches!(ev, WorkerEvent::AuthState { user: Some(_) })
+        })
+        .await;
+        assert!(matches!(login, WorkerEvent::AuthState { user: Some(_) }));
+        let _ = commands2.unbounded_send(WorkerCommand::Login {
+            identifier: "alice".into(),
+            password: "wrong".into(),
+        });
+        let err = wait_for(&mut events2, |ev| matches!(ev, WorkerEvent::Error { .. })).await;
+        assert!(matches!(err, WorkerEvent::Error { .. }));
+    }
+
+    #[tokio::test]
+    async fn bridge_manages_skill_crud_knowledge_bases_and_agent_selection() {
+        let dir = tempfile::tempdir().unwrap();
+        let Bridge {
+            commands,
+            mut events,
+        } = Bridge::spawn(mock_config(), dir.path().to_path_buf());
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::Ready { .. })).await;
+        let _ = wait_for(
+            &mut events,
+            |ev| matches!(ev, WorkerEvent::Skills { skills, .. } if skills.is_empty()),
+        )
+        .await;
+        let _ = wait_for(&mut events, |ev| matches!(ev, WorkerEvent::KnowledgeBases { knowledge_bases } if knowledge_bases.is_empty())).await;
+
+        // Skill create/update with standard fields.
+        let _ = commands.unbounded_send(WorkerCommand::CreateSkill {
+            agent_id: None,
+            name: "Research".into(),
+            description: "Deep research".into(),
+            body: "Step 1".into(),
+            allowed_tools: vec!["read_file".into(), "grep".into()],
+            license: Some("MIT".into()),
+            compatibility: Some("mortenx".into()),
+        });
+        let ev = wait_for(
+            &mut events,
+            |ev| matches!(ev, WorkerEvent::Skills { skills, .. } if !skills.is_empty()),
+        )
+        .await;
+        if let WorkerEvent::Skills { skills, .. } = ev {
+            assert_eq!(skills[0].name, "research");
+            assert_eq!(skills[0].license, "MIT");
+            assert_eq!(skills[0].compatibility, "mortenx");
+            assert_eq!(skills[0].allowed_tools, vec!["read_file", "grep"]);
+        }
+        let _ = commands.unbounded_send(WorkerCommand::UpdateSkill {
+            agent_id: None,
+            original_name: "research".into(),
+            name: "research-v2".into(),
+            description: "Updated research".into(),
+            body: "Step 2".into(),
+            allowed_tools: vec!["read_file".into()],
+            license: None,
+            compatibility: None,
+        });
+        let ev = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::Skills { skills, .. } if skills.iter().any(|s| s.name == "research-v2"))
+        })
+        .await;
+        if let WorkerEvent::Skills { skills, .. } = ev {
+            assert_eq!(skills[0].description, "Updated research");
+            assert_eq!(skills[0].body, "Step 2");
+        }
+
+        // Knowledge base CRUD + file tree.
+        let _ = commands.unbounded_send(WorkerCommand::CreateKnowledgeBase {
+            name: "Product Docs".into(),
+            description: "Docs".into(),
+        });
+        let ev = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::KnowledgeBases { knowledge_bases } if !knowledge_bases.is_empty())
+        })
+        .await;
+        let kb_id = if let WorkerEvent::KnowledgeBases { knowledge_bases } = ev {
+            assert_eq!(knowledge_bases[0].name, "Product Docs");
+            knowledge_bases[0].id.clone()
+        } else {
+            unreachable!()
+        };
+        let _ = commands.unbounded_send(WorkerCommand::AddKnowledgeFile {
+            knowledge_base_id: kb_id.clone(),
+            path: "guides/start.md".into(),
+            content: "hello kb".into(),
+        });
+        let ev = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::KnowledgeFiles { knowledge_base_id, files }
+                if knowledge_base_id == &kb_id && !files.is_empty())
+        })
+        .await;
+        if let WorkerEvent::KnowledgeFiles { files, .. } = ev {
+            assert!(files.iter().any(|f| f.path == "guides" && f.is_dir));
+            assert!(files
+                .iter()
+                .any(|f| f.path == "guides/start.md" && !f.is_dir));
+        }
+        let _ = commands.unbounded_send(WorkerCommand::ReadKnowledgeFile {
+            knowledge_base_id: kb_id.clone(),
+            path: "guides/start.md".into(),
+        });
+        let ev = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::KnowledgeFileContent { content, .. } if content == "hello kb")
+        })
+        .await;
+        assert!(matches!(ev, WorkerEvent::KnowledgeFileContent { .. }));
+
+        // Agent stores selected skills + knowledge bases.
+        let _ = commands.unbounded_send(WorkerCommand::CreateAgent {
+            name: "KB Agent".into(),
+            description: "uses kb".into(),
+            kind: "managed".into(),
+            config: json!({
+                "skills": ["research-v2"],
+                "knowledge_bases": [kb_id.clone()],
+            }),
+        });
+        let ev = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::Agents { agents } if agents.iter().any(|a| a.name == "KB Agent"))
+        })
+        .await;
+        if let WorkerEvent::Agents { agents } = ev {
+            let agent = agents.iter().find(|a| a.name == "KB Agent").unwrap();
+            assert_eq!(agent.skills, vec!["research-v2"]);
+            assert_eq!(agent.knowledge_bases, vec![kb_id.clone()]);
+        }
+
+        let _ = commands.unbounded_send(WorkerCommand::DeleteKnowledgeFile {
+            knowledge_base_id: kb_id.clone(),
+            path: "guides/start.md".into(),
+        });
+        let _ = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::KnowledgeFiles { knowledge_base_id, files }
+                if knowledge_base_id == &kb_id && !files.iter().any(|f| !f.is_dir))
+        })
+        .await;
+        let _ = commands.unbounded_send(WorkerCommand::DeleteKnowledgeBase { id: kb_id });
+        let _ = wait_for(&mut events, |ev| {
+            matches!(ev, WorkerEvent::KnowledgeBases { knowledge_bases } if knowledge_bases.is_empty())
+        })
+        .await;
+        let _ = commands.unbounded_send(WorkerCommand::DeleteSkill {
+            agent_id: None,
+            name: "research-v2".into(),
+        });
+        let _ = wait_for(
+            &mut events,
+            |ev| matches!(ev, WorkerEvent::Skills { skills, .. } if skills.is_empty()),
         )
         .await;
     }

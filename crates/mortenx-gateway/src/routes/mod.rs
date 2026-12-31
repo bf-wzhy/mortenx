@@ -1,4 +1,7 @@
+pub mod agents;
 pub mod artifacts;
+pub mod auth;
+pub mod knowledge;
 pub mod memory;
 pub mod models;
 pub mod projects;
@@ -24,6 +27,24 @@ pub fn api_router() -> Router<AppState> {
         .route("/api/stats", get(stats))
         .route("/api/info", get(info))
         .route("/api/features", get(features))
+        // Auth / users
+        .route("/api/auth/register", post(auth::register))
+        .route("/api/auth/login", post(auth::login))
+        .route("/api/auth/me", get(auth::me))
+        .route("/api/auth/logout", post(auth::logout))
+        // Agents (managed / proxy / ACP)
+        .route(
+            "/api/agents",
+            get(agents::list_agents).post(agents::create_agent),
+        )
+        .route("/api/agents/discover-acp", get(agents::discover_acp))
+        .route(
+            "/api/agents/{id}",
+            get(agents::get_agent)
+                .patch(agents::update_agent)
+                .delete(agents::delete_agent),
+        )
+        .route("/api/agents/{id}/prompt", post(agents::prompt_acp_agent))
         // Threads
         .route("/api/threads", post(threads::create_thread))
         .route("/api/threads/search", post(threads::search_threads))
@@ -60,6 +81,26 @@ pub fn api_router() -> Router<AppState> {
         .route(
             "/api/threads/{id}/runs/{run_id}/cancel",
             post(runs::cancel_run),
+        )
+        .route(
+            "/api/threads/{id}/runs/{run_id}/pause",
+            post(runs::pause_run),
+        )
+        .route(
+            "/api/threads/{id}/runs/{run_id}/resume",
+            post(runs::resume_run),
+        )
+        .route(
+            "/api/threads/{id}/runs/{run_id}/approvals",
+            get(runs::list_approvals),
+        )
+        .route(
+            "/api/threads/{id}/runs/{run_id}/approvals/approve-all",
+            post(runs::approve_all_approvals),
+        )
+        .route(
+            "/api/approvals/{approval_id}/resolve",
+            post(runs::resolve_approval),
         )
         .route(
             "/api/threads/{id}/runs/{run_id}/stream",
@@ -155,6 +196,23 @@ pub fn api_router() -> Router<AppState> {
         .route(
             "/api/threads/{id}/artifacts/{*path}",
             get(artifacts::get_artifact),
+        )
+        // Knowledge bases
+        .route(
+            "/api/knowledge-bases",
+            get(knowledge::list_knowledge_bases).post(knowledge::create_knowledge_base),
+        )
+        .route(
+            "/api/knowledge-bases/{id}",
+            get(knowledge::get_knowledge_base).delete(knowledge::delete_knowledge_base),
+        )
+        .route(
+            "/api/knowledge-bases/{id}/files",
+            get(knowledge::list_knowledge_files).post(knowledge::add_knowledge_file),
+        )
+        .route(
+            "/api/knowledge-bases/{id}/files/{*path}",
+            get(knowledge::read_knowledge_file).delete(knowledge::delete_knowledge_file),
         )
         // Skills
         .route(

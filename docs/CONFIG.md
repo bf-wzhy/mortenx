@@ -50,6 +50,8 @@ tools:
   shell_timeout_secs: 30
   shell_allowlist: []          # 为空表示允许任意命令（仅在启用 shell 时）
   approval_mode: "auto"        # auto | always | never
+  approval_rules: []           # [{tool: "bash", argument_key: "command", patterns: ["rm -rf*"]}]
+  tool_permissions: []         # 每工具 allow / ask / deny（支持 tool="*"）
   max_result_bytes: 16384
 
 sandbox:
@@ -70,6 +72,9 @@ subagents:
   enabled: true
   max_concurrent: 3
   max_turns: 20
+  max_depth: 2
+  inherit_context: true
+  max_context_messages: 20
 
 summarization:
   enabled: true
@@ -89,6 +94,10 @@ token_budget:
 storage:
   backend: "sqlite"
   path: ".mortenx/mortenx.db"
+
+acp:
+  enabled: true
+  agents: []                   # [{name, command, args, env}] 自定义本地 ACP CLI
 
 mcp:
   servers: []                  # [{name, command, args, env}]
@@ -143,6 +152,9 @@ models:
 | `agent.plan_mode` | `false` | 启用 todo 工具 |
 | `tools.shell_enabled` | `false` | 是否开放 shell 工具 |
 | `tools.approval_mode` | `auto` | `auto` 自动允许非危险命令、`always` 需要审批、`never` 直接拒绝 |
+| `tools.tool_permissions` | `[]` | 逐工具（或 `*`）策略：`allow` / `ask` / `deny` |
+| `subagents.inherit_context` | `true` | 子智能体继承父会话最近上下文的隔离副本 |
+| `acp.agents` | `[]` | 额外本地 ACP CLI 定义，配合发现与代理型 Agent |
 | `sandbox.root` | `.mortenx/workspace` | 文件工具工作区根 |
 | `memory.enabled` | `true` | 启用文件记忆 |
 | `skills.dirs` | `["skills"]` | SKILL.md 搜索目录 |

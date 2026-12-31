@@ -148,3 +148,20 @@
 - 测试：`crates/mortenx-desktop` 11 项（10 项类型与真实 worker 桥接集成 + 1 项
   gpui-kit headless UI 集成测试），全 workspace 测试与 clippy 零告警
 - 详细实现见 `docs/roadmap/16-desktop-scaffold.md` ~ `27-i18n.md`
+
+## 9. 用户、审批、ACP 与子智能体（新增）
+
+- **Account 视图**：Management 分组下支持注册/登录/退出；登录 token 缓存在 `.mortenx/session.json`，
+  下次启动自动恢复登录态（无效自动清理）。
+- **工具权限与审批**：运行中支持暂停/恢复；待审批工具调用显示在输入框上方，可逐条授权/拒绝或一键授权全部。
+- **ACP 代理 Agent**：Agents 视图支持“发现本地 ACP CLI”，将可用 CLI 一键添加为代理型 Agent；
+  选择代理 Agent 发起对话即通过 ACP stdio 协议调用本地 CLI。
+- **Subagents 选项卡**：右侧面板新增 Subagents 标签，展示本会话子智能体任务、运行/完成/失败状态、
+  结果与回收状态；子智能体继承父上下文隔离副本、共享工作区、完成后自动回收。
+
+## 10. 全局技能库与知识库
+
+- Skills 视图支持标准 SKILL.md 完整在线 CRUD（含 license、compatibility、allowed-tools、metadata）。
+- Management → Knowledge Base 为全新知识库视图：新建知识库、知识库列表、文件树、添加/导入/预览/删除文件。
+- Agent 配置表单可从全局技能库多选技能，并从全局知识库多选一个或多个知识库。
+

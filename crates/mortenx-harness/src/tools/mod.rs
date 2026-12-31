@@ -37,6 +37,10 @@ pub struct ToolContext {
     pub memory: Option<Arc<crate::memory::MemoryStore>>,
     pub todo: Option<Arc<parking_lot::Mutex<Vec<mortenx_core::TodoItem>>>>,
     pub sink: Option<Arc<dyn crate::events::EventSink>>,
+    /// Isolated snapshot of the parent conversation for sub-agent context inheritance.
+    pub parent_context: Option<Arc<Vec<mortenx_core::Message>>>,
+    /// Optional pause/resume gate propagated to sub-agents.
+    pub run_gate: Option<Arc<dyn crate::middleware::RunGate>>,
 }
 
 impl ToolContext {
@@ -59,6 +63,8 @@ impl ToolContext {
             memory: None,
             todo: None,
             sink: None,
+            parent_context: None,
+            run_gate: None,
         }
     }
 

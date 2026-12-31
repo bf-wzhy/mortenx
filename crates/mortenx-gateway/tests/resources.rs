@@ -1002,3 +1002,140 @@ async fn project_threads_and_shared_uploads_flow() {
     .await;
     assert_eq!(String::from_utf8(bytes).unwrap(), "new project data");
 }
+
+#[tokio::test]
+async fn knowledge_base_crud_files_tree_and_path_safety() {
+    let (_d, app, _state) = setup();
+    let (status, _, bytes) = send(
+        &app,
+        req_json(
+            Method::POST,
+            "/api/knowledge-bases",
+            json!({"name": "Architecture Docs", "description": "Design notes"}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let kb = parse(&bytes);
+    let id = kb["id"].as_str().unwrap().to_string();
+
+    let (status, _, bytes) = send(
+        &app,
+        req_json(
+            Method::POST,
+            &format!("/api/knowledge-bases/{id}/files"),
+            json!({"path": "guides/start.md", "content": "# Start\nHello KB"}),
+        ),
+    )
+    .await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "{}",
+        String::from_utf8_lossy(&bytes)
+    );
+    let (status, _, _) = send(
+        &app,
+        req_json(
+            Method::POST,
+            &format!("/api/knowledge-bases/{id}/files"),
+            json!({"path": "README.md", "content": "root"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, _, bytes) = send(
+        &app,
+        Request::builder()
+            .uri(format!("/api/knowledge-bases/{id}/files"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let files = parse(&bytes);
+    let paths: Vec<&str> = files["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| f["path"].as_str().unwrap())
+        .collect();
+    assert_eq!(paths, vec!["README.md", "guides", "guides/start.md"]);
+
+    let (status, _, bytes) = send(
+        &app,
+        Request::builder()
+            .uri(format!("/api/knowledge-bases/{id}/files/guides/start.md"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(parse(&bytes)["content"]
+        .as_str()
+        .unwrap()
+        .contains("Hello KB"));
+
+    // Path traversal is rejected.
+    let (status, _, _) = send(
+        &app,
+        req_json(
+            Method::POST,
+            &format!("/api/knowledge-bases/{id}/files"),
+            json!({"path": "../escape.txt", "content": "x"}),
+        ),
+    )
+    .await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+
+    let (status, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::DELETE)
+            .uri(format!("/api/knowledge-bases/{id}/files/README.md"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, bytes) = send(
+        &app,
+        Request::builder()
+            .uri(format!("/api/knowledge-bases/{id}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(parse(&bytes)["knowledge_base"]["file_count"], 1);
+
+    let (status, _, _) = send(
+        &app,
+        Request::builder()
+            .method(Method::DELETE)
+            .uri(format!("/api/knowledge-bases/{id}"))
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, bytes) = send(
+        &app,
+        Request::builder()
+            .uri("/api/knowledge-bases")
+            .body(Body::empty())
+            .unwrap(),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(parse(&bytes)["knowledge_bases"]
+        .as_array()
+        .unwrap()
+        .is_empty());
+}

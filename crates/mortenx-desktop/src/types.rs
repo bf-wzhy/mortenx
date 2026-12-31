@@ -215,6 +215,9 @@ pub struct SkillInfo {
     pub description: String,
     pub body: String,
     pub allowed_tools: Vec<String>,
+    pub license: String,
+    pub compatibility: String,
+    pub metadata: String,
 }
 
 impl From<&mortenx_harness::Skill> for SkillInfo {
@@ -224,6 +227,9 @@ impl From<&mortenx_harness::Skill> for SkillInfo {
             description: s.description.clone(),
             body: s.body.clone(),
             allowed_tools: s.allowed_tools.clone(),
+            license: s.license.clone().unwrap_or_default(),
+            compatibility: s.compatibility.clone().unwrap_or_default(),
+            metadata: serde_json::to_string_pretty(&s.metadata).unwrap_or_default(),
         }
     }
 }
@@ -235,6 +241,9 @@ impl From<&mortenx_runtime::AgentSkillRecord> for SkillInfo {
             description: s.description.clone(),
             body: s.body.clone(),
             allowed_tools: s.allowed_tools.clone(),
+            license: String::new(),
+            compatibility: String::new(),
+            metadata: "{}".into(),
         }
     }
 }
@@ -318,6 +327,11 @@ pub struct AgentItem {
     pub endpoint: String,
     pub remote_agent: String,
     pub api_key: String,
+    pub protocol: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub skills: Vec<String>,
+    pub knowledge_bases: Vec<String>,
     pub is_builtin: bool,
     pub created_at: String,
     pub updated_at: String,
@@ -326,6 +340,12 @@ pub struct AgentItem {
 impl AgentItem {
     pub fn is_proxy(&self) -> bool {
         self.kind == "proxy"
+    }
+
+    pub fn is_acp(&self) -> bool {
+        self.is_proxy()
+            && (self.protocol.eq_ignore_ascii_case("acp")
+                || (self.protocol.is_empty() && !self.command.trim().is_empty()))
     }
 }
 
@@ -343,6 +363,27 @@ impl From<&mortenx_runtime::AgentRecord> for AgentItem {
             .get("max_turns")
             .and_then(|v| v.as_u64())
             .unwrap_or(50) as u32;
+        let args = a
+            .config
+            .get("args")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let string_list = |key: &str| {
+            a.config
+                .get(key)
+                .and_then(|v| v.as_array())
+                .map(|arr| {
+                    arr.iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
         Self {
             id: a.id.clone(),
             name: a.name.clone(),
@@ -354,6 +395,11 @@ impl From<&mortenx_runtime::AgentRecord> for AgentItem {
             endpoint: text("endpoint"),
             remote_agent: text("remote_agent"),
             api_key: text("api_key"),
+            protocol: text("protocol"),
+            command: text("command"),
+            args,
+            skills: string_list("skills"),
+            knowledge_bases: string_list("knowledge_bases"),
             is_builtin: a.id == mortenx_runtime::BUILTIN_AGENT_ID
                 || a.config
                     .get("builtin")
@@ -751,6 +797,215 @@ impl From<&mortenx_runtime::ScheduledTask> for TaskItem {
             next_run_at: t.next_run_at.clone(),
             last_run_at: t.last_run_at.clone(),
             last_status: t.last_status.clone(),
+        }
+    }
+}
+
+/// Logged-in user projection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UserInfo {
+    pub id: String,
+    pub username: String,
+    pub email: String,
+    pub display_name: String,
+    pub created_at: String,
+}
+
+impl From<&mortenx_runtime::UserInfo> for UserInfo {
+    fn from(u: &mortenx_runtime::UserInfo) -> Self {
+        Self {
+            id: u.id.clone(),
+            username: u.username.clone(),
+            email: u.email.clone(),
+            display_name: u.display_name.clone(),
+            created_at: u.created_at.clone(),
+        }
+    }
+}
+
+/// Pending tool approval shown in the chat composer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingApprovalItem {
+    pub approval_id: String,
+    pub run_id: String,
+    pub thread_id: String,
+    pub tool_call_id: String,
+    pub tool: String,
+    pub arguments: String,
+    pub created_at: String,
+}
+
+impl PendingApprovalItem {
+    pub fn from_value(v: &Value) -> Option<Self> {
+        let s = |key: &str| {
+            v.get(key)
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        let approval_id = s("approval_id");
+        if approval_id.is_empty() {
+            return None;
+        }
+        Some(Self {
+            approval_id,
+            run_id: s("run_id"),
+            thread_id: s("thread_id"),
+            tool_call_id: s("tool_call_id"),
+            tool: s("tool"),
+            arguments: v
+                .get("arguments")
+                .map(|a| serde_json::to_string_pretty(a).unwrap_or_else(|_| a.to_string()))
+                .unwrap_or_default(),
+            created_at: s("created_at"),
+        })
+    }
+}
+
+/// Temporary sub-agent working state for the Subagents tab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SubagentItem {
+    pub id: String,
+    pub parent_thread_id: String,
+    pub parent_run_id: String,
+    pub description: String,
+    pub task: String,
+    pub status: String,
+    pub report: Option<String>,
+    pub error: Option<String>,
+    pub started_at: String,
+    pub finished_at: Option<String>,
+    pub reclaimed: bool,
+}
+
+impl SubagentItem {
+    pub fn from_started(v: &Value) -> Option<Self> {
+        let s = |key: &str| {
+            v.get(key)
+                .and_then(|x| x.as_str())
+                .unwrap_or("")
+                .to_string()
+        };
+        let id = s("subagent_id");
+        if id.is_empty() {
+            return None;
+        }
+        let task = s("task");
+        let description = {
+            let d = s("description");
+            if d.is_empty() {
+                task.chars().take(80).collect()
+            } else {
+                d
+            }
+        };
+        Some(Self {
+            id,
+            parent_thread_id: s("parent_thread_id"),
+            parent_run_id: s("parent_run_id"),
+            description,
+            task,
+            status: "running".into(),
+            report: None,
+            error: None,
+            started_at: s("started_at"),
+            finished_at: None,
+            reclaimed: false,
+        })
+    }
+
+    pub fn apply_completed(&mut self, v: &Value) {
+        let s = |key: &str| v.get(key).and_then(|x| x.as_str()).map(String::from);
+        if let Some(status) = s("status") {
+            self.status = status;
+        }
+        self.report = s("report");
+        self.error = s("error");
+        self.finished_at = s("finished_at");
+        self.reclaimed = v.get("reclaimed").and_then(|x| x.as_bool()).unwrap_or(true);
+    }
+}
+
+/// A local ACP CLI candidate discovered on PATH.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcpCandidateItem {
+    pub name: String,
+    pub command: String,
+    pub args: Vec<String>,
+    pub executable: String,
+    pub available: bool,
+    pub protocol_version: String,
+    pub agent_info: String,
+    pub error: Option<String>,
+}
+
+impl From<&mortenx_harness::AcpDiscovery> for AcpCandidateItem {
+    fn from(d: &mortenx_harness::AcpDiscovery) -> Self {
+        Self {
+            name: d.name.clone(),
+            command: d.command.clone(),
+            args: d.args.clone(),
+            executable: d.executable.clone().unwrap_or_default(),
+            available: d.available,
+            protocol_version: d
+                .protocol_version
+                .as_ref()
+                .map(|v| v.to_string())
+                .unwrap_or_default(),
+            agent_info: d
+                .agent_info
+                .as_ref()
+                .map(|v| {
+                    let name = v.get("name").and_then(|x| x.as_str()).unwrap_or("");
+                    let version = v.get("version").and_then(|x| x.as_str()).unwrap_or("");
+                    if version.is_empty() {
+                        name.to_string()
+                    } else {
+                        format!("{name} {version}")
+                    }
+                })
+                .unwrap_or_default(),
+            error: d.error.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnowledgeBaseItem {
+    pub id: String,
+    pub name: String,
+    pub description: String,
+    pub created_at: String,
+    pub updated_at: String,
+    pub file_count: usize,
+}
+
+impl From<&mortenx_harness::KnowledgeBase> for KnowledgeBaseItem {
+    fn from(k: &mortenx_harness::KnowledgeBase) -> Self {
+        Self {
+            id: k.id.clone(),
+            name: k.name.clone(),
+            description: k.description.clone(),
+            created_at: k.created_at.clone(),
+            updated_at: k.updated_at.clone(),
+            file_count: k.file_count,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KnowledgeFileItem {
+    pub path: String,
+    pub is_dir: bool,
+    pub size: u64,
+}
+
+impl From<&mortenx_harness::KnowledgeFile> for KnowledgeFileItem {
+    fn from(f: &mortenx_harness::KnowledgeFile) -> Self {
+        Self {
+            path: f.path.clone(),
+            is_dir: f.is_dir,
+            size: f.size,
         }
     }
 }

@@ -150,6 +150,22 @@ CREATE TABLE IF NOT EXISTS project_agents (
     created_at TEXT NOT NULL,
     PRIMARY KEY (project_id, agent_id)
 );
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    email TEXT NOT NULL UNIQUE,
+    display_name TEXT NOT NULL DEFAULT '',
+    password_hash TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS user_sessions (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    expires_at TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_user_sessions_user ON user_sessions(user_id);
 CREATE TABLE IF NOT EXISTS scheduled_tasks (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -2258,6 +2274,136 @@ impl SqliteStore {
         }
         Ok(())
     }
+}
+
+#[async_trait::async_trait]
+impl crate::users::UserRepository for SqliteStore {
+    async fn insert_user(
+        &self,
+        user: crate::users::UserRecord,
+    ) -> Result<crate::users::UserRecord> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO users (id, username, email, display_name, password_hash, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                user.id,
+                user.username,
+                user.email,
+                user.display_name,
+                user.password_hash,
+                user.created_at,
+                user.updated_at
+            ],
+        )
+        .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        Ok(user)
+    }
+
+    async fn find_user_by_username(
+        &self,
+        username: &str,
+    ) -> Result<Option<crate::users::UserRecord>> {
+        let conn = self.conn.lock();
+        conn.query_row(
+            "SELECT id, username, email, display_name, password_hash, created_at, updated_at
+             FROM users WHERE username = ?1",
+            params![username],
+            row_to_user,
+        )
+        .optional()
+        .map_err(|e| MortenxError::Storage(e.to_string()))
+    }
+
+    async fn find_user_by_email(&self, email: &str) -> Result<Option<crate::users::UserRecord>> {
+        let conn = self.conn.lock();
+        conn.query_row(
+            "SELECT id, username, email, display_name, password_hash, created_at, updated_at
+             FROM users WHERE email = ?1",
+            params![email],
+            row_to_user,
+        )
+        .optional()
+        .map_err(|e| MortenxError::Storage(e.to_string()))
+    }
+
+    async fn find_user_by_id(&self, id: &str) -> Result<Option<crate::users::UserRecord>> {
+        let conn = self.conn.lock();
+        conn.query_row(
+            "SELECT id, username, email, display_name, password_hash, created_at, updated_at
+             FROM users WHERE id = ?1",
+            params![id],
+            row_to_user,
+        )
+        .optional()
+        .map_err(|e| MortenxError::Storage(e.to_string()))
+    }
+
+    async fn insert_session(
+        &self,
+        token_hash: &str,
+        user_id: &str,
+        expires_at: &str,
+    ) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "INSERT INTO user_sessions (token_hash, user_id, expires_at, created_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![token_hash, user_id, expires_at, now_rfc3339()],
+        )
+        .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn find_session_user(
+        &self,
+        token_hash: &str,
+        now: &str,
+    ) -> Result<Option<crate::users::UserRecord>> {
+        let conn = self.conn.lock();
+        conn.query_row(
+            "SELECT u.id, u.username, u.email, u.display_name, u.password_hash, u.created_at, u.updated_at
+             FROM user_sessions s
+             JOIN users u ON u.id = s.user_id
+             WHERE s.token_hash = ?1 AND s.expires_at > ?2",
+            params![token_hash, now],
+            row_to_user,
+        )
+        .optional()
+        .map_err(|e| MortenxError::Storage(e.to_string()))
+    }
+
+    async fn delete_session(&self, token_hash: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "DELETE FROM user_sessions WHERE token_hash = ?1",
+            params![token_hash],
+        )
+        .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        Ok(())
+    }
+
+    async fn delete_user_sessions(&self, user_id: &str) -> Result<()> {
+        let conn = self.conn.lock();
+        conn.execute(
+            "DELETE FROM user_sessions WHERE user_id = ?1",
+            params![user_id],
+        )
+        .map_err(|e| MortenxError::Storage(e.to_string()))?;
+        Ok(())
+    }
+}
+
+fn row_to_user(row: &rusqlite::Row<'_>) -> rusqlite::Result<crate::users::UserRecord> {
+    Ok(crate::users::UserRecord {
+        id: row.get(0)?,
+        username: row.get(1)?,
+        email: row.get(2)?,
+        display_name: row.get(3)?,
+        password_hash: row.get(4)?,
+        created_at: row.get(5)?,
+        updated_at: row.get(6)?,
+    })
 }
 
 fn parse_category(s: &str) -> EventCategory {

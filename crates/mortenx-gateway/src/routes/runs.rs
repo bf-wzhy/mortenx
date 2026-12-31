@@ -294,6 +294,70 @@ pub async fn get_run(
     Ok(Json(run_json_with_output(&run)))
 }
 
+/// `POST /api/threads/{id}/runs/{run_id}/pause`
+pub async fn pause_run(
+    State(state): State<AppState>,
+    Path((thread_id, run_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    state.store().get_run_in_thread(&thread_id, &run_id)?;
+    let run = state.manager.pause_run(&run_id)?;
+    Ok(Json(run_json(&run)))
+}
+
+/// `POST /api/threads/{id}/runs/{run_id}/resume`
+pub async fn resume_run(
+    State(state): State<AppState>,
+    Path((thread_id, run_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    state.store().get_run_in_thread(&thread_id, &run_id)?;
+    let run = state.manager.resume_run(&run_id)?;
+    Ok(Json(run_json(&run)))
+}
+
+/// `GET /api/threads/{id}/runs/{run_id}/approvals`
+pub async fn list_approvals(
+    State(state): State<AppState>,
+    Path((thread_id, run_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    state.store().get_run_in_thread(&thread_id, &run_id)?;
+    let approvals = state.manager.list_pending_approvals(Some(&run_id));
+    Ok(Json(json!({"approvals": approvals})))
+}
+
+/// `POST /api/approvals/{approval_id}/resolve`
+pub async fn resolve_approval(
+    State(state): State<AppState>,
+    Path(approval_id): Path<String>,
+    body: axum::body::Bytes,
+) -> Result<Json<Value>, ApiError> {
+    let value = parse_json(&body)?;
+    let approved = value
+        .get("approved")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
+    let pending = state.manager.resolve_approval(&approval_id, approved)?;
+    Ok(Json(json!({
+        "approval_id": pending.approval_id,
+        "run_id": pending.run_id,
+        "thread_id": pending.thread_id,
+        "approved": approved,
+    })))
+}
+
+/// `POST /api/threads/{id}/runs/{run_id}/approvals/approve-all`
+pub async fn approve_all_approvals(
+    State(state): State<AppState>,
+    Path((thread_id, run_id)): Path<(String, String)>,
+) -> Result<Json<Value>, ApiError> {
+    state.store().get_run_in_thread(&thread_id, &run_id)?;
+    let ids = state.manager.approve_all_approvals(&run_id)?;
+    Ok(Json(json!({
+        "run_id": run_id,
+        "approved": ids,
+        "auto_approve": true,
+    })))
+}
+
 /// `POST /api/threads/{id}/runs/{run_id}/cancel`
 pub async fn cancel_run(
     State(state): State<AppState>,

@@ -49,6 +49,13 @@ enum SidebarView {
     Projects,
     Settings,
     Infrastructure,
+    Account,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum AuthMode {
+    Login,
+    Register,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +71,7 @@ enum NavPlane {
 enum AgentTab {
     Agents,
     Skills,
+    Knowledge,
     Memory,
     Mcp,
     Sessions,
@@ -81,6 +89,7 @@ enum RightTab {
     Activity,
     Files,
     Context,
+    Subagents,
     Agent,
 }
 
@@ -112,6 +121,24 @@ pub struct MortenxApp {
     active_thread_title: String,
     active_agent_id: Option<String>,
     active_agent_name: Option<String>,
+
+    // Account / local cached login
+    current_user: Option<UserInfo>,
+    auth_mode: AuthMode,
+    auth_identifier_input: Entity<InputState>,
+    auth_email_input: Entity<InputState>,
+    auth_password_input: Entity<InputState>,
+    auth_display_name_input: Entity<InputState>,
+
+    // Tool approvals / pause state
+    pending_approvals: Vec<PendingApprovalItem>,
+    is_paused: bool,
+
+    // Active session sub-agents
+    subagents: Vec<SubagentItem>,
+    // ACP local CLI discovery
+    acp_candidates: Vec<AcpCandidateItem>,
+    discovering_acp: bool,
 
     messages: Vec<UiMessage>,
     context_messages: Vec<ContextMessage>,
@@ -151,12 +178,29 @@ pub struct MortenxApp {
     agent_endpoint_input: Entity<InputState>,
     agent_remote_agent_input: Entity<InputState>,
     agent_api_key_input: Entity<InputState>,
+    agent_selected_skills: HashSet<String>,
+    agent_selected_knowledge: HashSet<String>,
     skills: Vec<SkillInfo>,
     skill_name: Entity<InputState>,
     skill_desc: Entity<InputState>,
+    skill_license_input: Entity<InputState>,
+    skill_compat_input: Entity<InputState>,
+    skill_allowed_tools_input: Entity<InputState>,
     skill_body: Entity<TextareaState>,
     show_skill_form: bool,
+    editing_skill_name: Option<String>,
     selected_skill: Option<SkillInfo>,
+
+    // Global knowledge bases
+    knowledge_bases: Vec<KnowledgeBaseItem>,
+    active_knowledge_id: Option<String>,
+    knowledge_files: Vec<KnowledgeFileItem>,
+    knowledge_preview: Option<(String, String)>,
+    show_knowledge_form: bool,
+    kb_name_input: Entity<InputState>,
+    kb_desc_input: Entity<InputState>,
+    kb_file_path_input: Entity<InputState>,
+    kb_file_content: Entity<TextareaState>,
 
     memories: Vec<MemoryItem>,
     mcp_servers: Vec<McpServerItem>,
@@ -241,6 +285,23 @@ impl MortenxApp {
                 .placeholder(tr.skill_body_placeholder)
                 .auto_grow(3, 8)
         });
+        let skill_license_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.skill_license_placeholder));
+        let skill_compat_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.skill_compat_placeholder));
+        let skill_allowed_tools_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.skill_tools_placeholder));
+        let kb_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.kb_name_placeholder));
+        let kb_desc_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.kb_desc_placeholder));
+        let kb_file_path_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.kb_file_path_placeholder));
+        let kb_file_content = cx.new(|cx| {
+            TextareaState::new(window, cx)
+                .placeholder(tr.kb_file_content_placeholder)
+                .auto_grow(2, 6)
+        });
         let memory_query =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr.memory_query_placeholder));
         let memory_input =
@@ -291,6 +352,17 @@ impl MortenxApp {
             cx.new(|cx| InputState::new(window, cx).placeholder(tr.agent_remote_agent_placeholder));
         let agent_api_key_input =
             cx.new(|cx| InputState::new(window, cx).placeholder(tr.agent_api_key_placeholder));
+        let auth_identifier_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.auth_username_placeholder));
+        let auth_email_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.auth_email_placeholder));
+        let auth_password_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(tr.auth_password_placeholder)
+                .masked(true)
+        });
+        let auth_display_name_input =
+            cx.new(|cx| InputState::new(window, cx).placeholder(tr.auth_display_name_placeholder));
 
         let search_sub = cx.subscribe_in(
             &thread_search,
@@ -420,6 +492,17 @@ impl MortenxApp {
             active_thread_title: tr.new_conversation.to_string(),
             active_agent_id: None,
             active_agent_name: None,
+            current_user: None,
+            auth_mode: AuthMode::Login,
+            auth_identifier_input,
+            auth_email_input,
+            auth_password_input,
+            auth_display_name_input,
+            pending_approvals: Vec::new(),
+            is_paused: false,
+            subagents: Vec::new(),
+            acp_candidates: Vec::new(),
+            discovering_acp: false,
             messages: Vec::new(),
             context_messages: Vec::new(),
             expanded_context_messages: HashSet::new(),
@@ -455,12 +538,27 @@ impl MortenxApp {
             agent_endpoint_input,
             agent_remote_agent_input,
             agent_api_key_input,
+            agent_selected_skills: HashSet::new(),
+            agent_selected_knowledge: HashSet::new(),
             skills: Vec::new(),
             skill_name,
             skill_desc,
+            skill_license_input,
+            skill_compat_input,
+            skill_allowed_tools_input,
             skill_body,
             show_skill_form: false,
+            editing_skill_name: None,
             selected_skill: None,
+            knowledge_bases: Vec::new(),
+            active_knowledge_id: None,
+            knowledge_files: Vec::new(),
+            knowledge_preview: None,
+            show_knowledge_form: false,
+            kb_name_input,
+            kb_desc_input,
+            kb_file_path_input,
+            kb_file_content,
             memories: Vec::new(),
             mcp_servers: Vec::new(),
             memory_query,
@@ -557,6 +655,9 @@ impl MortenxApp {
                     }
                     self.active_thread_id = Some(thread.id.clone());
                     self.messages = messages;
+                    self.pending_approvals.clear();
+                    self.is_paused = false;
+                    self.subagents.clear();
                 } else if !self.is_running {
                     self.messages = messages;
                 }
@@ -704,6 +805,8 @@ impl MortenxApp {
                 {
                     self.active_thread_id = Some(thread_id.clone());
                     self.is_running = true;
+                    self.is_paused = false;
+                    self.pending_approvals.clear();
                     self.active_run_id = Some(run_id);
                     self.run_status = "running".into();
                     self.run_error = None;
@@ -771,11 +874,20 @@ impl MortenxApp {
                     || self.active_thread_id.is_none()
                 {
                     self.is_running = false;
+                    self.is_paused = false;
+                    self.pending_approvals.clear();
                     self.active_run_id = None;
                     self.run_status = status.clone();
                     let tr = messages(self.lang);
                     let run_error = if status == "error" {
-                        Some(error.unwrap_or_else(|| tr.run_failed.into()))
+                        if stop_reason.as_deref() == Some("tool_call_policy_denied") {
+                            Some(tf(
+                                tr.stop_tool_policy_denied,
+                                &[error.as_deref().unwrap_or("")],
+                            ))
+                        } else {
+                            Some(error.unwrap_or_else(|| tr.run_failed.into()))
+                        }
                     } else {
                         error
                     };
@@ -827,6 +939,47 @@ impl MortenxApp {
             WorkerEvent::McpServers { agent_id, servers } => {
                 if agent_id == self.agent_scope_id() {
                     self.mcp_servers = servers;
+                }
+            }
+            WorkerEvent::KnowledgeBases { knowledge_bases } => {
+                self.knowledge_bases = knowledge_bases;
+                let still_exists = self
+                    .active_knowledge_id
+                    .as_ref()
+                    .is_some_and(|id| self.knowledge_bases.iter().any(|kb| &kb.id == id));
+                if !still_exists {
+                    self.active_knowledge_id = self.knowledge_bases.first().map(|kb| kb.id.clone());
+                    self.knowledge_files.clear();
+                    self.knowledge_preview = None;
+                    if let Some(id) = self.active_knowledge_id.clone() {
+                        let _ =
+                            self.commands
+                                .unbounded_send(WorkerCommand::RefreshKnowledgeFiles {
+                                    knowledge_base_id: id,
+                                });
+                    }
+                }
+            }
+            WorkerEvent::KnowledgeFiles {
+                knowledge_base_id,
+                files,
+            } => {
+                if self.active_knowledge_id.as_deref() == Some(knowledge_base_id.as_str()) {
+                    self.knowledge_files = files;
+                    if let Some((path, _)) = &self.knowledge_preview {
+                        if !self.knowledge_files.iter().any(|f| &f.path == path) {
+                            self.knowledge_preview = None;
+                        }
+                    }
+                }
+            }
+            WorkerEvent::KnowledgeFileContent {
+                knowledge_base_id,
+                path,
+                content,
+            } => {
+                if self.active_knowledge_id.as_deref() == Some(knowledge_base_id.as_str()) {
+                    self.knowledge_preview = Some((path, content));
                 }
             }
             WorkerEvent::Agents { agents } => {
@@ -899,10 +1052,117 @@ impl MortenxApp {
                     self.artifact_preview = Some((path, content));
                 }
             }
+            WorkerEvent::AuthState { user } => {
+                if let Some(user) = &user {
+                    self.notice_banner =
+                        Some(tf(messages(self.lang).auth_welcome, &[&user.display_name]));
+                    self.error_banner = None;
+                } else {
+                    self.notice_banner = None;
+                }
+                self.current_user = user;
+            }
+            WorkerEvent::Approvals {
+                thread_id,
+                approvals,
+            } => {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    self.pending_approvals = approvals;
+                }
+            }
+            WorkerEvent::ApprovalRequested {
+                thread_id,
+                approval,
+                ..
+            } => {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    if let Some(existing) = self
+                        .pending_approvals
+                        .iter_mut()
+                        .find(|a| a.approval_id == approval.approval_id)
+                    {
+                        *existing = approval;
+                    } else {
+                        self.pending_approvals.push(approval);
+                    }
+                    self.right_tab = RightTab::Activity;
+                }
+            }
+            WorkerEvent::ApprovalResolved {
+                thread_id,
+                approval_id,
+                approved,
+                ..
+            } => {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    self.pending_approvals
+                        .retain(|a| a.approval_id != approval_id);
+                    let tr = messages(self.lang);
+                    self.notice_banner = Some(
+                        if approved {
+                            tr.approval_approved
+                        } else {
+                            tr.approval_denied
+                        }
+                        .to_string(),
+                    );
+                }
+            }
+            WorkerEvent::RunPaused { thread_id, .. } => {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    self.is_paused = true;
+                    self.run_status = "paused".into();
+                }
+            }
+            WorkerEvent::RunResumed { thread_id, .. } => {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    self.is_paused = false;
+                    self.run_status = "running".into();
+                }
+            }
+            WorkerEvent::Subagents {
+                thread_id,
+                subagents,
+            } => {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    self.subagents = subagents;
+                }
+            }
+            WorkerEvent::SubagentStarted {
+                thread_id,
+                subagent,
+            } => {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    if let Some(existing) = self.subagents.iter_mut().find(|s| s.id == subagent.id)
+                    {
+                        *existing = subagent;
+                    } else {
+                        self.subagents.insert(0, subagent);
+                    }
+                }
+            }
+            WorkerEvent::SubagentUpdated {
+                thread_id,
+                subagent,
+            } => {
+                if self.active_thread_id.as_deref() == Some(thread_id.as_str()) {
+                    if let Some(existing) = self.subagents.iter_mut().find(|s| s.id == subagent.id)
+                    {
+                        *existing = subagent;
+                    } else {
+                        self.subagents.insert(0, subagent);
+                    }
+                }
+            }
+            WorkerEvent::AcpCandidates { candidates } => {
+                self.acp_candidates = candidates;
+                self.discovering_acp = false;
+            }
             WorkerEvent::Error { message } => {
                 self.error_banner = Some(message);
                 self.notice_banner = None;
                 self.is_running = false;
+                self.discovering_acp = false;
             }
         }
         cx.notify();
@@ -931,6 +1191,9 @@ impl MortenxApp {
         self.error_banner = None;
         self.notice_banner = None;
         self.thread_dialog = None;
+        self.pending_approvals.clear();
+        self.is_paused = false;
+        self.subagents.clear();
     }
 
     fn start_chat_with_agent(&mut self, agent: AgentItem, cx: &mut Context<Self>) {
@@ -978,6 +1241,8 @@ impl MortenxApp {
             .update(cx, |s, cx| s.set_value(empty, window, cx));
         self.agent_api_key_input
             .update(cx, |s, cx| s.set_value(empty, window, cx));
+        self.agent_selected_skills.clear();
+        self.agent_selected_knowledge.clear();
     }
 
     fn open_agent_create(&mut self, kind: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1033,6 +1298,8 @@ impl MortenxApp {
             cx,
         );
         set_input(&self.agent_api_key_input, agent.api_key.clone(), window, cx);
+        self.agent_selected_skills = agent.skills.iter().cloned().collect();
+        self.agent_selected_knowledge = agent.knowledge_bases.iter().cloned().collect();
         self.show_agent_form = true;
         self.error_banner = None;
         self.notice_banner = None;
@@ -1070,7 +1337,12 @@ impl MortenxApp {
             cx.notify();
             return;
         }
-        let config = if is_proxy {
+        let mut selected_skills: Vec<String> = self.agent_selected_skills.iter().cloned().collect();
+        selected_skills.sort();
+        let mut selected_knowledge: Vec<String> =
+            self.agent_selected_knowledge.iter().cloned().collect();
+        selected_knowledge.sort();
+        let mut config = if is_proxy {
             let remote_agent = self
                 .agent_remote_agent_input
                 .read(cx)
@@ -1105,6 +1377,13 @@ impl MortenxApp {
                 "max_turns": max_turns,
             })
         };
+        if let Some(obj) = config.as_object_mut() {
+            obj.insert("skills".into(), serde_json::json!(selected_skills));
+            obj.insert(
+                "knowledge_bases".into(),
+                serde_json::json!(selected_knowledge),
+            );
+        }
         if let Some(id) = self.editing_agent_id.clone() {
             self.commands
                 .unbounded_send(WorkerCommand::UpdateAgent {
@@ -1393,6 +1672,8 @@ impl MortenxApp {
         self.todos.clear();
         self.artifact_preview = None;
         self.is_running = true;
+        self.is_paused = false;
+        self.pending_approvals.clear();
         self.run_status = "starting".into();
         self.run_started_at = Some(Instant::now());
         let model = self.selected_model().map(|m| m.name.clone());
@@ -1421,30 +1702,374 @@ impl MortenxApp {
         }
     }
 
+    fn pause_run(&mut self, cx: &mut Context<Self>) {
+        if let Some(run_id) = self.active_run_id.clone() {
+            self.commands
+                .unbounded_send(WorkerCommand::PauseRun { run_id })
+                .ok();
+            self.is_paused = true;
+            self.run_status = "paused".into();
+            cx.notify();
+        }
+    }
+
+    fn resume_run(&mut self, cx: &mut Context<Self>) {
+        if let Some(run_id) = self.active_run_id.clone() {
+            self.commands
+                .unbounded_send(WorkerCommand::ResumeRun { run_id })
+                .ok();
+            self.is_paused = false;
+            self.run_status = "running".into();
+            cx.notify();
+        }
+    }
+
+    fn resolve_approval(&mut self, approval_id: String, approved: bool, cx: &mut Context<Self>) {
+        self.commands
+            .unbounded_send(WorkerCommand::ResolveApproval {
+                approval_id,
+                approved,
+            })
+            .ok();
+        self.error_banner = None;
+        cx.notify();
+    }
+
+    fn approve_all_approvals(&mut self, cx: &mut Context<Self>) {
+        let run_id = self
+            .active_run_id
+            .clone()
+            .or_else(|| self.pending_approvals.first().map(|a| a.run_id.clone()));
+        if let Some(run_id) = run_id {
+            self.commands
+                .unbounded_send(WorkerCommand::ApproveAllApprovals { run_id })
+                .ok();
+            self.error_banner = None;
+            cx.notify();
+        }
+    }
+
+    fn submit_auth(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tr = messages(self.lang);
+        let password = self.auth_password_input.read(cx).value().to_string();
+        if password.trim().is_empty() {
+            self.error_banner = Some(tr.auth_required_fields.into());
+            self.notice_banner = None;
+            cx.notify();
+            return;
+        }
+        match self.auth_mode {
+            AuthMode::Login => {
+                let identifier = self
+                    .auth_identifier_input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .to_string();
+                if identifier.is_empty() {
+                    self.error_banner = Some(tr.auth_required_fields.into());
+                    self.notice_banner = None;
+                    cx.notify();
+                    return;
+                }
+                self.commands
+                    .unbounded_send(WorkerCommand::Login {
+                        identifier,
+                        password,
+                    })
+                    .ok();
+                self.auth_password_input
+                    .update(cx, |s, cx| s.clean(window, cx));
+            }
+            AuthMode::Register => {
+                let username = self
+                    .auth_identifier_input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .to_string();
+                let email = self.auth_email_input.read(cx).value().trim().to_string();
+                if username.is_empty() || email.is_empty() {
+                    self.error_banner = Some(tr.auth_required_fields.into());
+                    self.notice_banner = None;
+                    cx.notify();
+                    return;
+                }
+                let display_name = self
+                    .auth_display_name_input
+                    .read(cx)
+                    .value()
+                    .trim()
+                    .to_string();
+                self.commands
+                    .unbounded_send(WorkerCommand::Register {
+                        username,
+                        email,
+                        password,
+                        display_name: if display_name.is_empty() {
+                            None
+                        } else {
+                            Some(display_name)
+                        },
+                    })
+                    .ok();
+                self.auth_password_input
+                    .update(cx, |s, cx| s.clean(window, cx));
+            }
+        }
+        self.error_banner = None;
+        cx.notify();
+    }
+
+    fn logout(&mut self, cx: &mut Context<Self>) {
+        self.commands.unbounded_send(WorkerCommand::Logout).ok();
+        self.notice_banner = None;
+        self.error_banner = None;
+        cx.notify();
+    }
+
+    fn discover_acp_agents(&mut self, cx: &mut Context<Self>) {
+        self.discovering_acp = true;
+        self.error_banner = None;
+        self.notice_banner = None;
+        self.commands
+            .unbounded_send(WorkerCommand::DiscoverAcpAgents)
+            .ok();
+        cx.notify();
+    }
+
+    fn add_acp_candidate(&mut self, candidate: AcpCandidateItem, cx: &mut Context<Self>) {
+        let command = if candidate.executable.trim().is_empty() {
+            candidate.command.clone()
+        } else {
+            candidate.executable.clone()
+        };
+        self.commands
+            .unbounded_send(WorkerCommand::CreateAgent {
+                name: candidate.name.clone(),
+                description: "ACP proxy agent".into(),
+                kind: "proxy".into(),
+                config: serde_json::json!({
+                    "protocol": "acp",
+                    "command": command,
+                    "args": candidate.args,
+                    "env": {},
+                }),
+            })
+            .ok();
+        self.notice_banner = Some(tf(messages(self.lang).acp_added, &[&candidate.name]));
+        self.error_banner = None;
+        cx.notify();
+    }
+
+    fn clear_skill_form_inputs(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let empty = "";
+        self.skill_name
+            .update(cx, |s, cx| s.set_value(empty, window, cx));
+        self.skill_desc
+            .update(cx, |s, cx| s.set_value(empty, window, cx));
+        self.skill_license_input
+            .update(cx, |s, cx| s.set_value(empty, window, cx));
+        self.skill_compat_input
+            .update(cx, |s, cx| s.set_value(empty, window, cx));
+        self.skill_allowed_tools_input
+            .update(cx, |s, cx| s.set_value(empty, window, cx));
+        self.skill_body
+            .update(cx, |s, cx| s.set_value(empty, window, cx));
+    }
+
+    fn open_skill_create(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing_skill_name = None;
+        self.clear_skill_form_inputs(window, cx);
+        self.show_skill_form = true;
+        self.error_banner = None;
+        cx.notify();
+    }
+
+    fn open_skill_edit(&mut self, skill: SkillInfo, window: &mut Window, cx: &mut Context<Self>) {
+        self.editing_skill_name = Some(skill.name.clone());
+        self.skill_name
+            .update(cx, |s, cx| s.set_value(skill.name.clone(), window, cx));
+        self.skill_desc.update(cx, |s, cx| {
+            s.set_value(skill.description.clone(), window, cx)
+        });
+        self.skill_license_input
+            .update(cx, |s, cx| s.set_value(skill.license.clone(), window, cx));
+        self.skill_compat_input.update(cx, |s, cx| {
+            s.set_value(skill.compatibility.clone(), window, cx)
+        });
+        self.skill_allowed_tools_input.update(cx, |s, cx| {
+            s.set_value(skill.allowed_tools.join(", "), window, cx)
+        });
+        self.skill_body
+            .update(cx, |s, cx| s.set_value(skill.body.clone(), window, cx));
+        self.show_skill_form = true;
+        self.error_banner = None;
+        cx.notify();
+    }
+
     fn submit_skill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let tr = messages(self.lang);
         let name = self.skill_name.read(cx).value().trim().to_string();
         let description = self.skill_desc.read(cx).value().trim().to_string();
         let body = self.skill_body.read(cx).value().trim().to_string();
         if name.is_empty() {
-            self.error_banner = Some(messages(self.lang).skill_required.into());
+            self.error_banner = Some(tr.skill_required.into());
             cx.notify();
             return;
         }
+        if description.is_empty() {
+            self.error_banner = Some(tr.skill_desc_required.into());
+            cx.notify();
+            return;
+        }
+        let license = self.skill_license_input.read(cx).value().trim().to_string();
+        let compatibility = self.skill_compat_input.read(cx).value().trim().to_string();
+        let allowed_tools: Vec<String> = self
+            .skill_allowed_tools_input
+            .read(cx)
+            .value()
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect();
         let agent_id = self.agent_scope_id();
-        self.commands
-            .unbounded_send(WorkerCommand::CreateSkill {
-                agent_id,
-                name,
-                description,
-                body,
-            })
-            .ok();
-        self.skill_name.update(cx, |s, cx| s.clean(window, cx));
-        self.skill_desc.update(cx, |s, cx| s.clean(window, cx));
-        self.skill_body.update(cx, |s, cx| s.clean(window, cx));
+        if let Some(original_name) = self.editing_skill_name.clone() {
+            self.commands
+                .unbounded_send(WorkerCommand::UpdateSkill {
+                    agent_id,
+                    original_name,
+                    name,
+                    description,
+                    body,
+                    allowed_tools,
+                    license: (!license.is_empty()).then_some(license),
+                    compatibility: (!compatibility.is_empty()).then_some(compatibility),
+                })
+                .ok();
+        } else {
+            self.commands
+                .unbounded_send(WorkerCommand::CreateSkill {
+                    agent_id,
+                    name,
+                    description,
+                    body,
+                    allowed_tools,
+                    license: (!license.is_empty()).then_some(license),
+                    compatibility: (!compatibility.is_empty()).then_some(compatibility),
+                })
+                .ok();
+        }
+        self.clear_skill_form_inputs(window, cx);
         self.show_skill_form = false;
+        self.editing_skill_name = None;
         self.error_banner = None;
         cx.notify();
+    }
+
+    fn submit_knowledge_base(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.kb_name_input.read(cx).value().trim().to_string();
+        if name.is_empty() {
+            self.error_banner = Some(messages(self.lang).kb_name_required.into());
+            cx.notify();
+            return;
+        }
+        let description = self.kb_desc_input.read(cx).value().trim().to_string();
+        self.commands
+            .unbounded_send(WorkerCommand::CreateKnowledgeBase { name, description })
+            .ok();
+        self.kb_name_input.update(cx, |s, cx| s.clean(window, cx));
+        self.kb_desc_input.update(cx, |s, cx| s.clean(window, cx));
+        self.show_knowledge_form = false;
+        self.error_banner = None;
+        cx.notify();
+    }
+
+    fn delete_knowledge_base(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.active_knowledge_id.as_deref() == Some(id.as_str()) {
+            self.active_knowledge_id = None;
+            self.knowledge_files.clear();
+            self.knowledge_preview = None;
+        }
+        self.commands
+            .unbounded_send(WorkerCommand::DeleteKnowledgeBase { id })
+            .ok();
+        cx.notify();
+    }
+
+    fn select_knowledge_base(&mut self, id: String, cx: &mut Context<Self>) {
+        self.active_knowledge_id = Some(id.clone());
+        self.knowledge_files.clear();
+        self.knowledge_preview = None;
+        self.commands
+            .unbounded_send(WorkerCommand::RefreshKnowledgeFiles {
+                knowledge_base_id: id,
+            })
+            .ok();
+        self.error_banner = None;
+        cx.notify();
+    }
+
+    fn submit_knowledge_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(kb_id) = self.active_knowledge_id.clone() else {
+            return;
+        };
+        let path = self.kb_file_path_input.read(cx).value().trim().to_string();
+        if path.is_empty() {
+            self.error_banner = Some(messages(self.lang).kb_file_path_required.into());
+            cx.notify();
+            return;
+        }
+        let content = self.kb_file_content.read(cx).value().to_string();
+        self.commands
+            .unbounded_send(WorkerCommand::AddKnowledgeFile {
+                knowledge_base_id: kb_id,
+                path,
+                content,
+            })
+            .ok();
+        self.kb_file_path_input
+            .update(cx, |s, cx| s.clean(window, cx));
+        self.kb_file_content.update(cx, |s, cx| s.clean(window, cx));
+        self.error_banner = None;
+        cx.notify();
+    }
+
+    fn pick_knowledge_file(&mut self, cx: &mut Context<Self>) {
+        if let Some(kb_id) = self.active_knowledge_id.clone() {
+            self.commands
+                .unbounded_send(WorkerCommand::PickKnowledgeFile {
+                    knowledge_base_id: kb_id,
+                })
+                .ok();
+            self.error_banner = None;
+            cx.notify();
+        }
+    }
+
+    fn delete_knowledge_file(&mut self, path: String, cx: &mut Context<Self>) {
+        if let Some(kb_id) = self.active_knowledge_id.clone() {
+            self.commands
+                .unbounded_send(WorkerCommand::DeleteKnowledgeFile {
+                    knowledge_base_id: kb_id,
+                    path,
+                })
+                .ok();
+            self.error_banner = None;
+            cx.notify();
+        }
+    }
+
+    fn open_knowledge_file(&mut self, path: String, cx: &mut Context<Self>) {
+        if let Some(kb_id) = self.active_knowledge_id.clone() {
+            self.commands
+                .unbounded_send(WorkerCommand::ReadKnowledgeFile {
+                    knowledge_base_id: kb_id,
+                    path,
+                })
+                .ok();
+            cx.notify();
+        }
     }
 
     fn submit_memory(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1559,6 +2184,39 @@ impl MortenxApp {
         self.export_path_input.update(cx, |s, cx| {
             s.set_placeholder(tr.export_path_placeholder, window, cx)
         });
+        self.auth_identifier_input.update(cx, |s, cx| {
+            s.set_placeholder(tr.auth_username_placeholder, window, cx)
+        });
+        self.auth_email_input.update(cx, |s, cx| {
+            s.set_placeholder(tr.auth_email_placeholder, window, cx)
+        });
+        self.auth_password_input.update(cx, |s, cx| {
+            s.set_placeholder(tr.auth_password_placeholder, window, cx)
+        });
+        self.auth_display_name_input.update(cx, |s, cx| {
+            s.set_placeholder(tr.auth_display_name_placeholder, window, cx)
+        });
+        self.skill_license_input.update(cx, |s, cx| {
+            s.set_placeholder(tr.skill_license_placeholder, window, cx)
+        });
+        self.skill_compat_input.update(cx, |s, cx| {
+            s.set_placeholder(tr.skill_compat_placeholder, window, cx)
+        });
+        self.skill_allowed_tools_input.update(cx, |s, cx| {
+            s.set_placeholder(tr.skill_tools_placeholder, window, cx)
+        });
+        self.kb_name_input.update(cx, |s, cx| {
+            s.set_placeholder(tr.kb_name_placeholder, window, cx)
+        });
+        self.kb_desc_input.update(cx, |s, cx| {
+            s.set_placeholder(tr.kb_desc_placeholder, window, cx)
+        });
+        self.kb_file_path_input.update(cx, |s, cx| {
+            s.set_placeholder(tr.kb_file_path_placeholder, window, cx)
+        });
+        self.kb_file_content.update(cx, |s, cx| {
+            s.set_placeholder(tr.kb_file_content_placeholder, window, cx)
+        });
         cx.notify();
     }
 
@@ -1641,6 +2299,11 @@ impl MortenxApp {
                         .commands
                         .unbounded_send(WorkerCommand::RefreshSkills { agent_id: scope });
                 }
+                AgentTab::Knowledge => {
+                    let _ = self
+                        .commands
+                        .unbounded_send(WorkerCommand::RefreshKnowledgeBases);
+                }
                 AgentTab::Memory => {
                     self.memory_query_text.clear();
                     let _ = self
@@ -1668,7 +2331,9 @@ impl MortenxApp {
         self.nav_plane = match tab {
             AgentTab::Sessions => NavPlane::Data,
             AgentTab::Agents => NavPlane::Agents,
-            AgentTab::Skills | AgentTab::Memory | AgentTab::Mcp => NavPlane::Control,
+            AgentTab::Skills | AgentTab::Knowledge | AgentTab::Memory | AgentTab::Mcp => {
+                NavPlane::Control
+            }
         };
         self.error_banner = None;
         let scope = self.agent_scope_id();
@@ -1680,6 +2345,11 @@ impl MortenxApp {
                 let _ = self
                     .commands
                     .unbounded_send(WorkerCommand::RefreshSkills { agent_id: scope });
+            }
+            AgentTab::Knowledge => {
+                let _ = self
+                    .commands
+                    .unbounded_send(WorkerCommand::RefreshKnowledgeBases);
             }
             AgentTab::Memory => {
                 let _ = self
@@ -1787,6 +2457,9 @@ impl MortenxApp {
             SidebarView::Infrastructure => {
                 self.nav_plane = NavPlane::Infrastructure;
             }
+            SidebarView::Account => {
+                self.nav_plane = NavPlane::Control;
+            }
         }
         cx.notify();
     }
@@ -1826,10 +2499,10 @@ impl MortenxApp {
                 ),
                 (
                     SidebarView::Agent,
-                    Some(AgentTab::Memory),
-                    "Memory",
+                    Some(AgentTab::Knowledge),
+                    "Knowledge",
                     tr.nav_knowledge_base,
-                    IconName::MemoryStick,
+                    IconName::HardDrive,
                 ),
                 (
                     SidebarView::Agent,
@@ -1858,6 +2531,13 @@ impl MortenxApp {
                     "Settings",
                     tr.nav_settings,
                     IconName::Settings,
+                ),
+                (
+                    SidebarView::Account,
+                    None,
+                    "Account",
+                    tr.nav_account,
+                    IconName::User,
                 ),
             ],
             NavPlane::Projects => Vec::new(),
@@ -2898,6 +3578,7 @@ impl MortenxApp {
                             SidebarView::Projects => tr.sidebar_desc_projects,
                             SidebarView::Settings => tr.sidebar_desc_settings,
                             SidebarView::Infrastructure => tr.infra_empty_detail,
+                            SidebarView::Account => tr.account_subtitle,
                         }),
                 );
                 sidebar = sidebar.child(div().flex_1());
@@ -3528,7 +4209,158 @@ impl MortenxApp {
             .into_any_element()
     }
 
-    fn render_chat(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_chat_composer(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let mut composer_box = v_flex()
+            .gap_0()
+            .rounded(theme.radius_lg)
+            .bg(theme.input_background())
+            .border_1()
+            .border_color(theme.input)
+            .px_3()
+            .pt_3()
+            .pb_2();
+        if let Some(err) = &self.run_error {
+            composer_box = composer_box.child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .px_2()
+                    .pb_2()
+                    .text_color(theme.danger)
+                    .child(Icon::new(IconName::CircleAlert).small())
+                    .child(div().text_xs().child(err.clone())),
+            );
+        }
+        if let Some(err) = &self.error_banner {
+            composer_box = composer_box.child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .px_2()
+                    .pb_2()
+                    .text_color(theme.danger)
+                    .child(Icon::new(IconName::CircleAlert).small())
+                    .child(div().text_xs().child(err.clone())),
+            );
+        }
+        if let Some(notice) = &self.notice_banner {
+            composer_box = composer_box.child(
+                h_flex()
+                    .gap_2()
+                    .items_center()
+                    .px_2()
+                    .pb_2()
+                    .text_color(theme.success)
+                    .child(Icon::new(IconName::CircleCheck).small())
+                    .child(div().text_xs().child(notice.clone())),
+            );
+        }
+        composer_box = composer_box
+            .child(
+                Textarea::new(&self.composer)
+                    .accessibility_id("composer")
+                    .appearance(false)
+                    .bordered(false)
+                    .w_full()
+                    .text_color(theme.foreground),
+            )
+            .child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .mt_1()
+                    .pt_2()
+                    .border_t_1()
+                    .border_color(theme.border.opacity(0.45))
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(tr.composer_hint),
+                            )
+                            .when_some(self.usage, |this, usage| {
+                                this.child(
+                                    div().text_xs().text_color(theme.muted_foreground).child(tf(
+                                        tr.tokens_usage,
+                                        &[
+                                            &usage.input_tokens.to_string(),
+                                            &usage.output_tokens.to_string(),
+                                        ],
+                                    )),
+                                )
+                            }),
+                    )
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .when(self.is_running, |this| {
+                                if self.is_paused {
+                                    this.child(
+                                        Button::new("resume-run")
+                                            .outline()
+                                            .small()
+                                            .icon(IconName::Play)
+                                            .label(tr.resume_run)
+                                            .on_click(cx.listener(|this, _, _window, cx| {
+                                                this.resume_run(cx)
+                                            })),
+                                    )
+                                } else {
+                                    this.child(
+                                        Button::new("pause-run")
+                                            .outline()
+                                            .small()
+                                            .icon(IconName::Pause)
+                                            .label(tr.pause_run)
+                                            .on_click(cx.listener(|this, _, _window, cx| {
+                                                this.pause_run(cx)
+                                            })),
+                                    )
+                                }
+                            })
+                            .child(if self.is_running {
+                                Button::new("stop-run")
+                                    .danger()
+                                    .small()
+                                    .label(tr.stop)
+                                    .on_click(
+                                        cx.listener(|this, _, _window, cx| this.cancel_run(cx)),
+                                    )
+                                    .into_any_element()
+                            } else {
+                                Button::new("send-message")
+                                    .primary()
+                                    .small()
+                                    .icon(IconName::ArrowUp)
+                                    .label(tr.send)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.send_message(window, cx)
+                                    }))
+                                    .into_any_element()
+                            }),
+                    ),
+            );
+
+        h_flex()
+            .flex_shrink_0()
+            .justify_center()
+            .px_6()
+            .pt_3()
+            .pb_4()
+            .border_t_1()
+            .border_color(theme.border)
+            .child(div().w_full().max_w(px(940.)).child(composer_box))
+            .into_any_element()
+    }
+
+    fn render_chat_header(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let tr = messages(self.lang);
         let model = self.selected_model().cloned();
@@ -3554,8 +4386,6 @@ impl MortenxApp {
         } else {
             theme.muted_foreground
         };
-
-        // Header
         let model_label = match &model {
             Some(m) => format!("{}  ·  {}", m.display_name, m.model),
             None => tr.model.into(),
@@ -3764,8 +4594,15 @@ impl MortenxApp {
                                 cx.notify();
                             })),
                     ),
-            );
+            )
+            .into_any_element();
+        header
+    }
 
+    fn render_chat(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let header = self.render_chat_header(cx);
         // Messages / welcome
         let messages_area = if self.messages.is_empty() {
             div()
@@ -3830,126 +4667,14 @@ impl MortenxApp {
                 )
         };
 
-        // Composer
-        let mut composer_box = v_flex()
-            .gap_0()
-            .rounded(theme.radius_lg)
-            .bg(theme.input_background())
-            .border_1()
-            .border_color(theme.input)
-            .px_3()
-            .pt_3()
-            .pb_2();
-        if let Some(err) = &self.run_error {
-            composer_box = composer_box.child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .px_2()
-                    .pb_2()
-                    .text_color(theme.danger)
-                    .child(Icon::new(IconName::CircleAlert).small())
-                    .child(div().text_xs().child(err.clone())),
-            );
-        }
-        if let Some(err) = &self.error_banner {
-            composer_box = composer_box.child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .px_2()
-                    .pb_2()
-                    .text_color(theme.danger)
-                    .child(Icon::new(IconName::CircleAlert).small())
-                    .child(div().text_xs().child(err.clone())),
-            );
-        }
-        if let Some(notice) = &self.notice_banner {
-            composer_box = composer_box.child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .px_2()
-                    .pb_2()
-                    .text_color(theme.success)
-                    .child(Icon::new(IconName::CircleCheck).small())
-                    .child(div().text_xs().child(notice.clone())),
-            );
-        }
-        composer_box = composer_box
-            .child(
-                Textarea::new(&self.composer)
-                    .accessibility_id("composer")
-                    .appearance(false)
-                    .bordered(false)
-                    .w_full()
-                    .text_color(theme.foreground),
-            )
-            .child(
-                h_flex()
-                    .items_center()
-                    .justify_between()
-                    .mt_1()
-                    .pt_2()
-                    .border_t_1()
-                    .border_color(theme.border.opacity(0.45))
-                    .child(
-                        h_flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(tr.composer_hint),
-                            )
-                            .when_some(self.usage, |this, usage| {
-                                this.child(
-                                    div().text_xs().text_color(theme.muted_foreground).child(tf(
-                                        tr.tokens_usage,
-                                        &[
-                                            &usage.input_tokens.to_string(),
-                                            &usage.output_tokens.to_string(),
-                                        ],
-                                    )),
-                                )
-                            }),
-                    )
-                    .child(if self.is_running {
-                        Button::new("stop-run")
-                            .danger()
-                            .small()
-                            .label(tr.stop)
-                            .on_click(cx.listener(|this, _, _window, cx| this.cancel_run(cx)))
-                            .into_any_element()
-                    } else {
-                        Button::new("send-message")
-                            .primary()
-                            .small()
-                            .icon(IconName::ArrowUp)
-                            .label(tr.send)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.send_message(window, cx)),
-                            )
-                            .into_any_element()
-                    }),
-            );
-
-        let composer_area = h_flex()
-            .flex_shrink_0()
-            .justify_center()
-            .px_6()
-            .pt_3()
-            .pb_4()
-            .border_t_1()
-            .border_color(theme.border)
-            .child(div().w_full().max_w(px(940.)).child(composer_box));
+        let composer_area = self.render_chat_composer(cx);
 
         let dialog_panel = if self.thread_dialog.is_some() {
             Some(self.render_thread_dialog(cx))
         } else {
             None
         };
+        let approvals_panel = self.render_pending_approvals(cx);
 
         v_flex()
             .flex_1()
@@ -3958,6 +4683,7 @@ impl MortenxApp {
             .child(header)
             .when_some(dialog_panel, |this, panel| this.child(panel))
             .child(messages_area)
+            .when_some(approvals_panel, |this, panel| this.child(panel))
             .child(composer_area)
             .into_any_element()
     }
@@ -4011,9 +4737,140 @@ impl MortenxApp {
             .into_any_element()
     }
 
+    fn render_subagents_panel_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+
+        let mut content = v_flex().gap_3().p_3();
+        if self.subagents.is_empty() {
+            content = content.child(self.empty_state(
+                IconName::Bot,
+                tr.subagents_empty,
+                tr.subagents_empty_detail,
+                cx,
+            ));
+        }
+        for sub in self.subagents.clone() {
+            let running = sub.status == "running";
+            let status_text = if running {
+                tr.subagent_running
+            } else if sub.status == "success" {
+                tr.subagent_done
+            } else {
+                tr.subagent_failed
+            };
+            let color = if running {
+                theme.warning
+            } else if sub.status == "success" {
+                theme.success
+            } else {
+                theme.danger
+            };
+            let mut card = v_flex()
+                .id(SharedString::from(format!("subagent-{}", sub.id)))
+                .gap_1()
+                .p_3()
+                .rounded(theme.radius_lg)
+                .bg(theme.colors.list)
+                .border_1()
+                .border_color(theme.border)
+                .shadow_xs()
+                .child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                                .child(if sub.description.trim().is_empty() {
+                                    sub.task.chars().take(60).collect::<String>()
+                                } else {
+                                    sub.description.clone()
+                                }),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .px_2()
+                                .py_0p5()
+                                .rounded_full()
+                                .bg(color.opacity(0.15))
+                                .text_color(color)
+                                .child(status_text.to_string()),
+                        ),
+                );
+            if !sub.task.trim().is_empty() {
+                card = card.child(
+                    v_flex()
+                        .gap_0p5()
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(tr.subagent_task),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.foreground)
+                                .child(sub.task.clone()),
+                        ),
+                );
+            }
+            if let Some(report) = &sub.report {
+                if !report.trim().is_empty() {
+                    card = card.child(
+                        v_flex()
+                            .gap_0p5()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(tr.subagent_report),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.foreground)
+                                    .child(report.clone()),
+                            ),
+                    );
+                }
+            }
+            if let Some(err) = &sub.error {
+                card = card.child(div().text_xs().text_color(theme.danger).child(err.clone()));
+            }
+            if sub.reclaimed {
+                card = card.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(tr.subagent_reclaimed),
+                );
+            }
+            content = content.child(card);
+        }
+        div()
+            .id("subagents-panel-scroll")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .child(content)
+            .into_any_element()
+    }
+
     fn render_right_panel(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let tr = messages(self.lang);
+        let active_subagents = self
+            .subagents
+            .iter()
+            .filter(|s| s.status == "running")
+            .count();
         let header = h_flex()
             .items_center()
             .justify_between()
@@ -4064,6 +4921,17 @@ impl MortenxApp {
                             })),
                     )
                     .child(
+                        Button::new("tab-subagents")
+                            .small()
+                            .when(self.right_tab == RightTab::Subagents, |b| b.primary())
+                            .when(self.right_tab != RightTab::Subagents, |b| b.ghost())
+                            .label(format!("{} ({active_subagents})", tr.subagent_tab))
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.right_tab = RightTab::Subagents;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
                         Button::new("tab-agent")
                             .small()
                             .when(self.right_tab == RightTab::Agent, |b| b.primary())
@@ -4085,11 +4953,13 @@ impl MortenxApp {
                     .tooltip(match self.right_tab {
                         RightTab::Agent => tr.refresh_agent,
                         RightTab::Context => tr.refresh_context,
+                        RightTab::Subagents => tr.subagent_tab,
                         _ => tr.refresh_files,
                     })
                     .accessibility_label(match self.right_tab {
                         RightTab::Agent => tr.refresh_agent,
                         RightTab::Context => tr.refresh_context,
+                        RightTab::Subagents => tr.subagent_tab,
                         _ => tr.refresh_files,
                     })
                     .on_click(cx.listener(|this, _, _window, cx| match this.right_tab {
@@ -4105,7 +4975,7 @@ impl MortenxApp {
                                 .ok();
                             cx.notify();
                         }
-                        RightTab::Context => {
+                        RightTab::Context | RightTab::Subagents => {
                             if let Some(thread_id) = this.active_thread_id.clone() {
                                 this.commands
                                     .unbounded_send(WorkerCommand::SelectThread { thread_id })
@@ -4844,6 +5714,7 @@ impl MortenxApp {
                     .child(content)
                     .into_any_element()
             }
+            RightTab::Subagents => self.render_subagents_panel_body(cx),
             RightTab::Agent => {
                 let mut content = v_flex().gap_3().p_3();
                 let model_label = self
@@ -5132,6 +6003,17 @@ impl MortenxApp {
                     })),
             )
             .child(
+                Button::new("agent-tab-knowledge")
+                    .small()
+                    .when(active == AgentTab::Knowledge, |b| b.primary())
+                    .when(active != AgentTab::Knowledge, |b| b.ghost())
+                    .icon(IconName::HardDrive)
+                    .label(tr.nav_knowledge_base)
+                    .on_click(cx.listener(|this, _, _window, cx| {
+                        this.open_agent_tab(AgentTab::Knowledge, cx);
+                    })),
+            )
+            .child(
                 Button::new("agent-tab-memory")
                     .small()
                     .when(active == AgentTab::Memory, |b| b.primary())
@@ -5201,6 +6083,16 @@ impl MortenxApp {
             AgentTab::Agents => {
                 actions = actions
                     .child(
+                        Button::new("discover-acp")
+                            .outline()
+                            .small()
+                            .icon(IconName::Search)
+                            .label(tr.discover_acp)
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.discover_acp_agents(cx);
+                            })),
+                    )
+                    .child(
                         Button::new("refresh-agents")
                             .ghost()
                             .small()
@@ -5249,8 +6141,42 @@ impl MortenxApp {
                             .small()
                             .icon(IconName::Plus)
                             .label(tr.new_skill)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_skill_create(window, cx)
+                            })),
+                    );
+                true
+            }
+            AgentTab::Knowledge => {
+                actions = actions
+                    .child(
+                        Button::new("refresh-knowledge-bases")
+                            .ghost()
+                            .small()
+                            .icon(IconName::RefreshCw)
+                            .tooltip(tr.knowledge_title)
+                            .accessibility_label(tr.knowledge_title)
                             .on_click(cx.listener(|this, _, _window, cx| {
-                                this.show_skill_form = !this.show_skill_form;
+                                this.commands
+                                    .unbounded_send(WorkerCommand::RefreshKnowledgeBases)
+                                    .ok();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("new-knowledge-base")
+                            .primary()
+                            .small()
+                            .icon(IconName::Plus)
+                            .label(tr.new_knowledge_base)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.show_knowledge_form = !this.show_knowledge_form;
+                                if this.show_knowledge_form {
+                                    this.kb_name_input
+                                        .update(cx, |s, cx| s.set_value("", window, cx));
+                                    this.kb_desc_input
+                                        .update(cx, |s, cx| s.set_value("", window, cx));
+                                }
                                 cx.notify();
                             })),
                     );
@@ -5299,6 +6225,7 @@ impl MortenxApp {
         let body = match active {
             AgentTab::Agents => self.render_agents_body(cx),
             AgentTab::Skills => self.render_skills_body(cx),
+            AgentTab::Knowledge => self.render_knowledge_body(cx),
             AgentTab::Memory => self.render_memory_body(cx),
             AgentTab::Mcp => self.render_mcp_body(cx),
             AgentTab::Sessions => unreachable!(),
@@ -5528,158 +6455,186 @@ impl MortenxApp {
         body.into_any_element()
     }
 
-    fn render_agents_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_agent_form(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
         let tr = messages(self.lang);
-        let mut body = v_flex().w_full().gap_3();
-        if let Some(banner) = self.render_banner(cx) {
-            body = body.child(banner);
+
+        let is_proxy = self.agent_form_kind == "proxy";
+        let editing = self.editing_agent_id.is_some();
+        let accent = if is_proxy {
+            theme.warning
+        } else {
+            theme.primary
+        };
+        let icon = if is_proxy {
+            IconName::Network
+        } else {
+            IconName::Bot
+        };
+        let kind_label = if is_proxy {
+            tr.agent_proxy_label
+        } else {
+            tr.agent_managed_label
+        };
+        let kind_desc = if is_proxy {
+            tr.agent_proxy_desc
+        } else {
+            tr.agent_managed_desc
+        };
+        let mut form = v_flex()
+            .id(if is_proxy {
+                "agent-form-proxy"
+            } else {
+                "agent-form-managed"
+            })
+            .test_support()
+            .w_full()
+            .gap_3()
+            .p_4()
+            .rounded(theme.radius_lg)
+            .bg(accent.opacity(0.05))
+            .border_1()
+            .border_color(accent)
+            .shadow_xs()
+            .child(
+                h_flex()
+                    .items_start()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        h_flex()
+                            .items_start()
+                            .gap_2()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .size(px(34.))
+                                    .rounded(theme.radius)
+                                    .bg(accent.opacity(0.15))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .flex_shrink_0()
+                                    .child(Icon::new(icon).small().text_color(accent)),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_0p5()
+                                    .min_w_0()
+                                    .child(
+                                        h_flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .text_sm()
+                                                    .font_weight(FontWeight::SEMIBOLD)
+                                                    .text_color(theme.foreground)
+                                                    .child(if editing {
+                                                        tr.agent_form_edit
+                                                    } else {
+                                                        tr.agent_form_new
+                                                    }),
+                                            )
+                                            .child(
+                                                div()
+                                                    .text_xs()
+                                                    .px_2()
+                                                    .py_0p5()
+                                                    .rounded_full()
+                                                    .bg(accent.opacity(0.15))
+                                                    .text_color(accent)
+                                                    .child(kind_label),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(kind_desc),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        Button::new("cancel-agent-form")
+                            .ghost()
+                            .small()
+                            .label(tr.cancel)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.cancel_agent_form(window, cx);
+                            })),
+                    ),
+            );
+
+        if !editing {
+            form = form.child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(tr.agent_type),
+                    )
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_2()
+                            .child(self.agent_type_option(
+                                "agent-type-managed",
+                                "managed",
+                                tr.agent_managed_label,
+                                tr.agent_managed_desc,
+                                !is_proxy,
+                                theme.primary,
+                                cx,
+                            ))
+                            .child(self.agent_type_option(
+                                "agent-type-proxy",
+                                "proxy",
+                                tr.agent_proxy_label,
+                                tr.agent_proxy_desc,
+                                is_proxy,
+                                theme.warning,
+                                cx,
+                            )),
+                    ),
+            );
         }
 
-        if self.show_agent_form {
-            let is_proxy = self.agent_form_kind == "proxy";
-            let editing = self.editing_agent_id.is_some();
-            let accent = if is_proxy {
-                theme.warning
-            } else {
-                theme.primary
-            };
-            let icon = if is_proxy {
-                IconName::Network
-            } else {
-                IconName::Bot
-            };
-            let kind_label = if is_proxy {
-                tr.agent_proxy_label
-            } else {
-                tr.agent_managed_label
-            };
-            let kind_desc = if is_proxy {
-                tr.agent_proxy_desc
-            } else {
-                tr.agent_managed_desc
-            };
-            let mut form = v_flex()
-                .id(if is_proxy {
-                    "agent-form-proxy"
-                } else {
-                    "agent-form-managed"
-                })
-                .test_support()
-                .w_full()
-                .gap_3()
-                .p_4()
-                .rounded(theme.radius_lg)
-                .bg(accent.opacity(0.05))
-                .border_1()
-                .border_color(accent)
-                .shadow_xs()
-                .child(
-                    h_flex()
-                        .items_start()
-                        .justify_between()
-                        .gap_3()
-                        .child(
-                            h_flex()
-                                .items_start()
-                                .gap_2()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .size(px(34.))
-                                        .rounded(theme.radius)
-                                        .bg(accent.opacity(0.15))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .flex_shrink_0()
-                                        .child(Icon::new(icon).small().text_color(accent)),
-                                )
-                                .child(
-                                    v_flex()
-                                        .gap_0p5()
-                                        .min_w_0()
-                                        .child(
-                                            h_flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(
-                                                    div()
-                                                        .text_sm()
-                                                        .font_weight(FontWeight::SEMIBOLD)
-                                                        .text_color(theme.foreground)
-                                                        .child(if editing {
-                                                            tr.agent_form_edit
-                                                        } else {
-                                                            tr.agent_form_new
-                                                        }),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .px_2()
-                                                        .py_0p5()
-                                                        .rounded_full()
-                                                        .bg(accent.opacity(0.15))
-                                                        .text_color(accent)
-                                                        .child(kind_label),
-                                                ),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .child(kind_desc),
-                                        ),
-                                ),
-                        )
-                        .child(
-                            Button::new("cancel-agent-form")
-                                .ghost()
-                                .small()
-                                .label(tr.cancel)
-                                .on_click(cx.listener(|this, _, window, cx| {
-                                    this.cancel_agent_form(window, cx);
-                                })),
-                        ),
-                );
+        form = form
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(tr.agent_name),
+                    )
+                    .child(
+                        Input::new(&self.agent_name_input)
+                            .id("agent-name-input")
+                            .small(),
+                    ),
+            )
+            .child(
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(tr.agent_description),
+                    )
+                    .child(
+                        Input::new(&self.agent_desc_input)
+                            .id("agent-description-input")
+                            .small(),
+                    ),
+            );
 
-            if !editing {
-                form = form.child(
-                    v_flex()
-                        .gap_1()
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(theme.muted_foreground)
-                                .child(tr.agent_type),
-                        )
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .gap_2()
-                                .child(self.agent_type_option(
-                                    "agent-type-managed",
-                                    "managed",
-                                    tr.agent_managed_label,
-                                    tr.agent_managed_desc,
-                                    !is_proxy,
-                                    theme.primary,
-                                    cx,
-                                ))
-                                .child(self.agent_type_option(
-                                    "agent-type-proxy",
-                                    "proxy",
-                                    tr.agent_proxy_label,
-                                    tr.agent_proxy_desc,
-                                    is_proxy,
-                                    theme.warning,
-                                    cx,
-                                )),
-                        ),
-                );
-            }
-
+        if is_proxy {
             form = form
                 .child(
                     v_flex()
@@ -5688,12 +6643,92 @@ impl MortenxApp {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(tr.agent_name),
+                                .child(tr.agent_endpoint),
                         )
                         .child(
-                            Input::new(&self.agent_name_input)
-                                .id("agent-name-input")
+                            Input::new(&self.agent_endpoint_input)
+                                .id("agent-endpoint-input")
                                 .small(),
+                        ),
+                )
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_3()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(tr.agent_remote_agent),
+                                )
+                                .child(
+                                    Input::new(&self.agent_remote_agent_input)
+                                        .id("agent-remote-agent-input")
+                                        .small(),
+                                ),
+                        )
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(tr.agent_api_key),
+                                )
+                                .child(
+                                    Input::new(&self.agent_api_key_input)
+                                        .id("agent-api-key-input")
+                                        .small(),
+                                ),
+                        ),
+                );
+        } else {
+            form = form
+                .child(
+                    h_flex()
+                        .w_full()
+                        .gap_3()
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(tr.model),
+                                )
+                                .child(
+                                    Input::new(&self.agent_model_input)
+                                        .id("agent-model-input")
+                                        .small(),
+                                ),
+                        )
+                        .child(
+                            v_flex()
+                                .w(px(160.))
+                                .flex_shrink_0()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(tr.agent_max_turns),
+                                )
+                                .child(
+                                    Input::new(&self.agent_max_turns_input)
+                                        .id("agent-max-turns-input")
+                                        .small(),
+                                ),
                         ),
                 )
                 .child(
@@ -5703,144 +6738,261 @@ impl MortenxApp {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
-                                .child(tr.agent_description),
+                                .child(tr.agent_system_prompt),
                         )
                         .child(
-                            Input::new(&self.agent_desc_input)
-                                .id("agent-description-input")
-                                .small(),
+                            Textarea::new(&self.agent_system_prompt_input)
+                                .accessibility_id("agent-system-prompt-input")
+                                .appearance(true)
+                                .bordered(true)
+                                .w_full(),
                         ),
                 );
+        }
 
-            if is_proxy {
-                form = form
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(tr.agent_endpoint),
-                            )
-                            .child(
-                                Input::new(&self.agent_endpoint_input)
-                                    .id("agent-endpoint-input")
-                                    .small(),
-                            ),
-                    )
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap_3()
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(tr.agent_remote_agent),
-                                    )
-                                    .child(
-                                        Input::new(&self.agent_remote_agent_input)
-                                            .id("agent-remote-agent-input")
-                                            .small(),
-                                    ),
-                            )
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(tr.agent_api_key),
-                                    )
-                                    .child(
-                                        Input::new(&self.agent_api_key_input)
-                                            .id("agent-api-key-input")
-                                            .small(),
-                                    ),
-                            ),
-                    );
-            } else {
-                form = form
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .gap_3()
-                            .child(
-                                v_flex()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(tr.model),
-                                    )
-                                    .child(
-                                        Input::new(&self.agent_model_input)
-                                            .id("agent-model-input")
-                                            .small(),
-                                    ),
-                            )
-                            .child(
-                                v_flex()
-                                    .w(px(160.))
-                                    .flex_shrink_0()
-                                    .gap_1()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(tr.agent_max_turns),
-                                    )
-                                    .child(
-                                        Input::new(&self.agent_max_turns_input)
-                                            .id("agent-max-turns-input")
-                                            .small(),
-                                    ),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .gap_1()
-                            .child(
-                                div()
-                                    .text_xs()
-                                    .text_color(theme.muted_foreground)
-                                    .child(tr.agent_system_prompt),
-                            )
-                            .child(
-                                Textarea::new(&self.agent_system_prompt_input)
-                                    .accessibility_id("agent-system-prompt-input")
-                                    .appearance(true)
-                                    .bordered(true)
-                                    .w_full(),
-                            ),
-                    );
-            }
-
-            form = form.child(
-                h_flex().justify_end().child(
-                    Button::new("submit-agent")
-                        .primary()
-                        .small()
-                        .icon(IconName::Check)
-                        .label(if editing { tr.save } else { tr.create })
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.submit_agent_form(window, cx)),
-                        ),
-                ),
+        let mut skill_picker = v_flex()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(tr.agent_skills),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(tr.agent_select_skills_hint),
             );
-            body = body.child(form);
+        if self.skills.is_empty() {
+            skill_picker = skill_picker.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(tr.no_skills),
+            );
+        } else {
+            let mut row = h_flex().flex_wrap().gap_2();
+            for skill in self.skills.clone() {
+                let selected = self.agent_selected_skills.contains(&skill.name);
+                let name_for_click = skill.name.clone();
+                row = row.child(
+                    Button::new(SharedString::from(format!("agent-skill-{}", skill.name)))
+                        .xsmall()
+                        .when(selected, |b| b.primary())
+                        .when(!selected, |b| b.outline())
+                        .label(skill.name.clone())
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            if !this.agent_selected_skills.insert(name_for_click.clone()) {
+                                this.agent_selected_skills.remove(&name_for_click);
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+            skill_picker = skill_picker.child(row);
+        }
+        form = form.child(skill_picker);
+
+        let mut kb_picker = v_flex()
+            .gap_1()
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(tr.agent_knowledge_bases),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(tr.agent_select_kb_hint),
+            );
+        if self.knowledge_bases.is_empty() {
+            kb_picker = kb_picker.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(tr.no_knowledge_bases),
+            );
+        } else {
+            let mut row = h_flex().flex_wrap().gap_2();
+            for kb in self.knowledge_bases.clone() {
+                let selected = self.agent_selected_knowledge.contains(&kb.id);
+                let id_for_click = kb.id.clone();
+                row = row.child(
+                    Button::new(SharedString::from(format!("agent-kb-{}", kb.id)))
+                        .xsmall()
+                        .when(selected, |b| b.primary())
+                        .when(!selected, |b| b.outline())
+                        .label(kb.name.clone())
+                        .on_click(cx.listener(move |this, _, _window, cx| {
+                            if !this.agent_selected_knowledge.insert(id_for_click.clone()) {
+                                this.agent_selected_knowledge.remove(&id_for_click);
+                            }
+                            cx.notify();
+                        })),
+                );
+            }
+            kb_picker = kb_picker.child(row);
+        }
+        form = form.child(kb_picker);
+
+        form = form.child(
+            h_flex().justify_end().child(
+                Button::new("submit-agent")
+                    .primary()
+                    .small()
+                    .icon(IconName::Check)
+                    .label(if editing { tr.save } else { tr.create })
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.submit_agent_form(window, cx)),
+                    ),
+            ),
+        );
+        form.into_any_element()
+    }
+
+    fn render_agents_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let mut body = v_flex().w_full().gap_3();
+        if let Some(banner) = self.render_banner(cx) {
+            body = body.child(banner);
+        }
+
+        if self.discovering_acp || !self.acp_candidates.is_empty() {
+            let mut section = v_flex()
+                .gap_2()
+                .p_4()
+                .rounded(theme.radius_lg)
+                .bg(theme.colors.list)
+                .border_1()
+                .border_color(theme.border)
+                .shadow_xs()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Icon::new(IconName::Network)
+                                .small()
+                                .text_color(theme.primary),
+                        )
+                        .child(
+                            div()
+                                .text_sm()
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(theme.foreground)
+                                .child(tr.acp_candidates),
+                        ),
+                );
+            if self.discovering_acp {
+                section = section.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child("…"),
+                );
+            } else if self.acp_candidates.is_empty() {
+                section = section.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .child(tr.no_acp_candidates),
+                );
+            }
+            for candidate in self.acp_candidates.clone() {
+                let add_candidate = candidate.clone();
+                let status_color = if candidate.available {
+                    theme.success
+                } else {
+                    theme.muted_foreground
+                };
+                let mut row = h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .p_2()
+                    .rounded(theme.radius)
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        v_flex()
+                            .gap_0p5()
+                            .min_w_0()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .font_weight(FontWeight::MEDIUM)
+                                            .text_color(theme.foreground)
+                                            .child(candidate.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .px_2()
+                                            .py_0p5()
+                                            .rounded_full()
+                                            .bg(status_color.opacity(0.12))
+                                            .text_color(status_color)
+                                            .child(
+                                                if candidate.available {
+                                                    tr.acp_available
+                                                } else {
+                                                    tr.acp_unavailable
+                                                }
+                                                .to_string(),
+                                            ),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_color(theme.muted_foreground)
+                                    .child(if candidate.executable.trim().is_empty() {
+                                        candidate.command.clone()
+                                    } else {
+                                        candidate.executable.clone()
+                                    }),
+                            )
+                            .when(!candidate.agent_info.trim().is_empty(), |this| {
+                                this.child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .child(candidate.agent_info.clone()),
+                                )
+                            })
+                            .when_some(candidate.error.clone(), |this, err| {
+                                this.child(div().text_xs().text_color(theme.danger).child(err))
+                            }),
+                    );
+                if candidate.available {
+                    row = row.child(
+                        Button::new(SharedString::from(format!("add-acp-{}", candidate.name)))
+                            .primary()
+                            .xsmall()
+                            .label(tr.add_acp_proxy)
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                this.add_acp_candidate(add_candidate.clone(), cx);
+                            })),
+                    );
+                }
+                section = section.child(row);
+            }
+            body = body.child(section);
+        }
+
+        if self.show_agent_form {
+            body = body.child(self.render_agent_form(cx));
         }
 
         if !self.show_agent_form && self.agents.is_empty() {
@@ -6189,6 +7341,19 @@ impl MortenxApp {
         let tr = messages(self.lang);
         let mut body = v_flex().w_full().gap_3();
         if self.show_skill_form {
+            let editing = self.editing_skill_name.is_some();
+            let field = |label: &'static str, input: Entity<InputState>| {
+                v_flex()
+                    .gap_1()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(label),
+                    )
+                    .child(Input::new(&input).small())
+                    .into_any_element()
+            };
             let form =
                 v_flex()
                     .gap_3()
@@ -6203,10 +7368,33 @@ impl MortenxApp {
                             .text_sm()
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(theme.foreground)
-                            .child(tr.create_skill),
+                            .child(if editing {
+                                tr.skill_edit
+                            } else {
+                                tr.create_skill
+                            }),
                     )
-                    .child(Input::new(&self.skill_name).small())
-                    .child(Input::new(&self.skill_desc).small())
+                    .child(field(tr.agent_name, self.skill_name.clone()))
+                    .child(field(tr.agent_description, self.skill_desc.clone()))
+                    .child(
+                        h_flex()
+                            .w_full()
+                            .gap_3()
+                            .child(
+                                div().flex_1().min_w_0().child(field(
+                                    tr.skill_license,
+                                    self.skill_license_input.clone(),
+                                )),
+                            )
+                            .child(div().flex_1().min_w_0().child(field(
+                                tr.skill_compatibility,
+                                self.skill_compat_input.clone(),
+                            ))),
+                    )
+                    .child(field(
+                        tr.skill_allowed_tools,
+                        self.skill_allowed_tools_input.clone(),
+                    ))
                     .child(
                         Textarea::new(&self.skill_body)
                             .appearance(true)
@@ -6222,8 +7410,10 @@ impl MortenxApp {
                                     .ghost()
                                     .small()
                                     .label(tr.cancel)
-                                    .on_click(cx.listener(|this, _, _window, cx| {
+                                    .on_click(cx.listener(|this, _, window, cx| {
                                         this.show_skill_form = false;
+                                        this.editing_skill_name = None;
+                                        this.clear_skill_form_inputs(window, cx);
                                         cx.notify();
                                     })),
                             )
@@ -6231,7 +7421,7 @@ impl MortenxApp {
                                 Button::new("create-skill")
                                     .primary()
                                     .small()
-                                    .label(tr.create)
+                                    .label(if editing { tr.save } else { tr.create })
                                     .on_click(cx.listener(|this, _, window, cx| {
                                         this.submit_skill(window, cx)
                                     })),
@@ -6337,6 +7527,19 @@ impl MortenxApp {
                             ),
                     )
                     .child(
+                        Button::new(SharedString::from(format!("edit-skill-{}", skill.name)))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Replace)
+                            .tooltip(tr.skill_edit)
+                            .on_click(cx.listener({
+                                let skill = skill.clone();
+                                move |this, _, window, cx| {
+                                    this.open_skill_edit(skill.clone(), window, cx)
+                                }
+                            })),
+                    )
+                    .child(
                         Button::new(SharedString::from(format!("delete-skill-{}", skill.name)))
                             .ghost()
                             .xsmall()
@@ -6403,6 +7606,30 @@ impl MortenxApp {
                             .text_color(theme.muted_foreground)
                             .child(skill.description.clone()),
                     )
+                    .when(!skill.license.trim().is_empty(), |this| {
+                        this.child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(format!("{}: {}", tr.skill_license, skill.license)),
+                        )
+                    })
+                    .when(!skill.compatibility.trim().is_empty(), |this| {
+                        this.child(div().text_xs().text_color(theme.muted_foreground).child(
+                            format!("{}: {}", tr.skill_compatibility, skill.compatibility),
+                        ))
+                    })
+                    .when(
+                        !skill.metadata.trim().is_empty() && skill.metadata.trim() != "{}",
+                        |this| {
+                            this.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(format!("{}: {}", tr.skill_metadata, skill.metadata)),
+                            )
+                        },
+                    )
                     .child(
                         div()
                             .id("skill-body-scroll")
@@ -6423,6 +7650,407 @@ impl MortenxApp {
         }
 
         body.into_any_element()
+    }
+
+    fn render_knowledge_form(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        v_flex()
+            .gap_3()
+            .p_4()
+            .rounded(theme.radius_lg)
+            .bg(theme.colors.list)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_xs()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child(tr.create_knowledge_base),
+            )
+            .child(Input::new(&self.kb_name_input).id("kb-name-input").small())
+            .child(
+                Input::new(&self.kb_desc_input)
+                    .id("kb-description-input")
+                    .small(),
+            )
+            .child(
+                h_flex()
+                    .justify_end()
+                    .gap_2()
+                    .child(
+                        Button::new("cancel-kb")
+                            .ghost()
+                            .small()
+                            .label(tr.cancel)
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.show_knowledge_form = false;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("create-kb")
+                            .primary()
+                            .small()
+                            .label(tr.create)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.submit_knowledge_base(window, cx)
+                            })),
+                    ),
+            )
+            .into_any_element()
+    }
+
+    fn render_knowledge_list(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let mut left = v_flex().w(px(260.)).flex_shrink_0().gap_2();
+        if self.knowledge_bases.is_empty() {
+            left = left.child(
+                v_flex()
+                    .gap_1()
+                    .p_3()
+                    .rounded(theme.radius_lg)
+                    .bg(theme.colors.list)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::MEDIUM)
+                            .text_color(theme.foreground)
+                            .child(tr.no_knowledge_bases),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(tr.no_knowledge_bases_detail),
+                    ),
+            );
+        }
+        for kb in self.knowledge_bases.clone() {
+            let selected = self.active_knowledge_id.as_deref() == Some(kb.id.as_str());
+            let id_for_select = kb.id.clone();
+            let id_for_delete = kb.id.clone();
+            let count = tf(tr.kb_files_count, &[&kb.file_count.to_string()]);
+            let mut info = v_flex().flex_1().min_w_0().gap_0p5().child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .text_ellipsis()
+                    .child(kb.name.clone()),
+            );
+            if !kb.description.trim().is_empty() {
+                info = info.child(
+                    div()
+                        .text_xs()
+                        .text_color(theme.muted_foreground)
+                        .text_ellipsis()
+                        .child(kb.description.clone()),
+                );
+            }
+            info = info.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(count),
+            );
+            left = left.child(
+                h_flex()
+                    .id(SharedString::from(format!("kb-row-{}", kb.id)))
+                    .test_support()
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .p_3()
+                    .rounded(theme.radius_lg)
+                    .bg(if selected {
+                        theme.list_active
+                    } else {
+                        theme.colors.list
+                    })
+                    .border_1()
+                    .border_color(if selected {
+                        theme.list_active_border
+                    } else {
+                        theme.border
+                    })
+                    .cursor_pointer()
+                    .hover(|this| this.bg(theme.list_hover))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.select_knowledge_base(id_for_select.clone(), cx);
+                    }))
+                    .child(info)
+                    .child(
+                        Button::new(SharedString::from(format!("delete-kb-{}", kb.id)))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Delete)
+                            .tooltip(tr.delete_knowledge_base)
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                this.delete_knowledge_base(id_for_delete.clone(), cx)
+                            })),
+                    ),
+            );
+        }
+        left.into_any_element()
+    }
+
+    fn render_knowledge_add_form(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let mut form = v_flex()
+            .gap_2()
+            .p_3()
+            .rounded(theme.radius_lg)
+            .bg(theme.colors.list)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child(tr.kb_add_file),
+            )
+            .child(
+                Input::new(&self.kb_file_path_input)
+                    .id("kb-file-path-input")
+                    .small(),
+            )
+            .child(
+                Textarea::new(&self.kb_file_content)
+                    .accessibility_id("kb-file-content-input")
+                    .appearance(true)
+                    .bordered(true)
+                    .w_full(),
+            );
+        form = form.child(
+            h_flex()
+                .justify_end()
+                .gap_2()
+                .child(
+                    Button::new("kb-import-file")
+                        .outline()
+                        .small()
+                        .label(tr.kb_import_file)
+                        .on_click(cx.listener(|this, _, _window, cx| this.pick_knowledge_file(cx))),
+                )
+                .child(
+                    Button::new("kb-add-file")
+                        .primary()
+                        .small()
+                        .label(tr.kb_add_file)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.submit_knowledge_file(window, cx)
+                        })),
+                ),
+        );
+        form.into_any_element()
+    }
+
+    fn render_knowledge_tree(
+        &mut self,
+        kb: &KnowledgeBaseItem,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let mut tree = v_flex()
+            .gap_1()
+            .p_3()
+            .rounded(theme.radius_lg)
+            .bg(theme.colors.list)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.muted_foreground)
+                    .child(tf(tr.kb_files_count, &[&kb.file_count.to_string()])),
+            );
+        if self.knowledge_files.is_empty() {
+            tree = tree.child(
+                div()
+                    .py_4()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(tr.kb_empty_files),
+            );
+        }
+        for (idx, file) in self.knowledge_files.clone().into_iter().enumerate() {
+            let depth = file.path.matches('/').count();
+            let indent = 12. + depth as f32 * 16.;
+            let name = file
+                .path
+                .rsplit('/')
+                .next()
+                .unwrap_or(&file.path)
+                .to_string();
+            let path_for_delete = file.path.clone();
+            let mut row = h_flex()
+                .id(SharedString::from(format!("kb-file-{}", idx)))
+                .test_support()
+                .w_full()
+                .items_center()
+                .gap_2()
+                .pl(px(indent))
+                .py_1()
+                .rounded(theme.radius)
+                .hover(|this| this.bg(theme.list_hover))
+                .child(
+                    Icon::new(if file.is_dir {
+                        IconName::Folder
+                    } else {
+                        IconName::FileText
+                    })
+                    .small()
+                    .text_color(if file.is_dir {
+                        theme.primary
+                    } else {
+                        theme.muted_foreground
+                    }),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_xs()
+                        .text_color(theme.foreground)
+                        .text_ellipsis()
+                        .child(name),
+                );
+            if !file.is_dir {
+                let path_for_open = file.path.clone();
+                row = row.cursor_pointer().on_click(cx.listener(
+                    move |this, _: &ClickEvent, _window, cx| {
+                        this.open_knowledge_file(path_for_open.clone(), cx)
+                    },
+                ));
+            }
+            row = row.child(
+                Button::new(SharedString::from(format!("delete-kb-file-{idx}")))
+                    .ghost()
+                    .xsmall()
+                    .icon(IconName::Delete)
+                    .tooltip(tr.delete_knowledge_base)
+                    .on_click(cx.listener(move |this, _, _window, cx| {
+                        this.delete_knowledge_file(path_for_delete.clone(), cx)
+                    })),
+            );
+            tree = tree.child(row);
+        }
+        tree.into_any_element()
+    }
+
+    fn render_knowledge_detail(
+        &mut self,
+        kb: KnowledgeBaseItem,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let mut right = v_flex().flex_1().min_w_0().gap_3();
+        let mut header = v_flex()
+            .gap_1()
+            .p_3()
+            .rounded(theme.radius_lg)
+            .bg(theme.colors.list)
+            .border_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child(kb.name.clone()),
+            );
+        if !kb.description.trim().is_empty() {
+            header = header.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(kb.description.clone()),
+            );
+        }
+        right = right.child(header);
+        right = right.child(self.render_knowledge_add_form(cx));
+        right = right.child(self.render_knowledge_tree(&kb, cx));
+        if let Some((path, content)) = self.knowledge_preview.clone() {
+            right = right.child(
+                v_flex()
+                    .gap_2()
+                    .p_3()
+                    .rounded(theme.radius_lg)
+                    .bg(theme.colors.list)
+                    .border_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(format!("{}: {}", tr.kb_preview, path)),
+                    )
+                    .child(
+                        div()
+                            .id("kb-preview-scroll")
+                            .max_h(px(320.))
+                            .overflow_y_scrollbar()
+                            .p_3()
+                            .rounded(theme.radius)
+                            .bg(theme.background)
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_color(theme.foreground)
+                                    .child(content),
+                            ),
+                    ),
+            );
+        }
+        right.into_any_element()
+    }
+
+    fn render_knowledge_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let tr = messages(self.lang);
+        let mut body = v_flex().w_full().gap_3();
+        if let Some(banner) = self.render_banner(cx) {
+            body = body.child(banner);
+        }
+        if self.show_knowledge_form {
+            body = body.child(self.render_knowledge_form(cx));
+        }
+        let left = self.render_knowledge_list(cx);
+        let right = if let Some(kb) = self
+            .active_knowledge_id
+            .as_ref()
+            .and_then(|id| self.knowledge_bases.iter().find(|kb| &kb.id == id).cloned())
+        {
+            self.render_knowledge_detail(kb, cx)
+        } else {
+            self.empty_state(
+                IconName::HardDrive,
+                tr.knowledge_title,
+                tr.kb_select_hint,
+                cx,
+            )
+        };
+        body.child(
+            h_flex()
+                .w_full()
+                .gap_4()
+                .items_start()
+                .child(left)
+                .child(right),
+        )
+        .into_any_element()
     }
 
     fn render_memory_body(&mut self, cx: &mut Context<Self>) -> AnyElement {
@@ -6570,8 +8198,654 @@ impl MortenxApp {
         body.into_any_element()
     }
 
-    fn render_projects_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+    fn render_project_form(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let mut form = v_flex()
+            .gap_2()
+            .p_4()
+            .rounded(theme.radius_lg)
+            .bg(theme.colors.list)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_xs()
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(tr.new_project),
+                    ),
+            );
+        if !self.projects.is_empty() {
+            form = form.child(
+                h_flex().justify_end().child(
+                    Button::new("cancel-project")
+                        .ghost()
+                        .small()
+                        .label(tr.cancel)
+                        .on_click(cx.listener(|this, _, _window, cx| {
+                            this.show_project_form = false;
+                            cx.notify();
+                        })),
+                ),
+            );
+        }
+        form.child(
+            h_flex()
+                .gap_2()
+                .items_center()
+                .child(
+                    div().w(px(220.)).child(
+                        Input::new(&self.project_name)
+                            .id("project-name-input")
+                            .small(),
+                    ),
+                )
+                .child(
+                    div().flex_1().child(
+                        Input::new(&self.project_desc)
+                            .id("project-description-input")
+                            .small(),
+                    ),
+                )
+                .child(
+                    Button::new("create-project")
+                        .primary()
+                        .small()
+                        .icon(IconName::Plus)
+                        .label(tr.create)
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.submit_project(window, cx)),
+                        ),
+                ),
+        )
+        .into_any_element()
+    }
+
+    fn render_project_overview(
+        &mut self,
+        project: ProjectItem,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let pid = project.id.clone();
+        let trashed = project.trashed_at.is_some();
+        let archived = project.status == "archived";
+        let status_label = if trashed {
+            tr.project_trashed.to_string()
+        } else if archived {
+            tr.project_archived.to_string()
+        } else {
+            tr.project_active.to_string()
+        };
+        let status_color = if trashed {
+            theme.danger
+        } else if archived {
+            theme.warning
+        } else {
+            theme.success
+        };
+        v_flex()
+            .gap_2()
+            .p_4()
+            .rounded(theme.radius_lg)
+            .bg(theme.colors.list)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_xs()
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_3()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .child(
+                                Icon::new(IconName::Folder)
+                                    .small()
+                                    .text_color(theme.primary),
+                            )
+                            .child(
+                                div()
+                                    .text_lg()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .text_ellipsis()
+                                    .child(project.name.clone()),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .px_2()
+                                    .py_0p5()
+                                    .rounded_full()
+                                    .bg(theme.muted)
+                                    .text_color(status_color)
+                                    .child(status_label),
+                            ),
+                    )
+                    .child({
+                        let id_archive = pid.clone();
+                        let id_trash = pid.clone();
+                        let id_restore = pid.clone();
+                        h_flex()
+                            .items_center()
+                            .gap_1()
+                            .flex_shrink_0()
+                            .when(!trashed, |this| {
+                                this.child(
+                                    Button::new(SharedString::from(format!(
+                                        "archive-{id_archive}"
+                                    )))
+                                    .ghost()
+                                    .xsmall()
+                                    .label(if archived { tr.unarchive } else { tr.archive })
+                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                        this.commands
+                                            .unbounded_send(WorkerCommand::ArchiveProject {
+                                                id: id_archive.clone(),
+                                                archive: !archived,
+                                            })
+                                            .ok();
+                                        cx.notify();
+                                    })),
+                                )
+                            })
+                            .when(!trashed, |this| {
+                                this.child(
+                                    Button::new(SharedString::from(format!("trash-{id_trash}")))
+                                        .ghost()
+                                        .xsmall()
+                                        .icon(IconName::Delete)
+                                        .tooltip(tr.move_to_trash)
+                                        .on_click(cx.listener(move |this, _, _window, cx| {
+                                            this.commands
+                                                .unbounded_send(WorkerCommand::TrashProject {
+                                                    id: id_trash.clone(),
+                                                })
+                                                .ok();
+                                            cx.notify();
+                                        })),
+                                )
+                            })
+                            .when(trashed, |this| {
+                                this.child(
+                                    Button::new(SharedString::from(format!(
+                                        "restore-{id_restore}"
+                                    )))
+                                    .outline()
+                                    .xsmall()
+                                    .icon(IconName::RotateCw)
+                                    .label(tr.restore)
+                                    .on_click(cx.listener(move |this, _, _window, cx| {
+                                        this.commands
+                                            .unbounded_send(WorkerCommand::RestoreProject {
+                                                id: id_restore.clone(),
+                                            })
+                                            .ok();
+                                        cx.notify();
+                                    })),
+                                )
+                            })
+                    }),
+            )
+            .child(div().text_xs().text_color(theme.muted_foreground).child(
+                if project.description.trim().is_empty() {
+                    tr.no_description.into()
+                } else {
+                    project.description.clone()
+                },
+            ))
+            .when(!project.instructions.trim().is_empty(), |this| {
+                this.child(
+                    v_flex()
+                        .gap_1()
+                        .p_3()
+                        .rounded(theme.radius)
+                        .bg(theme.background)
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(tr.project_instructions),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.foreground)
+                                .child(project.instructions.clone()),
+                        ),
+                )
+            })
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(tf(tr.updated_at, &[&short_time(&project.updated_at)])),
+            )
+            .into_any_element()
+    }
+
+    fn render_project_shared(&mut self, pid: String, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let pid_pick = pid.clone();
+        let mut shared = v_flex()
+            .gap_2()
+            .p_4()
+            .rounded(theme.radius_lg)
+            .bg(theme.colors.list)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_xs()
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(tr.project_shared_files),
+                    )
+                    .child(
+                        Button::new(SharedString::from(format!("project-upload-{}", pid)))
+                            .primary()
+                            .small()
+                            .icon(IconName::Plus)
+                            .label(tr.project_upload)
+                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                this.commands
+                                    .unbounded_send(WorkerCommand::PickProjectFile {
+                                        project_id: pid_pick.clone(),
+                                    })
+                                    .ok();
+                                cx.notify();
+                            })),
+                    ),
+            );
+        let uploads = self.project_uploads.get(&pid).cloned().unwrap_or_default();
+        if uploads.is_empty() {
+            shared = shared.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(tr.project_no_shared_files),
+            );
+        } else {
+            for upload in uploads {
+                let pid_del = pid.clone();
+                let uid = upload.id.clone();
+                let upload_id_key = upload.id.clone();
+                shared = shared.child(
+                    h_flex()
+                        .id(SharedString::from(format!(
+                            "project-upload-row-{}",
+                            upload.id
+                        )))
+                        .test_support()
+                        .w_full()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_2()
+                        .rounded(theme.radius)
+                        .bg(theme.background)
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(
+                            Icon::new(IconName::FileText)
+                                .small()
+                                .text_color(theme.muted_foreground),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_xs()
+                                .text_color(theme.foreground)
+                                .text_ellipsis()
+                                .child(upload.path.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(theme.muted_foreground)
+                                .child(format_size(upload.size.max(0) as u64)),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!(
+                                "project-upload-del-{}-{}",
+                                pid, upload_id_key
+                            )))
+                            .ghost()
+                            .xsmall()
+                            .icon(IconName::Delete)
+                            .tooltip(tr.delete_memory)
+                            .on_click(cx.listener(
+                                move |this, _, _window, cx| {
+                                    this.commands
+                                        .unbounded_send(WorkerCommand::DeleteProjectUpload {
+                                            project_id: pid_del.clone(),
+                                            upload_id: uid.clone(),
+                                        })
+                                        .ok();
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                );
+            }
+        }
+        shared.into_any_element()
+    }
+
+    fn render_project_agents(
+        &mut self,
+        project: ProjectItem,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let pid = project.id.clone();
+        let project_agent_ids = project.agent_ids.clone();
+        let project_agents: Vec<AgentItem> = self
+            .agents
+            .iter()
+            .filter(|a| project_agent_ids.contains(&a.id))
+            .cloned()
+            .collect();
+        let available_agents: Vec<AgentItem> = self
+            .agents
+            .iter()
+            .filter(|a| !project_agent_ids.contains(&a.id))
+            .cloned()
+            .collect();
+        let pid_for_add = pid.clone();
+        let app = cx.entity();
+        let add_width = self.dropdown_width("project-agent-add");
+        let width_prepaint = add_width.clone();
+        let add_dropdown = Button::new(SharedString::from(format!("project-agent-add-{}", pid)))
+            .outline()
+            .small()
+            .icon(IconName::Plus)
+            .label(tr.project_add_agent)
+            .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
+                let width = add_width.get();
+                let menu = if width > px(0.) {
+                    menu.min_w(width).max_w(width)
+                } else {
+                    menu.min_w(px(180.))
+                };
+                if available_agents.is_empty() {
+                    return menu
+                        .item(PopupMenuItem::new(tr.project_all_agents_added).disabled(true));
+                }
+                available_agents.iter().fold(menu, |menu, agent| {
+                    let agent = agent.clone();
+                    let app = app.clone();
+                    let pid = pid_for_add.clone();
+                    let icon = if agent.is_proxy() {
+                        IconName::Network
+                    } else {
+                        IconName::Bot
+                    };
+                    let label = display_agent_name(&agent, tr);
+                    menu.item(
+                        PopupMenuItem::new(label)
+                            .icon(Icon::new(icon).xsmall())
+                            .on_click(move |_, _, cx| {
+                                let aid = agent.id.clone();
+                                app.update(cx, |this, cx| {
+                                    this.commands
+                                        .unbounded_send(WorkerCommand::AddProjectAgent {
+                                            project_id: pid.clone(),
+                                            agent_id: aid.clone(),
+                                        })
+                                        .ok();
+                                    cx.notify();
+                                });
+                            }),
+                    )
+                })
+            });
+        let add_control = div()
+            .on_prepaint(move |bounds, _, _| width_prepaint.set(bounds.size.width))
+            .child(add_dropdown)
+            .into_any_element();
+        let mut agents_card = v_flex()
+            .gap_2()
+            .p_4()
+            .rounded(theme.radius_lg)
+            .bg(theme.colors.list)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_xs()
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        div()
+                            .text_sm()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.foreground)
+                            .child(tr.project_agents),
+                    )
+                    .child(add_control),
+            );
+        if project_agents.is_empty() {
+            agents_card = agents_card.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(tr.project_no_agents),
+            );
+        } else {
+            for agent in project_agents {
+                let pid_remove = pid.clone();
+                let aid_remove = agent.id.clone();
+                let is_proxy = agent.is_proxy();
+                let accent = if is_proxy {
+                    theme.warning
+                } else {
+                    theme.primary
+                };
+                let icon = if is_proxy {
+                    IconName::Network
+                } else {
+                    IconName::Bot
+                };
+                let kind_label = if is_proxy {
+                    tr.agent_proxy_label
+                } else {
+                    tr.agent_managed_label
+                };
+                let desc = display_agent_desc(&agent, tr);
+                agents_card = agents_card.child(
+                    h_flex()
+                        .id(SharedString::from(format!(
+                            "project-agent-row-{}-{}",
+                            pid, agent.id
+                        )))
+                        .test_support()
+                        .w_full()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_2()
+                        .rounded(theme.radius)
+                        .bg(theme.background)
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(Icon::new(icon).small().text_color(accent))
+                        .child(
+                            v_flex()
+                                .flex_1()
+                                .min_w_0()
+                                .gap_0p5()
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .text_sm()
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme.foreground)
+                                                .text_ellipsis()
+                                                .child(display_agent_name(&agent, tr)),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .px_2()
+                                                .py_0p5()
+                                                .rounded_full()
+                                                .bg(accent.opacity(0.12))
+                                                .text_color(accent)
+                                                .child(kind_label),
+                                        )
+                                        .when(agent.is_builtin, |this| {
+                                            this.child(
+                                                div()
+                                                    .text_xs()
+                                                    .px_2()
+                                                    .py_0p5()
+                                                    .rounded_full()
+                                                    .bg(theme.primary.opacity(0.15))
+                                                    .text_color(theme.primary)
+                                                    .child(tr.default_badge),
+                                            )
+                                        }),
+                                )
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .text_color(theme.muted_foreground)
+                                        .text_ellipsis()
+                                        .child(desc),
+                                ),
+                        )
+                        .child(
+                            Button::new(SharedString::from(format!(
+                                "project-agent-remove-{}-{}",
+                                pid, agent.id
+                            )))
+                            .ghost()
+                            .xsmall()
+                            .label(tr.project_remove_agent)
+                            .on_click(cx.listener(
+                                move |this, _, _window, cx| {
+                                    this.commands
+                                        .unbounded_send(WorkerCommand::RemoveProjectAgent {
+                                            project_id: pid_remove.clone(),
+                                            agent_id: aid_remove.clone(),
+                                        })
+                                        .ok();
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                );
+            }
+        }
+        agents_card.into_any_element()
+    }
+
+    fn render_project_threads(&mut self, pid: String, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let mut threads_card = v_flex()
+            .gap_2()
+            .p_4()
+            .rounded(theme.radius_lg)
+            .bg(theme.colors.list)
+            .border_1()
+            .border_color(theme.border)
+            .shadow_xs()
+            .child(
+                div()
+                    .text_sm()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.foreground)
+                    .child(tr.project_threads),
+            );
+        let threads: Vec<ThreadSummary> = self
+            .threads
+            .iter()
+            .filter(|t| t.project_id.as_deref() == Some(pid.as_str()))
+            .cloned()
+            .collect();
+        if threads.is_empty() {
+            threads_card = threads_card.child(
+                div()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(tr.no_conversations),
+            );
+        } else {
+            for t in threads {
+                let tid = t.id.clone();
+                let title = display_thread_title(&t.title, tr).to_string();
+                threads_card = threads_card.child(
+                    h_flex()
+                        .w_full()
+                        .items_center()
+                        .gap_2()
+                        .px_2()
+                        .py_2()
+                        .rounded(theme.radius)
+                        .bg(theme.background)
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(div().flex_1().min_w_0().text_sm().child(title))
+                        .child(
+                            Button::new(SharedString::from(format!(
+                                "project-thread-{}-{}",
+                                pid, t.id
+                            )))
+                            .ghost()
+                            .xsmall()
+                            .label(tr.project_remove_thread)
+                            .on_click(cx.listener(
+                                move |this, _, _window, cx| {
+                                    this.commands
+                                        .unbounded_send(WorkerCommand::AssignThreadToProject {
+                                            thread_id: tid.clone(),
+                                            project_id: None,
+                                        })
+                                        .ok();
+                                    cx.notify();
+                                },
+                            )),
+                        ),
+                );
+            }
+        }
+        threads_card.into_any_element()
+    }
+
+    fn render_projects_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
         let tr = messages(self.lang);
         let header = self.page_header(
             tr.projects_title,
@@ -6596,82 +8870,14 @@ impl MortenxApp {
                 .into_any_element(),
             cx,
         );
-
         let mut body = v_flex().w_full().max_w(px(1040.)).gap_3().p_6();
         if let Some(banner) = self.render_banner(cx) {
             body = body.child(banner);
         }
-
         let show_form = self.show_project_form || self.projects.is_empty();
         if show_form {
-            let mut form = v_flex()
-                .gap_2()
-                .p_4()
-                .rounded(theme.radius_lg)
-                .bg(theme.colors.list)
-                .border_1()
-                .border_color(theme.border)
-                .shadow_xs()
-                .child(
-                    h_flex()
-                        .w_full()
-                        .items_center()
-                        .justify_between()
-                        .gap_2()
-                        .child(
-                            div()
-                                .text_sm()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.foreground)
-                                .child(tr.new_project),
-                        ),
-                );
-            if !self.projects.is_empty() {
-                form = form.child(
-                    h_flex().justify_end().child(
-                        Button::new("cancel-project")
-                            .ghost()
-                            .small()
-                            .label(tr.cancel)
-                            .on_click(cx.listener(|this, _, _window, cx| {
-                                this.show_project_form = false;
-                                cx.notify();
-                            })),
-                    ),
-                );
-            }
-            form = form.child(
-                h_flex()
-                    .gap_2()
-                    .items_center()
-                    .child(
-                        div().w(px(220.)).child(
-                            Input::new(&self.project_name)
-                                .id("project-name-input")
-                                .small(),
-                        ),
-                    )
-                    .child(
-                        div().flex_1().child(
-                            Input::new(&self.project_desc)
-                                .id("project-description-input")
-                                .small(),
-                        ),
-                    )
-                    .child(
-                        Button::new("create-project")
-                            .primary()
-                            .small()
-                            .icon(IconName::Plus)
-                            .label(tr.create)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.submit_project(window, cx)),
-                            ),
-                    ),
-            );
-            body = body.child(form);
+            body = body.child(self.render_project_form(cx));
         }
-
         if !show_form {
             let selected_project = self
                 .active_project_id
@@ -6679,559 +8885,10 @@ impl MortenxApp {
                 .and_then(|id| self.projects.iter().find(|p| &p.id == id).cloned());
             if let Some(project) = selected_project {
                 let pid = project.id.clone();
-                let trashed = project.trashed_at.is_some();
-                let archived = project.status == "archived";
-                let status_label = if trashed {
-                    tr.project_trashed.to_string()
-                } else if archived {
-                    tr.project_archived.to_string()
-                } else {
-                    tr.project_active.to_string()
-                };
-                let status_color = if trashed {
-                    theme.danger
-                } else if archived {
-                    theme.warning
-                } else {
-                    theme.success
-                };
-
-                let overview = v_flex()
-                    .gap_2()
-                    .p_4()
-                    .rounded(theme.radius_lg)
-                    .bg(theme.colors.list)
-                    .border_1()
-                    .border_color(theme.border)
-                    .shadow_xs()
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap_3()
-                            .child(
-                                h_flex()
-                                    .items_center()
-                                    .gap_2()
-                                    .min_w_0()
-                                    .child(
-                                        Icon::new(IconName::Folder)
-                                            .small()
-                                            .text_color(theme.primary),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_lg()
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.foreground)
-                                            .text_ellipsis()
-                                            .child(project.name.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .px_2()
-                                            .py_0p5()
-                                            .rounded_full()
-                                            .bg(theme.muted)
-                                            .text_color(status_color)
-                                            .child(status_label),
-                                    ),
-                            )
-                            .child({
-                                let id_archive = pid.clone();
-                                let id_trash = pid.clone();
-                                let id_restore = pid.clone();
-                                h_flex()
-                                    .items_center()
-                                    .gap_1()
-                                    .flex_shrink_0()
-                                    .when(!trashed, |this| {
-                                        this.child(
-                                            Button::new(SharedString::from(format!(
-                                                "archive-{id_archive}"
-                                            )))
-                                            .ghost()
-                                            .xsmall()
-                                            .label(if archived { tr.unarchive } else { tr.archive })
-                                            .on_click(cx.listener(move |this, _, _window, cx| {
-                                                this.commands
-                                                    .unbounded_send(WorkerCommand::ArchiveProject {
-                                                        id: id_archive.clone(),
-                                                        archive: !archived,
-                                                    })
-                                                    .ok();
-                                                cx.notify();
-                                            })),
-                                        )
-                                    })
-                                    .when(!trashed, |this| {
-                                        this.child(
-                                            Button::new(SharedString::from(format!(
-                                                "trash-{id_trash}"
-                                            )))
-                                            .ghost()
-                                            .xsmall()
-                                            .icon(IconName::Delete)
-                                            .tooltip(tr.move_to_trash)
-                                            .on_click(cx.listener(move |this, _, _window, cx| {
-                                                this.commands
-                                                    .unbounded_send(WorkerCommand::TrashProject {
-                                                        id: id_trash.clone(),
-                                                    })
-                                                    .ok();
-                                                cx.notify();
-                                            })),
-                                        )
-                                    })
-                                    .when(trashed, |this| {
-                                        this.child(
-                                            Button::new(SharedString::from(format!(
-                                                "restore-{id_restore}"
-                                            )))
-                                            .outline()
-                                            .xsmall()
-                                            .icon(IconName::RotateCw)
-                                            .label(tr.restore)
-                                            .on_click(cx.listener(move |this, _, _window, cx| {
-                                                this.commands
-                                                    .unbounded_send(WorkerCommand::RestoreProject {
-                                                        id: id_restore.clone(),
-                                                    })
-                                                    .ok();
-                                                cx.notify();
-                                            })),
-                                        )
-                                    })
-                            }),
-                    )
-                    .child(div().text_xs().text_color(theme.muted_foreground).child(
-                        if project.description.trim().is_empty() {
-                            tr.no_description.into()
-                        } else {
-                            project.description.clone()
-                        },
-                    ))
-                    .when(!project.instructions.trim().is_empty(), |this| {
-                        this.child(
-                            v_flex()
-                                .gap_1()
-                                .p_3()
-                                .rounded(theme.radius)
-                                .bg(theme.background)
-                                .border_1()
-                                .border_color(theme.border)
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(tr.project_instructions),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.foreground)
-                                        .child(project.instructions.clone()),
-                                ),
-                        )
-                    })
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(tf(tr.updated_at, &[&short_time(&project.updated_at)])),
-                    );
-                body = body.child(overview);
-
-                // Shared data area files
-                let pid_pick = pid.clone();
-                let mut shared = v_flex()
-                    .gap_2()
-                    .p_4()
-                    .rounded(theme.radius_lg)
-                    .bg(theme.colors.list)
-                    .border_1()
-                    .border_color(theme.border)
-                    .shadow_xs()
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.foreground)
-                                    .child(tr.project_shared_files),
-                            )
-                            .child(
-                                Button::new(SharedString::from(format!("project-upload-{}", pid)))
-                                    .primary()
-                                    .small()
-                                    .icon(IconName::Plus)
-                                    .label(tr.project_upload)
-                                    .on_click(cx.listener(move |this, _, _window, cx| {
-                                        this.commands
-                                            .unbounded_send(WorkerCommand::PickProjectFile {
-                                                project_id: pid_pick.clone(),
-                                            })
-                                            .ok();
-                                        cx.notify();
-                                    })),
-                            ),
-                    );
-                let uploads = self.project_uploads.get(&pid).cloned().unwrap_or_default();
-                if uploads.is_empty() {
-                    shared = shared.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(tr.project_no_shared_files),
-                    );
-                } else {
-                    for upload in uploads {
-                        let pid_del = pid.clone();
-                        let uid = upload.id.clone();
-                        let upload_id_key = upload.id.clone();
-                        shared = shared.child(
-                            h_flex()
-                                .id(SharedString::from(format!(
-                                    "project-upload-row-{}",
-                                    upload.id
-                                )))
-                                .test_support()
-                                .w_full()
-                                .items_center()
-                                .gap_2()
-                                .px_2()
-                                .py_2()
-                                .rounded(theme.radius)
-                                .bg(theme.background)
-                                .border_1()
-                                .border_color(theme.border)
-                                .child(
-                                    Icon::new(IconName::FileText)
-                                        .small()
-                                        .text_color(theme.muted_foreground),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_xs()
-                                        .text_color(theme.foreground)
-                                        .text_ellipsis()
-                                        .child(upload.path.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(theme.muted_foreground)
-                                        .child(format_size(upload.size.max(0) as u64)),
-                                )
-                                .child(
-                                    Button::new(SharedString::from(format!(
-                                        "project-upload-del-{}-{}",
-                                        pid, upload_id_key
-                                    )))
-                                    .ghost()
-                                    .xsmall()
-                                    .icon(IconName::Delete)
-                                    .tooltip(tr.delete_memory)
-                                    .on_click(cx.listener(move |this, _, _window, cx| {
-                                        this.commands
-                                            .unbounded_send(WorkerCommand::DeleteProjectUpload {
-                                                project_id: pid_del.clone(),
-                                                upload_id: uid.clone(),
-                                            })
-                                            .ok();
-                                        cx.notify();
-                                    })),
-                                ),
-                        );
-                    }
-                }
-                body = body.child(shared);
-
-                // Project agents
-                let project_agent_ids = project.agent_ids.clone();
-                let project_agents: Vec<AgentItem> = self
-                    .agents
-                    .iter()
-                    .filter(|a| project_agent_ids.contains(&a.id))
-                    .cloned()
-                    .collect();
-                let available_agents: Vec<AgentItem> = self
-                    .agents
-                    .iter()
-                    .filter(|a| !project_agent_ids.contains(&a.id))
-                    .cloned()
-                    .collect();
-                let app = cx.entity();
-                let add_width = self.dropdown_width("project-agent-add");
-                let width_prepaint = add_width.clone();
-                let pid_for_add = pid.clone();
-                let add_dropdown =
-                    Button::new(SharedString::from(format!("project-agent-add-{}", pid)))
-                        .outline()
-                        .small()
-                        .icon(IconName::Plus)
-                        .label(tr.project_add_agent)
-                        .dropdown_menu_with_anchor(Anchor::TopLeft, move |menu, _, _| {
-                            let width = add_width.get();
-                            let menu = if width > px(0.) {
-                                menu.min_w(width).max_w(width)
-                            } else {
-                                menu.min_w(px(180.))
-                            };
-                            if available_agents.is_empty() {
-                                return menu.item(
-                                    PopupMenuItem::new(tr.project_all_agents_added).disabled(true),
-                                );
-                            }
-                            available_agents.iter().fold(menu, |menu, agent| {
-                                let agent = agent.clone();
-                                let app = app.clone();
-                                let pid = pid_for_add.clone();
-                                let icon = if agent.is_proxy() {
-                                    IconName::Network
-                                } else {
-                                    IconName::Bot
-                                };
-                                let label = display_agent_name(&agent, tr);
-                                menu.item(
-                                    PopupMenuItem::new(label)
-                                        .icon(Icon::new(icon).xsmall())
-                                        .on_click(move |_, _, cx| {
-                                            let aid = agent.id.clone();
-                                            app.update(cx, |this, cx| {
-                                                this.commands
-                                                    .unbounded_send(
-                                                        WorkerCommand::AddProjectAgent {
-                                                            project_id: pid.clone(),
-                                                            agent_id: aid.clone(),
-                                                        },
-                                                    )
-                                                    .ok();
-                                                cx.notify();
-                                            });
-                                        }),
-                                )
-                            })
-                        });
-                let add_control = div()
-                    .on_prepaint(move |bounds, _, _| width_prepaint.set(bounds.size.width))
-                    .child(add_dropdown)
-                    .into_any_element();
-                let mut agents_card = v_flex()
-                    .gap_2()
-                    .p_4()
-                    .rounded(theme.radius_lg)
-                    .bg(theme.colors.list)
-                    .border_1()
-                    .border_color(theme.border)
-                    .shadow_xs()
-                    .child(
-                        h_flex()
-                            .w_full()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(theme.foreground)
-                                    .child(tr.project_agents),
-                            )
-                            .child(add_control),
-                    );
-                if project_agents.is_empty() {
-                    agents_card = agents_card.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(tr.project_no_agents),
-                    );
-                } else {
-                    for agent in project_agents {
-                        let pid_remove = pid.clone();
-                        let aid_remove = agent.id.clone();
-                        let is_proxy = agent.is_proxy();
-                        let accent = if is_proxy {
-                            theme.warning
-                        } else {
-                            theme.primary
-                        };
-                        let icon = if is_proxy {
-                            IconName::Network
-                        } else {
-                            IconName::Bot
-                        };
-                        let kind_label = if is_proxy {
-                            tr.agent_proxy_label
-                        } else {
-                            tr.agent_managed_label
-                        };
-                        let desc = display_agent_desc(&agent, tr);
-                        agents_card = agents_card.child(
-                            h_flex()
-                                .id(SharedString::from(format!(
-                                    "project-agent-row-{}-{}",
-                                    pid, agent.id
-                                )))
-                                .test_support()
-                                .w_full()
-                                .items_center()
-                                .gap_2()
-                                .px_2()
-                                .py_2()
-                                .rounded(theme.radius)
-                                .bg(theme.background)
-                                .border_1()
-                                .border_color(theme.border)
-                                .child(Icon::new(icon).small().text_color(accent))
-                                .child(
-                                    v_flex()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .gap_0p5()
-                                        .child(
-                                            h_flex()
-                                                .items_center()
-                                                .gap_2()
-                                                .child(
-                                                    div()
-                                                        .text_sm()
-                                                        .font_weight(FontWeight::MEDIUM)
-                                                        .text_color(theme.foreground)
-                                                        .text_ellipsis()
-                                                        .child(display_agent_name(&agent, tr)),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .px_2()
-                                                        .py_0p5()
-                                                        .rounded_full()
-                                                        .bg(accent.opacity(0.12))
-                                                        .text_color(accent)
-                                                        .child(kind_label),
-                                                )
-                                                .when(agent.is_builtin, |this| {
-                                                    this.child(
-                                                        div()
-                                                            .text_xs()
-                                                            .px_2()
-                                                            .py_0p5()
-                                                            .rounded_full()
-                                                            .bg(theme.primary.opacity(0.15))
-                                                            .text_color(theme.primary)
-                                                            .child(tr.default_badge),
-                                                    )
-                                                }),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(theme.muted_foreground)
-                                                .text_ellipsis()
-                                                .child(desc),
-                                        ),
-                                )
-                                .child(
-                                    Button::new(SharedString::from(format!(
-                                        "project-agent-remove-{}-{}",
-                                        pid, agent.id
-                                    )))
-                                    .ghost()
-                                    .xsmall()
-                                    .label(tr.project_remove_agent)
-                                    .on_click(cx.listener(move |this, _, _window, cx| {
-                                        this.commands
-                                            .unbounded_send(WorkerCommand::RemoveProjectAgent {
-                                                project_id: pid_remove.clone(),
-                                                agent_id: aid_remove.clone(),
-                                            })
-                                            .ok();
-                                        cx.notify();
-                                    })),
-                                ),
-                        );
-                    }
-                }
-                body = body.child(agents_card);
-
-                // Project threads
-                let mut threads_card = v_flex()
-                    .gap_2()
-                    .p_4()
-                    .rounded(theme.radius_lg)
-                    .bg(theme.colors.list)
-                    .border_1()
-                    .border_color(theme.border)
-                    .shadow_xs()
-                    .child(
-                        div()
-                            .text_sm()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.foreground)
-                            .child(tr.project_threads),
-                    );
-                let threads: Vec<ThreadSummary> = self
-                    .threads
-                    .iter()
-                    .filter(|t| t.project_id.as_deref() == Some(pid.as_str()))
-                    .cloned()
-                    .collect();
-                if threads.is_empty() {
-                    threads_card = threads_card.child(
-                        div()
-                            .text_xs()
-                            .text_color(theme.muted_foreground)
-                            .child(tr.no_conversations),
-                    );
-                } else {
-                    for t in threads {
-                        let tid = t.id.clone();
-                        let title = display_thread_title(&t.title, tr).to_string();
-                        threads_card = threads_card.child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .gap_2()
-                                .px_2()
-                                .py_2()
-                                .rounded(theme.radius)
-                                .bg(theme.background)
-                                .border_1()
-                                .border_color(theme.border)
-                                .child(div().flex_1().min_w_0().text_sm().child(title))
-                                .child(
-                                    Button::new(SharedString::from(format!(
-                                        "project-thread-{}-{}",
-                                        pid, t.id
-                                    )))
-                                    .ghost()
-                                    .xsmall()
-                                    .label(tr.project_remove_thread)
-                                    .on_click(cx.listener(move |this, _, _window, cx| {
-                                        this.commands
-                                            .unbounded_send(WorkerCommand::AssignThreadToProject {
-                                                thread_id: tid.clone(),
-                                                project_id: None,
-                                            })
-                                            .ok();
-                                        cx.notify();
-                                    })),
-                                ),
-                        );
-                    }
-                }
-                body = body.child(threads_card);
+                body = body.child(self.render_project_overview(project.clone(), cx));
+                body = body.child(self.render_project_shared(pid.clone(), cx));
+                body = body.child(self.render_project_agents(project, cx));
+                body = body.child(self.render_project_threads(pid, cx));
             } else if !self.projects.is_empty() {
                 body = body.child(self.empty_state(
                     IconName::Folder,
@@ -7241,7 +8898,6 @@ impl MortenxApp {
                 ));
             }
         }
-
         v_flex()
             .flex_1()
             .min_w_0()
@@ -7553,6 +9209,400 @@ impl MortenxApp {
             .child(
                 div()
                     .id("settings-scroll")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scrollbar()
+                    .child(h_flex().w_full().justify_center().child(body)),
+            )
+            .into_any_element()
+    }
+
+    fn render_pending_approvals(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.pending_approvals.is_empty() {
+            return None;
+        }
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let approvals = self.pending_approvals.clone();
+        let mut panel = v_flex()
+            .gap_2()
+            .p_3()
+            .rounded(theme.radius_lg)
+            .bg(theme.warning.opacity(0.08))
+            .border_1()
+            .border_color(theme.warning)
+            .child(
+                h_flex()
+                    .w_full()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                Icon::new(IconName::CircleAlert)
+                                    .small()
+                                    .text_color(theme.warning),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.foreground)
+                                    .child(tf(tr.approval_queue, &[&approvals.len().to_string()])),
+                            ),
+                    )
+                    .child(
+                        Button::new("approve-all")
+                            .primary()
+                            .small()
+                            .icon(IconName::Check)
+                            .label(tr.approve_all)
+                            .on_click(
+                                cx.listener(|this, _, _window, cx| this.approve_all_approvals(cx)),
+                            ),
+                    ),
+            );
+        for approval in approvals {
+            let approve_id = approval.approval_id.clone();
+            let deny_id = approval.approval_id.clone();
+            panel =
+                panel.child(
+                    v_flex()
+                        .gap_1()
+                        .p_2()
+                        .rounded(theme.radius)
+                        .bg(theme.colors.list)
+                        .border_1()
+                        .border_color(theme.border)
+                        .child(
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    v_flex()
+                                        .gap_0p5()
+                                        .min_w_0()
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .text_color(theme.foreground)
+                                                .child(tf(tr.approval_tool, &[&approval.tool])),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_family(theme.mono_font_family.clone())
+                                                .text_color(theme.muted_foreground)
+                                                .child(approval.arguments.clone()),
+                                        ),
+                                )
+                                .child(
+                                    h_flex()
+                                        .items_center()
+                                        .gap_1()
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "approve-{}",
+                                                approval.approval_id
+                                            )))
+                                            .primary()
+                                            .xsmall()
+                                            .label(tr.approve)
+                                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                                this.resolve_approval(approve_id.clone(), true, cx)
+                                            })),
+                                        )
+                                        .child(
+                                            Button::new(SharedString::from(format!(
+                                                "deny-{}",
+                                                approval.approval_id
+                                            )))
+                                            .outline()
+                                            .xsmall()
+                                            .label(tr.deny)
+                                            .on_click(cx.listener(move |this, _, _window, cx| {
+                                                this.resolve_approval(deny_id.clone(), false, cx)
+                                            })),
+                                        ),
+                                ),
+                        ),
+                );
+        }
+        Some(
+            h_flex()
+                .flex_shrink_0()
+                .justify_center()
+                .px_6()
+                .pt_3()
+                .child(div().w_full().max_w(px(940.)).child(panel))
+                .into_any_element(),
+        )
+    }
+
+    fn render_account_view(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let header = self.page_header(
+            tr.account_title,
+            tr.account_subtitle,
+            IconName::User,
+            div().into_any_element(),
+            cx,
+        );
+        let mut body = v_flex().w_full().max_w(px(760.)).gap_3().p_6();
+        if let Some(banner) = self.render_banner(cx) {
+            body = body.child(banner);
+        }
+        if let Some(user) = self.current_user.clone() {
+            body = body.child(
+                v_flex()
+                    .gap_3()
+                    .p_5()
+                    .rounded(theme.radius_lg)
+                    .bg(theme.colors.list)
+                    .border_1()
+                    .border_color(theme.border)
+                    .shadow_xs()
+                    .child(
+                        h_flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .size(px(44.))
+                                    .rounded_full()
+                                    .bg(theme.primary)
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .child(
+                                        Icon::new(IconName::User)
+                                            .text_color(theme.primary_foreground),
+                                    ),
+                            )
+                            .child(
+                                v_flex()
+                                    .gap_0p5()
+                                    .min_w_0()
+                                    .child(
+                                        div()
+                                            .text_base()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(theme.foreground)
+                                            .child(user.display_name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_xs()
+                                            .text_color(theme.muted_foreground)
+                                            .child(format!("@{} · {}", user.username, user.email)),
+                                    ),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(theme.muted_foreground)
+                            .child(tf(tr.auth_logged_in_as, &[&user.username])),
+                    )
+                    .child(
+                        h_flex().justify_end().child(
+                            Button::new("logout")
+                                .outline()
+                                .small()
+                                .label(tr.auth_logout)
+                                .on_click(cx.listener(|this, _, _window, cx| this.logout(cx))),
+                        ),
+                    ),
+            );
+        } else {
+            let is_register = self.auth_mode == AuthMode::Register;
+            let mut form = v_flex()
+                .gap_3()
+                .p_5()
+                .rounded(theme.radius_lg)
+                .bg(theme.colors.list)
+                .border_1()
+                .border_color(theme.border)
+                .shadow_xs()
+                .child(
+                    h_flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            Button::new("auth-tab-login")
+                                .small()
+                                .when(!is_register, |b| b.primary())
+                                .when(is_register, |b| b.ghost())
+                                .label(tr.auth_login)
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.auth_mode = AuthMode::Login;
+                                    this.error_banner = None;
+                                    cx.notify();
+                                })),
+                        )
+                        .child(
+                            Button::new("auth-tab-register")
+                                .small()
+                                .when(is_register, |b| b.primary())
+                                .when(!is_register, |b| b.ghost())
+                                .label(tr.auth_register)
+                                .on_click(cx.listener(|this, _, _window, cx| {
+                                    this.auth_mode = AuthMode::Register;
+                                    this.error_banner = None;
+                                    cx.notify();
+                                })),
+                        ),
+                );
+            if is_register {
+                form = form
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(tr.auth_username),
+                            )
+                            .child(
+                                Input::new(&self.auth_identifier_input)
+                                    .id("auth-username-input")
+                                    .small(),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(tr.auth_email),
+                            )
+                            .child(
+                                Input::new(&self.auth_email_input)
+                                    .id("auth-email-input")
+                                    .small(),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(tr.auth_password),
+                            )
+                            .child(
+                                Input::new(&self.auth_password_input)
+                                    .id("auth-password-input")
+                                    .small(),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(tr.auth_display_name),
+                            )
+                            .child(
+                                Input::new(&self.auth_display_name_input)
+                                    .id("auth-display-name-input")
+                                    .small(),
+                            ),
+                    );
+            } else {
+                form = form
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(tr.auth_username),
+                            )
+                            .child(
+                                Input::new(&self.auth_identifier_input)
+                                    .id("auth-identifier-input")
+                                    .small(),
+                            ),
+                    )
+                    .child(
+                        v_flex()
+                            .gap_1()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(theme.muted_foreground)
+                                    .child(tr.auth_password),
+                            )
+                            .child(
+                                Input::new(&self.auth_password_input)
+                                    .id("auth-password-input")
+                                    .small(),
+                            ),
+                    );
+            }
+            form = form.child(
+                h_flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(
+                        Button::new("auth-switch-mode")
+                            .ghost()
+                            .xsmall()
+                            .label(if is_register {
+                                tr.auth_switch_login
+                            } else {
+                                tr.auth_switch_register
+                            })
+                            .on_click(cx.listener(|this, _, _window, cx| {
+                                this.auth_mode = if this.auth_mode == AuthMode::Register {
+                                    AuthMode::Login
+                                } else {
+                                    AuthMode::Register
+                                };
+                                this.error_banner = None;
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        Button::new("auth-submit")
+                            .primary()
+                            .small()
+                            .label(if is_register {
+                                tr.auth_register_action
+                            } else {
+                                tr.auth_login_action
+                            })
+                            .on_click(
+                                cx.listener(|this, _, window, cx| this.submit_auth(window, cx)),
+                            ),
+                    ),
+            );
+            body = body.child(form);
+        }
+        v_flex()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .child(header)
+            .child(
+                div()
+                    .id("account-scroll")
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scrollbar()
@@ -8499,6 +10549,7 @@ impl MortenxApp {
             SidebarView::Projects => self.render_projects_view(cx),
             SidebarView::Settings => self.render_settings_view(cx),
             SidebarView::Infrastructure => self.render_infrastructure_view(cx),
+            SidebarView::Account => self.render_account_view(cx),
         }
     }
 
@@ -8591,6 +10642,7 @@ fn status_text(tr: &Messages, status: &str) -> &'static str {
         "starting" => tr.status_starting,
         "running" => tr.status_running,
         "cancelling" => tr.status_cancelling,
+        "paused" => tr.run_paused,
         "success" => tr.status_success,
         "error" => tr.status_error,
         "cancelled" => tr.status_cancelled,
@@ -9030,6 +11082,11 @@ mod tests {
                     endpoint: String::new(),
                     remote_agent: String::new(),
                     api_key: String::new(),
+                    protocol: String::new(),
+                    command: String::new(),
+                    args: Vec::new(),
+                    skills: Vec::new(),
+                    knowledge_bases: Vec::new(),
                     is_builtin: true,
                     created_at: "2026-01-01T00:00:00Z".into(),
                     updated_at: "2026-01-01T00:00:00Z".into(),
@@ -9128,7 +11185,8 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("nav-Agents").is_none());
             assert!(window.try_find("nav-Skills").is_some());
-            assert!(window.try_find("nav-Memory").is_some());
+            assert!(window.try_find("nav-Knowledge").is_some());
+            assert!(window.try_find("nav-Memory").is_none());
             assert!(window.try_find("nav-Mcp").is_some());
             assert!(window.try_find("nav-Tasks").is_some());
             assert!(window.try_find("nav-Stats").is_some());
@@ -9151,6 +11209,7 @@ mod tests {
             assert!(window.try_find("refresh-agents").is_some());
             assert!(window.try_find("agent-tab-agents").is_some());
             assert!(window.try_find("agent-tab-skills").is_some());
+            assert!(window.try_find("agent-tab-knowledge").is_some());
             assert!(window.try_find("agent-tab-memory").is_some());
             assert!(window.try_find("agent-tab-mcp").is_some());
             assert!(window.try_find("agent-tab-sessions").is_some());
@@ -9185,9 +11244,16 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("new-skill").is_some());
             assert!(window.try_find("refresh-skills").is_some());
+            assert!(window.try_find("agent-tab-knowledge").is_some());
             assert!(window.try_find("agent-tab-memory").is_some());
             assert!(window.try_find("agent-tab-mcp").is_some());
             assert!(window.try_find("agent-tab-sessions").is_some());
+
+            window.click("agent-tab-knowledge", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("new-knowledge-base").is_some());
+            assert!(window.try_find("refresh-knowledge-bases").is_some());
+            assert!(window.try_find("new-skill").is_none());
 
             window.click("agent-tab-memory", cx);
             window.render_frame(cx);
@@ -9209,23 +11275,19 @@ mod tests {
             assert!(window.try_find("new-project").is_some());
             assert!(window.try_find("create-project").is_some());
             assert!(window.try_find("nav-Settings").is_none());
-
             app.update(cx, |this, cx| this.switch_plane(NavPlane::Control, cx));
             window.render_frame(cx);
             window.click("nav-Settings", cx);
             window.render_frame(cx);
             assert!(window.try_find("settings-theme").is_none());
             assert!(window.try_find("settings-language").is_none());
-
             window.click("nav-Tasks", cx);
             window.render_frame(cx);
             assert!(window.try_find("refresh-tasks").is_some());
             assert!(window.try_find("new-task").is_some());
-
             window.click("nav-Stats", cx);
             window.render_frame(cx);
             assert!(window.try_find("refresh-stats").is_some());
-
             app.update(cx, |this, cx| this.switch_plane(NavPlane::Data, cx));
             window.render_frame(cx);
             window.click("nav-Search", cx);
@@ -9262,7 +11324,6 @@ mod tests {
             assert!(window.try_find("nav-icon-Search").is_some());
         })
         .unwrap();
-
         // Fill composer programmatically then click Send; the UI emits a worker command.
         cx.update_window(AnyWindowHandle::from(handle), |_, window, cx| {
             app.update(cx, |app, cx| {
@@ -9438,7 +11499,6 @@ mod tests {
         assert!(state.3);
         assert!(state.4 > 0);
         assert!(!state.5);
-
         // Re-render after completion to assert the final chat UI stays healthy.
         cx.update_window(AnyWindowHandle::from(handle), |_, window, cx| {
             window.render_frame(cx);
@@ -9483,7 +11543,6 @@ mod tests {
                 .read(cx)
                 .expanded_chat_messages
                 .contains("assistant_step"));
-
             // Context tab shows all role categories and messages newest-first.
             window.click("tab-context", cx);
             window.render_frame(cx);
@@ -9517,7 +11576,6 @@ mod tests {
             window.render_frame(cx);
             let collapsed_again = app.read(cx).expanded_context_messages.contains("ctx_long");
             assert!(!collapsed_again);
-
             // Thread actions are folded into a dropdown menu.
             assert!(window.try_find("thread-actions").is_some());
             assert!(window.try_find("rename-thread").is_none());
@@ -9787,6 +11845,11 @@ mod tests {
                     endpoint: String::new(),
                     remote_agent: String::new(),
                     api_key: String::new(),
+                    protocol: String::new(),
+                    command: String::new(),
+                    args: Vec::new(),
+                    skills: Vec::new(),
+                    knowledge_bases: Vec::new(),
                     is_builtin: false,
                     created_at: "2026-01-01T00:00:00Z".into(),
                     updated_at: "2026-01-01T00:00:00Z".into(),

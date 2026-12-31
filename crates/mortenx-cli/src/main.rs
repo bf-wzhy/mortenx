@@ -1081,6 +1081,8 @@ async fn cmd_skills(env: &Env, command: SkillsCommand) -> Result<ExitCode> {
                 description,
                 body,
                 allowed_tools: vec![],
+                license: None,
+                compatibility: None,
                 metadata: json!({}),
                 path: None,
             };

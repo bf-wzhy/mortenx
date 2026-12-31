@@ -2,17 +2,20 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use mortenx_core::config::{SubagentsConfig, ToolsConfig};
-use mortenx_core::{Message, MortenxError, Result, RunStatus, ToolCall, ToolDefinition, Usage};
+use mortenx_core::{
+    new_id, Message, MortenxError, Result, Role, RunStatus, ToolCall, ToolDefinition, Usage,
+};
 use mortenx_llm::ModelProvider;
 use serde_json::json;
 use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 
 use crate::agent::{run_context, visible_messages, Agent, AgentSettings};
-use crate::events::NoopSink;
-use crate::middleware::MiddlewareChain;
+use crate::events::EventSink;
+use crate::events::{AgentEvent, NoopSink};
+use crate::middleware::{MiddlewareChain, RunGate};
 use crate::sandbox::Workspace;
-use crate::tools::{string_arg, Tool, ToolContext, ToolRegistry};
+use crate::tools::{string_arg, ApprovalCallback, Tool, ToolContext, ToolRegistry};
 
 pub const SUBAGENT_SYSTEM_PROMPT: &str = r#"You are a focused sub-agent working on a delegated task.
 Complete the task using the available tools, then return a concise final report.
@@ -38,6 +41,8 @@ pub struct SubagentRunner {
     max_output_tokens: u32,
     middlewares: MiddlewareChain,
     semaphore: Arc<Semaphore>,
+    inherit_context: bool,
+    max_context_messages: usize,
 }
 
 impl SubagentRunner {
@@ -59,10 +64,24 @@ impl SubagentRunner {
             max_output_tokens: 4096,
             middlewares,
             semaphore: Arc::new(Semaphore::new(subagents_cfg.max_concurrent.max(1))),
+            inherit_context: subagents_cfg.inherit_context,
+            max_context_messages: subagents_cfg.max_context_messages.max(1),
         }
     }
 
     pub async fn run(&self, prompt: &str, cancel: CancellationToken) -> SubagentOutcome {
+        self.run_delegated(prompt, cancel, None, None, None).await
+    }
+
+    /// Run a delegated sub-agent with an isolated copy of parent context.
+    pub async fn run_delegated(
+        &self,
+        prompt: &str,
+        cancel: CancellationToken,
+        parent_context: Option<&[Message]>,
+        approver: Option<Arc<dyn ApprovalCallback>>,
+        gate: Option<Arc<dyn RunGate>>,
+    ) -> SubagentOutcome {
         let permit = tokio::select! {
             _ = cancel.cancelled() => {
                 return SubagentOutcome {
@@ -111,8 +130,27 @@ impl SubagentRunner {
         )
         .with_middlewares(self.middlewares.clone());
 
-        let ctx = run_context("subagent", "subagent", Arc::new(NoopSink), cancel);
-        let outcome = agent.run(vec![Message::user(prompt)], ctx).await;
+        let mut initial_messages = Vec::new();
+        if self.inherit_context {
+            if let Some(parent) = parent_context {
+                let mut inherited: Vec<Message> = parent
+                    .iter()
+                    .filter(|m| m.role != Role::System && !m.hidden)
+                    .cloned()
+                    .collect();
+                let keep = self.max_context_messages;
+                if inherited.len() > keep {
+                    inherited.drain(0..inherited.len() - keep);
+                }
+                initial_messages.extend(inherited);
+            }
+        }
+        initial_messages.push(Message::user(prompt));
+
+        let mut ctx = run_context("subagent", "subagent", Arc::new(NoopSink), cancel);
+        ctx.approver = approver;
+        ctx.gate = gate;
+        let outcome = agent.run(initial_messages, ctx).await;
         let text = outcome
             .messages
             .iter()
@@ -169,7 +207,52 @@ impl Tool for SubagentTool {
         if prompt.trim().is_empty() {
             return Err(MortenxError::Tool("task prompt must not be empty".into()));
         }
-        let outcome = self.runner.run(&prompt, ctx.cancel.clone()).await;
+        let subagent_id = new_id("sub");
+        let description = string_arg(&call.arguments, "description")
+            .unwrap_or_else(|_| prompt.chars().take(80).collect());
+        emit_subagent_event(
+            ctx.sink.as_ref(),
+            "subagent_started",
+            json!({
+                "subagent_id": subagent_id.clone(),
+                "parent_thread_id": ctx.thread_id,
+                "parent_run_id": ctx.run_id,
+                "tool_call_id": call.id.clone(),
+                "description": description.clone(),
+                "task": prompt.clone(),
+                "status": "running",
+                "started_at": mortenx_core::now_rfc3339(),
+            }),
+        );
+        let outcome = self
+            .runner
+            .run_delegated(
+                &prompt,
+                ctx.cancel.clone(),
+                ctx.parent_context.as_deref().map(|v| v.as_slice()),
+                ctx.approver.clone(),
+                ctx.run_gate.clone(),
+            )
+            .await;
+        let completed_status = outcome.status.as_str().to_string();
+        let error_text = outcome.error.clone();
+        emit_subagent_event(
+            ctx.sink.as_ref(),
+            "subagent_completed",
+            json!({
+                "subagent_id": subagent_id.clone(),
+                "parent_thread_id": ctx.thread_id,
+                "parent_run_id": ctx.run_id,
+                "tool_call_id": call.id.clone(),
+                "description": description.clone(),
+                "status": completed_status,
+                "report": outcome.text.clone(),
+                "error": error_text.clone(),
+                "usage": outcome.usage,
+                "reclaimed": true,
+                "finished_at": mortenx_core::now_rfc3339(),
+            }),
+        );
         if outcome.status == RunStatus::Success {
             Ok(format!(
                 "sub-agent ({}) finished:\n{}",
@@ -183,6 +266,15 @@ impl Tool for SubagentTool {
                 outcome.error.unwrap_or_else(|| "unknown error".into())
             )))
         }
+    }
+}
+
+fn emit_subagent_event(sink: Option<&Arc<dyn EventSink>>, name: &str, data: serde_json::Value) {
+    if let Some(sink) = sink {
+        sink.emit(AgentEvent::Custom {
+            name: name.to_string(),
+            data,
+        });
     }
 }
 
@@ -278,5 +370,100 @@ mod tests {
             .await;
         assert!(r.is_error);
         assert!(r.content.contains("unknown tool"));
+    }
+
+    #[tokio::test]
+    async fn delegated_subagent_inherits_isolated_parent_context() {
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Arc::new(Workspace::new(dir.path()).unwrap());
+        let provider = Arc::new(MockProvider::new("mock-1"));
+        provider.push_text("child report");
+        let base = Arc::new(ToolRegistry::with_builtins());
+        let cfg = SubagentsConfig {
+            max_concurrent: 2,
+            max_turns: 5,
+            inherit_context: true,
+            max_context_messages: 10,
+            ..Default::default()
+        };
+        let tools_cfg = ToolsConfig::default();
+        let chain = MiddlewareChain::default_chain(&tools_cfg, &LoopDetectionConfig::default());
+        let r = SubagentRunner::new(
+            provider.clone(),
+            base,
+            ws,
+            "mock-1",
+            &cfg,
+            &tools_cfg,
+            chain,
+        );
+        let parent = vec![
+            Message::system("parent system"),
+            Message::user("parent question"),
+            Message::assistant("parent answer"),
+        ];
+        let out = r
+            .run_delegated(
+                "delegated task",
+                CancellationToken::new(),
+                Some(&parent),
+                None,
+                None,
+            )
+            .await;
+        assert_eq!(out.status, RunStatus::Success);
+        let reqs = provider.recorded_requests();
+        assert_eq!(reqs.len(), 1);
+        let texts: Vec<String> = reqs[0].messages.iter().map(|m| m.text()).collect();
+        assert!(texts.iter().any(|t| t == "parent question"));
+        assert!(texts.iter().any(|t| t == "parent answer"));
+        assert!(texts.iter().any(|t| t == "delegated task"));
+        assert!(!texts.iter().any(|t| t == "parent system"));
+        // Isolated: parent vector was not mutated.
+        assert_eq!(parent.len(), 3);
+    }
+
+    #[tokio::test]
+    async fn task_tool_emits_subagent_lifecycle_events_with_shared_workspace() {
+        use crate::events::{AgentEvent, CollectingSink};
+        let dir = tempfile::tempdir().unwrap();
+        let ws = Arc::new(Workspace::new(dir.path()).unwrap());
+        let provider = Arc::new(MockProvider::new("mock-1"));
+        provider.push_text("child done");
+        let base = ToolRegistry::with_builtins();
+        let run = runner(provider.clone(), ws.clone());
+        let reg = registry_with_subagents(&base, run);
+        let sink = Arc::new(CollectingSink::new());
+        let mut ctx = ToolContext::new(ws.clone(), "thread_parent", "run_parent");
+        ctx.sink = Some(sink.clone());
+        ctx.parent_context = Some(Arc::new(vec![Message::user("parent context")]));
+        let result = reg
+            .execute(
+                &ToolCall::new("1", "task", json!({"prompt": "do child work"})),
+                &ctx,
+            )
+            .await;
+        assert!(!result.is_error, "{}", result.content);
+        let events = sink.events();
+        let started = events.iter().find_map(|e| match e {
+            AgentEvent::Custom { name, data } if name == "subagent_started" => Some(data),
+            _ => None,
+        });
+        let completed = events.iter().find_map(|e| match e {
+            AgentEvent::Custom { name, data } if name == "subagent_completed" => Some(data),
+            _ => None,
+        });
+        let started = started.expect("subagent_started event");
+        let completed = completed.expect("subagent_completed event");
+        let id = started["subagent_id"].as_str().unwrap();
+        assert_eq!(completed["subagent_id"].as_str().unwrap(), id);
+        assert_eq!(completed["status"], "success");
+        assert_eq!(completed["reclaimed"], true);
+        assert_eq!(started["parent_thread_id"], "thread_parent");
+        let reqs = provider.recorded_requests();
+        assert!(reqs[0]
+            .messages
+            .iter()
+            .any(|m| m.text() == "parent context"));
     }
 }

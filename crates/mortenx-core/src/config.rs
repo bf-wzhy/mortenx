@@ -38,6 +38,7 @@ pub struct AppConfig {
     pub token_budget: TokenBudgetConfig,
     pub storage: StorageConfig,
     pub mcp: McpAppConfig,
+    pub acp: AcpConfig,
     pub scheduler: SchedulerConfig,
     pub projects: ProjectsConfig,
     pub auth: AuthConfig,
@@ -62,6 +63,7 @@ impl Default for AppConfig {
             token_budget: TokenBudgetConfig::default(),
             storage: StorageConfig::default(),
             mcp: McpAppConfig::default(),
+            acp: AcpConfig::default(),
             scheduler: SchedulerConfig::default(),
             projects: ProjectsConfig::default(),
             auth: AuthConfig::default(),
@@ -167,6 +169,10 @@ pub struct ToolsConfig {
     pub shell_allowlist: Vec<String>,
     pub approval_mode: ApprovalMode,
     pub approval_rules: Vec<ApprovalRule>,
+    /// Per-tool permission policies evaluated before execution. Supports the
+    /// tool name or `*` for all tools. First matching rule wins; unmatched
+    /// calls fall back to `approval_mode`.
+    pub tool_permissions: Vec<ToolPermissionRule>,
     pub max_result_bytes: usize,
     pub max_concurrent: usize,
 }
@@ -179,6 +185,7 @@ impl Default for ToolsConfig {
             shell_allowlist: Vec::new(),
             approval_mode: ApprovalMode::Auto,
             approval_rules: Vec::new(),
+            tool_permissions: Vec::new(),
             max_result_bytes: 16384,
             max_concurrent: 4,
         }
@@ -195,6 +202,24 @@ pub enum ApprovalMode {
     Always,
     /// Dangerous tools are always denied.
     Never,
+}
+
+/// Permission action for a tool permission rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ToolPermissionAction {
+    #[default]
+    Allow,
+    Ask,
+    Deny,
+}
+
+/// Per-tool permission policy (allow / ask / deny).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ToolPermissionRule {
+    /// Exact tool name or `*` for all tools.
+    pub tool: String,
+    pub action: ToolPermissionAction,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -273,6 +298,9 @@ pub struct SubagentsConfig {
     pub max_concurrent: usize,
     pub max_turns: u32,
     pub max_depth: u32,
+    /// Clone recent parent conversation context into each sub-agent (isolated copy).
+    pub inherit_context: bool,
+    pub max_context_messages: usize,
 }
 
 impl Default for SubagentsConfig {
@@ -282,6 +310,8 @@ impl Default for SubagentsConfig {
             max_concurrent: 3,
             max_turns: 20,
             max_depth: 2,
+            inherit_context: true,
+            max_context_messages: 20,
         }
     }
 }
@@ -362,6 +392,36 @@ impl Default for StorageConfig {
             path: ".mortenx/mortenx.db".into(),
         }
     }
+}
+
+/// ACP (Agent Client Protocol) local agent CLI configuration.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AcpConfig {
+    pub enabled: bool,
+    /// Additional local ACP CLI definitions to consider during discovery.
+    pub agents: Vec<AcpAgentConfig>,
+}
+
+impl Default for AcpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            agents: Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AcpAgentConfig {
+    pub name: String,
+    pub command: String,
+    #[serde(default)]
+    pub args: Vec<String>,
+    #[serde(default)]
+    pub env: HashMap<String, String>,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

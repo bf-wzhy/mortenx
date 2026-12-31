@@ -7,19 +7,21 @@ use dashmap::DashMap;
 use mortenx_core::config::ModelConfig;
 use mortenx_core::event::EventCategory;
 use mortenx_core::{
-    AppConfig, Message, MortenxError, Result, Role, RunEvent, RunStatus, StreamFrame,
+    AppConfig, Message, MortenxError, Result, Role, RunEvent, RunStatus, StreamFrame, ToolCall,
 };
 use mortenx_core::{ToolResult, Usage};
 use mortenx_harness::events::{AgentEvent, EventSink};
+use mortenx_harness::tools::ApprovalCallback;
 use mortenx_harness::{run_context, Agent, RunContext, Workspace};
 use mortenx_llm::{create_provider, ModelProvider};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use tokio::sync::broadcast;
+use tokio::sync::{broadcast, oneshot};
 use tokio_util::sync::CancellationToken;
 
+use crate::approval::{PendingApproval, RunControl};
 use crate::paths::RuntimePaths;
-use crate::store::{NewThread, Project, RunRecord, SqliteStore, ThreadRecord};
+use crate::store::{AgentRecord, NewThread, Project, RunRecord, SqliteStore, ThreadRecord};
 
 /// Factory used to create model providers (injectable for tests).
 pub type ProviderFactory =
@@ -266,7 +268,9 @@ pub struct RunManager {
     config: Arc<AppConfig>,
     paths: RuntimePaths,
     provider_factory: ProviderFactory,
-    active: DashMap<String, CancellationToken>,
+    active: DashMap<String, Arc<RunControl>>,
+    pending_approvals: DashMap<String, PendingApproval>,
+    approval_waiters: DashMap<String, oneshot::Sender<bool>>,
     tx: broadcast::Sender<StreamFrameEnvelope>,
 }
 
@@ -285,6 +289,8 @@ impl RunManager {
             paths,
             provider_factory: default_provider_factory(),
             active: DashMap::new(),
+            pending_approvals: DashMap::new(),
+            approval_waiters: DashMap::new(),
             tx,
         })
     }
@@ -417,6 +423,11 @@ impl RunManager {
             .get("thinking_enabled")
             .and_then(|v| v.as_bool())
             .unwrap_or(false);
+        let agent_id = config
+            .configurable
+            .get("agent_id")
+            .and_then(|v| v.as_str())
+            .map(String::from);
 
         // Idempotency: reuse existing run (conflict when input differs).
         if let Some(key) = idempotency_key {
@@ -465,8 +476,8 @@ impl RunManager {
             idempotency_key,
         )?;
 
-        let token = CancellationToken::new();
-        self.active.insert(run.id.clone(), token.clone());
+        let control = Arc::new(RunControl::new(CancellationToken::new()));
+        self.active.insert(run.id.clone(), control.clone());
         let manager = Arc::clone(self);
         let run_id = run.id.clone();
         let thread_id_owned = thread_id.to_string();
@@ -481,7 +492,8 @@ impl RunManager {
                     plan_mode,
                     thinking,
                     recursion_limit,
-                    token,
+                    agent_id,
+                    control,
                 )
                 .await;
         });
@@ -560,7 +572,8 @@ impl RunManager {
         plan_mode: bool,
         thinking: bool,
         recursion_limit: Option<u32>,
-        token: CancellationToken,
+        agent_id: Option<String>,
+        control: Arc<RunControl>,
     ) {
         let this = Arc::clone(&self);
         let result = this
@@ -572,11 +585,11 @@ impl RunManager {
                 plan_mode,
                 thinking,
                 recursion_limit,
-                token.clone(),
+                agent_id.as_deref(),
+                &control,
             )
             .await;
         self.active.remove(&run_id);
-        let _ = &token;
         if let Err(e) = result {
             tracing::warn!(run_id = %run_id, error = %e, "run failed to execute");
             let _ = self.publish_event(
@@ -611,7 +624,8 @@ impl RunManager {
         plan_mode: bool,
         thinking: bool,
         recursion_limit: Option<u32>,
-        token: CancellationToken,
+        agent_id: Option<&str>,
+        control: &Arc<RunControl>,
     ) -> Result<()> {
         self.store.mark_run_running(run_id)?;
         self.publish_event(
@@ -633,6 +647,22 @@ impl RunManager {
                 workspace_dir = project_ws;
             }
         }
+        let agent_record = agent_id.and_then(|id| self.store.get_agent(id).ok());
+        if let Some(record) = &agent_record {
+            if is_acp_proxy_agent(record) {
+                return self
+                    .execute_acp_run(
+                        run_id,
+                        thread_id,
+                        &input_messages,
+                        record,
+                        &workspace_dir,
+                        control,
+                    )
+                    .await;
+            }
+        }
+
         let workspace = Arc::new(
             Workspace::new(&workspace_dir)?.with_allow_symlinks(self.config.sandbox.allow_symlinks),
         );
@@ -652,6 +682,27 @@ impl RunManager {
             Some(model_name),
             Some(plan_mode),
         );
+        if let Some(record) = &agent_record {
+            if let Some(names) = record.config.get("skills").and_then(|v| v.as_array()) {
+                agent.selected_skills = Some(
+                    names
+                        .iter()
+                        .filter_map(|v| v.as_str().map(String::from))
+                        .collect(),
+                );
+            }
+            if let Some(prompt) = record
+                .config
+                .get("system_prompt")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.trim().is_empty())
+            {
+                agent.settings.system_prompt = prompt.to_string();
+            }
+            if let Some(turns) = record.config.get("max_turns").and_then(|v| v.as_u64()) {
+                agent.settings.max_turns = turns.clamp(1, 200) as u32;
+            }
+        }
         let mcp_tools = agent.register_mcp_servers(&self.config.mcp).await;
         if !mcp_tools.is_empty() {
             self.publish_event(
@@ -685,8 +736,15 @@ impl RunManager {
                 thread_id: thread_id.to_string(),
                 run_id: run_id.to_string(),
             }),
-            token.clone(),
+            control.token().clone(),
         );
+        ctx.gate = Some(control.clone() as Arc<dyn mortenx_harness::RunGate>);
+        ctx.approver = Some(Arc::new(RunApprovalCallback {
+            manager: self.clone(),
+            thread_id: thread_id.to_string(),
+            run_id: run_id.to_string(),
+            control: control.clone(),
+        }));
         // `ctx.model_name` is the upstream wire model id resolved by AgentSettings;
         // the local `models[].name` stays in the run record as `model_name`.
         ctx.model_name = agent.settings.model_name.clone();
@@ -697,6 +755,25 @@ impl RunManager {
         }
         if let Some(section) = project_section {
             ctx.dynamic_sections.push(section);
+        }
+        if let Some(record) = &agent_record {
+            if let Some(ids) = record
+                .config
+                .get("knowledge_bases")
+                .and_then(|v| v.as_array())
+            {
+                let selected: Vec<String> = ids
+                    .iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect();
+                let store = mortenx_harness::KnowledgeBaseStore::from_project_root(
+                    self.paths.project_root(),
+                );
+                let section = store.context_section(&selected, 4000, 24_000);
+                if !section.is_empty() {
+                    ctx.dynamic_sections.push(section);
+                }
+            }
         }
         let last_user = history
             .iter()
@@ -755,14 +832,333 @@ impl RunManager {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
+    async fn execute_acp_run(
+        self: Arc<Self>,
+        run_id: &str,
+        thread_id: &str,
+        input_messages: &[Message],
+        record: &AgentRecord,
+        workspace_dir: &Path,
+        control: &Arc<RunControl>,
+    ) -> Result<()> {
+        let cfg = &record.config;
+        let command = cfg
+            .get("command")
+            .and_then(|v| v.as_str())
+            .or_else(|| cfg.get("acp_command").and_then(|v| v.as_str()))
+            .unwrap_or("")
+            .to_string();
+        if command.trim().is_empty() {
+            return Err(MortenxError::InvalidInput(
+                "ACP proxy agent requires config.command".into(),
+            ));
+        }
+        let args: Vec<String> = cfg
+            .get("args")
+            .and_then(|v| v.as_array())
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str().map(String::from))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let env: HashMap<String, String> = cfg
+            .get("env")
+            .and_then(|v| v.as_object())
+            .map(|map| {
+                map.iter()
+                    .filter_map(|(k, v)| v.as_str().map(|s| (k.clone(), s.to_string())))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let spec = mortenx_harness::acp::AcpAgentSpec {
+            name: record.name.clone(),
+            command: command.clone(),
+            args,
+            env,
+        };
+        let prompt = input_messages
+            .iter()
+            .rev()
+            .find(|m| m.role == Role::User)
+            .map(|m| m.text())
+            .unwrap_or_default();
+        if prompt.trim().is_empty() {
+            return Err(MortenxError::InvalidInput(
+                "ACP prompt must not be empty".into(),
+            ));
+        }
+        let _ = self.publish_event(
+            thread_id,
+            run_id,
+            "custom.acp_start",
+            EventCategory::Trace,
+            json!({
+                "name": "acp_start",
+                "data": {"agent_id": record.id, "agent": record.name, "command": command}
+            }),
+            json!({}),
+        );
+        let agent_name = record.name.clone();
+        let agent_id = record.id.clone();
+        let result = async {
+            let client =
+                mortenx_harness::acp::AcpClient::connect(&spec, Some(workspace_dir)).await?;
+            let session_id = client.new_session(workspace_dir).await?;
+            let manager = self.clone();
+            let tid = thread_id.to_string();
+            let rid = run_id.to_string();
+            let agent_name_for_delta = agent_name.clone();
+            let prompt_result = tokio::select! {
+                _ = control.token().cancelled() => {
+                    let _ = client.cancel(&session_id).await;
+                    return Err(MortenxError::Cancelled("run cancelled".into()));
+                }
+                res = client.prompt_with_updates(&session_id, &prompt, move |update| {
+                    if update.get("sessionUpdate").and_then(|v| v.as_str()) == Some("agent_message_chunk") {
+                        if let Some(delta) = update
+                            .get("content")
+                            .and_then(|c| c.get("text"))
+                            .and_then(|v| v.as_str())
+                        {
+                            let _ = manager.publish_event(
+                                &tid,
+                                &rid,
+                                "message.delta",
+                                EventCategory::Message,
+                                json!({"delta": delta, "metadata": {"acp": true, "agent": agent_name_for_delta}}),
+                                json!({}),
+                            );
+                        }
+                    }
+                }) => res,
+            }?;
+            Ok::<(String, mortenx_harness::AcpPromptResult), MortenxError>((session_id, prompt_result))
+        }
+        .await;
+
+        match result {
+            Ok((session_id, prompt_result)) => {
+                let mut history: Vec<Message> = match self.store.latest_checkpoint(thread_id)? {
+                    Some(cp) => cp
+                        .state
+                        .get("messages")
+                        .cloned()
+                        .and_then(|v| serde_json::from_value::<Vec<Message>>(v).ok())
+                        .unwrap_or_default(),
+                    None => Vec::new(),
+                };
+                history.extend(input_messages.iter().cloned());
+                let assistant = Message::assistant(prompt_result.text.clone());
+                history.push(assistant.clone());
+                let usage: Usage = prompt_result
+                    .usage
+                    .clone()
+                    .and_then(|u| serde_json::from_value(u).ok())
+                    .unwrap_or_default();
+                let _ = self.publish_event(
+                    thread_id,
+                    run_id,
+                    "message.assistant",
+                    EventCategory::Message,
+                    json!({"message": assistant, "metadata": {"acp": true, "agent": agent_name, "agent_id": agent_id}}),
+                    json!({}),
+                );
+                let visible: Vec<Message> = history.iter().filter(|m| !m.hidden).cloned().collect();
+                let _ = self.publish_event(
+                    thread_id,
+                    run_id,
+                    "state.values",
+                    EventCategory::Outputs,
+                    json!({"values": {"messages": visible}}),
+                    json!({}),
+                );
+                let state = json!({
+                    "messages": history,
+                    "usage": usage,
+                    "metadata": {
+                        "acp": true,
+                        "agent_id": agent_id,
+                        "agent": agent_name,
+                        "session_id": session_id,
+                        "stop_reason": prompt_result.stop_reason,
+                    }
+                });
+                let checkpoint = self.store.save_checkpoint(thread_id, state)?;
+                self.store.touch_thread(thread_id, None)?;
+                let output = json!({
+                    "messages": history,
+                    "checkpoint_id": checkpoint.checkpoint_id,
+                    "usage": usage,
+                    "agent_id": agent_id,
+                });
+                self.store.finish_run(
+                    run_id,
+                    RunStatus::Success,
+                    Some(&output),
+                    None,
+                    prompt_result.stop_reason.as_deref(),
+                )?;
+                self.publish_event(
+                    thread_id,
+                    run_id,
+                    "run.end",
+                    EventCategory::Trace,
+                    json!({
+                        "status": "success",
+                        "title": Value::Null,
+                        "usage": usage,
+                        "stop_reason": prompt_result.stop_reason,
+                    }),
+                    json!({}),
+                )?;
+                Ok(())
+            }
+            Err(err) => {
+                let status = if matches!(err, MortenxError::Cancelled(_)) {
+                    RunStatus::Cancelled
+                } else {
+                    RunStatus::Error
+                };
+                self.store.finish_run(
+                    run_id,
+                    status,
+                    None,
+                    Some(&err.to_string()),
+                    Some(status.as_str()),
+                )?;
+                let _ = self.publish_event(
+                    thread_id,
+                    run_id,
+                    "run.error",
+                    EventCategory::Error,
+                    json!({"name": "AcpError", "message": err.to_string()}),
+                    json!({}),
+                );
+                let _ = self.publish_event(
+                    thread_id,
+                    run_id,
+                    "run.end",
+                    EventCategory::Trace,
+                    json!({"status": status.as_str(), "error": err.to_string()}),
+                    json!({}),
+                );
+                Ok(())
+            }
+        }
+    }
+
+    /// Pause an active run at the next model/tool checkpoint.
+    pub fn pause_run(&self, run_id: &str) -> Result<RunRecord> {
+        let run = self.store.get_run(run_id)?;
+        if run.status.is_terminal() {
+            return Err(MortenxError::Conflict("run already finished".into()));
+        }
+        let control = self
+            .active
+            .get(run_id)
+            .map(|v| v.value().clone())
+            .ok_or_else(|| MortenxError::Conflict("run is not active".into()))?;
+        control.pause();
+        let _ = self.publish_event(
+            &run.thread_id,
+            run_id,
+            "custom.run_paused",
+            EventCategory::Trace,
+            json!({
+                "name": "run_paused",
+                "data": {"run_id": run_id, "thread_id": run.thread_id, "status": "paused"}
+            }),
+            json!({}),
+        );
+        Ok(run)
+    }
+
+    /// Resume a paused run.
+    pub fn resume_run(&self, run_id: &str) -> Result<RunRecord> {
+        let run = self.store.get_run(run_id)?;
+        let control = self
+            .active
+            .get(run_id)
+            .map(|v| v.value().clone())
+            .ok_or_else(|| MortenxError::Conflict("run is not active".into()))?;
+        control.resume();
+        let _ = self.publish_event(
+            &run.thread_id,
+            run_id,
+            "custom.run_resumed",
+            EventCategory::Trace,
+            json!({
+                "name": "run_resumed",
+                "data": {"run_id": run_id, "thread_id": run.thread_id, "status": "running"}
+            }),
+            json!({}),
+        );
+        Ok(run)
+    }
+
+    pub fn list_pending_approvals(&self, run_id: Option<&str>) -> Vec<PendingApproval> {
+        let mut out: Vec<PendingApproval> = self
+            .pending_approvals
+            .iter()
+            .filter(|e| run_id.is_none_or(|id| e.value().run_id == id))
+            .map(|e| e.value().clone())
+            .collect();
+        out.sort_by(|a, b| a.created_at.cmp(&b.created_at));
+        out
+    }
+
+    /// Resolve one pending tool approval.
+    pub fn resolve_approval(&self, approval_id: &str, approved: bool) -> Result<PendingApproval> {
+        let pending = self
+            .pending_approvals
+            .get(approval_id)
+            .map(|v| v.value().clone())
+            .ok_or_else(|| MortenxError::NotFound(format!("approval `{approval_id}`")))?;
+        let sender = self
+            .approval_waiters
+            .remove(approval_id)
+            .map(|(_, v)| v)
+            .ok_or_else(|| {
+                MortenxError::Conflict(format!("approval `{approval_id}` already resolved"))
+            })?;
+        sender.send(approved).map_err(|_| {
+            MortenxError::Conflict(format!("approval `{approval_id}` is no longer waiting"))
+        })?;
+        Ok(pending)
+    }
+
+    /// Approve all pending approvals for a run and auto-approve later requests.
+    pub fn approve_all_approvals(&self, run_id: &str) -> Result<Vec<String>> {
+        let control = self
+            .active
+            .get(run_id)
+            .map(|v| v.value().clone())
+            .ok_or_else(|| MortenxError::Conflict("run is not active".into()))?;
+        control.set_auto_approve(true);
+        let ids: Vec<String> = self
+            .pending_approvals
+            .iter()
+            .filter(|e| e.value().run_id == run_id)
+            .map(|e| e.key().clone())
+            .collect();
+        for id in &ids {
+            if let Some((_, sender)) = self.approval_waiters.remove(id) {
+                let _ = sender.send(true);
+            }
+        }
+        Ok(ids)
+    }
+
     /// Cancel an active run (or mark a non-terminal run cancelled).
     pub fn cancel_run(&self, run_id: &str) -> Result<RunRecord> {
         let run = self.store.get_run(run_id)?;
         if run.status.is_terminal() {
             return Ok(run);
         }
-        if let Some(token) = self.active.get(run_id) {
-            token.value().cancel();
+        if let Some(control) = self.active.get(run_id) {
+            control.value().cancel();
         } else {
             self.store.finish_run(
                 run_id,
@@ -919,6 +1315,103 @@ impl RunManager {
                 }
             }
         }
+    }
+}
+
+fn is_acp_proxy_agent(record: &AgentRecord) -> bool {
+    if record.kind != "proxy" {
+        return false;
+    }
+    let protocol = record
+        .config
+        .get("protocol")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if protocol.eq_ignore_ascii_case("acp") {
+        return true;
+    }
+    protocol.is_empty()
+        && record
+            .config
+            .get("command")
+            .and_then(|v| v.as_str())
+            .map(|s| !s.trim().is_empty())
+            .unwrap_or(false)
+}
+
+struct RunApprovalCallback {
+    manager: Arc<RunManager>,
+    thread_id: String,
+    run_id: String,
+    control: Arc<RunControl>,
+}
+
+#[async_trait::async_trait]
+impl ApprovalCallback for RunApprovalCallback {
+    async fn approve(&self, call: &ToolCall) -> Result<()> {
+        if self.control.auto_approve() {
+            return Ok(());
+        }
+        let approval_id = format!("apr_{}_{}", self.run_id, call.id);
+        let pending = PendingApproval {
+            approval_id: approval_id.clone(),
+            run_id: self.run_id.clone(),
+            thread_id: self.thread_id.clone(),
+            tool_call_id: call.id.clone(),
+            tool: call.name.clone(),
+            arguments: call.arguments.clone(),
+            created_at: mortenx_core::now_rfc3339(),
+        };
+        let (tx, rx) = oneshot::channel();
+        self.manager
+            .pending_approvals
+            .insert(approval_id.clone(), pending.clone());
+        self.manager
+            .approval_waiters
+            .insert(approval_id.clone(), tx);
+        let _ = self.manager.publish_event(
+            &self.thread_id,
+            &self.run_id,
+            "custom.approval_request",
+            EventCategory::Middleware,
+            json!({
+                "name": "approval_request",
+                "data": serde_json::to_value(&pending).unwrap_or_else(|_| json!({}))
+            }),
+            json!({}),
+        );
+        let decision = tokio::select! {
+            _ = self.control.token().cancelled() => Err(MortenxError::Cancelled(
+                "run cancelled while awaiting approval".into(),
+            )),
+            res = rx => match res {
+                Ok(true) => Ok(()),
+                Ok(false) => Err(MortenxError::Forbidden("approval denied by user".into())),
+                Err(_) => Err(MortenxError::Forbidden("approval request cancelled".into())),
+            },
+        };
+        self.manager.approval_waiters.remove(&approval_id);
+        self.manager.pending_approvals.remove(&approval_id);
+        let _ = self.manager.publish_event(
+            &self.thread_id,
+            &self.run_id,
+            "custom.approval_resolved",
+            EventCategory::Middleware,
+            json!({
+                "name": "approval_resolved",
+                "data": {
+                    "approval_id": approval_id,
+                    "run_id": self.run_id,
+                    "thread_id": self.thread_id,
+                    "tool_call_id": call.id,
+                    "tool": call.name,
+                    "approved": decision.is_ok(),
+                    "error": decision.as_ref().err().map(|e| e.to_string()),
+                }
+            }),
+            json!({}),
+        );
+        decision
     }
 }
 
@@ -1430,5 +1923,451 @@ default_model: "local-alias"
         let types: Vec<&str> = events.iter().map(|e| e.event_type.as_str()).collect();
         assert!(types.contains(&"run.error"));
         assert_eq!(types.last().copied(), Some("run.end"));
+    }
+
+    fn find_python_for_test() -> std::path::PathBuf {
+        let names: &[&str] = if cfg!(windows) {
+            &["python3.exe", "python.exe"]
+        } else {
+            &["python3", "python"]
+        };
+        let mut candidates = Vec::new();
+        for name in names {
+            candidates.push(std::path::PathBuf::from(name));
+            if let Some(paths) = std::env::var_os("PATH") {
+                for dir in std::env::split_paths(&paths) {
+                    let exe = dir.join(name);
+                    if exe.is_file() {
+                        candidates.push(exe);
+                    }
+                }
+            }
+        }
+        for c in candidates {
+            if let Ok(out) = std::process::Command::new(&c).arg("--version").output() {
+                let text = format!(
+                    "{}{}",
+                    String::from_utf8_lossy(&out.stdout),
+                    String::from_utf8_lossy(&out.stderr)
+                );
+                if out.status.success() && text.to_ascii_lowercase().contains("python") {
+                    return c;
+                }
+            }
+        }
+        panic!("python required for ACP runtime test");
+    }
+
+    #[tokio::test]
+    async fn manual_tool_approval_and_approve_all_flow() {
+        use mortenx_core::config::ApprovalMode;
+        let dir = tempfile::tempdir().unwrap();
+        let mut cfg = test_config();
+        cfg.tools.approval_mode = ApprovalMode::Always;
+        let provider = Arc::new(MockProvider::new("mock-1"));
+        provider.push_tool_calls(vec![ToolCall::new(
+            "c1",
+            "write_file",
+            json!({"path": "approved.txt", "content": "ok"}),
+        )]);
+        provider.push_text("done");
+        provider.push_tool_calls(vec![ToolCall::new(
+            "c2",
+            "write_file",
+            json!({"path": "batch.txt", "content": "batch"}),
+        )]);
+        provider.push_text("done2");
+        let p2 = provider.clone();
+        let factory: ProviderFactory = Arc::new(move |_cfg: &ModelConfig| Ok(p2.clone()));
+        let manager = Arc::new(
+            RunManager::new(cfg, dir.path())
+                .unwrap()
+                .with_provider_factory(factory),
+        );
+        let thread = manager.create_thread(NewThread::default()).unwrap();
+
+        // Manual approve one pending tool call.
+        let run = manager.create_run(&thread.id, req("write"), None).unwrap();
+        let mut pending = Vec::new();
+        for _ in 0..200 {
+            pending = manager.list_pending_approvals(Some(&run.id));
+            if !pending.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].tool, "write_file");
+        manager
+            .resolve_approval(&pending[0].approval_id, true)
+            .unwrap();
+        let done = manager
+            .wait_run(&run.id, Some(Duration::from_secs(5)))
+            .await
+            .unwrap();
+        assert_eq!(done.status, RunStatus::Success, "{:?}", done.error);
+        let events = manager
+            .store()
+            .list_events(&thread.id, Some(&run.id), 0, 1000)
+            .unwrap();
+        assert!(events
+            .iter()
+            .any(|e| e.event_type == "custom.approval_request"));
+        assert!(events
+            .iter()
+            .any(|e| e.event_type == "custom.approval_resolved"));
+
+        // Approve-all resolves pending calls and auto-approves subsequent ones.
+        let run2 = manager
+            .create_run(&thread.id, req("write batch"), None)
+            .unwrap();
+        let mut pending2 = Vec::new();
+        for _ in 0..200 {
+            pending2 = manager.list_pending_approvals(Some(&run2.id));
+            if !pending2.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(!pending2.is_empty());
+        let approved = manager.approve_all_approvals(&run2.id).unwrap();
+        assert_eq!(approved.len(), 1);
+        let done2 = manager
+            .wait_run(&run2.id, Some(Duration::from_secs(5)))
+            .await
+            .unwrap();
+        assert_eq!(done2.status, RunStatus::Success, "{:?}", done2.error);
+        let ws = manager.paths().thread_workspace(&thread.id).unwrap();
+        assert_eq!(
+            std::fs::read_to_string(ws.join("approved.txt")).unwrap(),
+            "ok"
+        );
+        assert_eq!(
+            std::fs::read_to_string(ws.join("batch.txt")).unwrap(),
+            "batch"
+        );
+    }
+
+    #[tokio::test]
+    async fn pause_and_resume_run_between_model_and_tools() {
+        let dir = tempfile::tempdir().unwrap();
+        let provider = Arc::new(MockProvider::new("mock-1").with_delay_ms(120));
+        provider.push_tool_calls(vec![ToolCall::new("c1", "list_dir", json!({"path": "."}))]);
+        provider.push_text("done");
+        let manager = manager_with_provider(dir.path(), provider);
+        let thread = manager.create_thread(NewThread::default()).unwrap();
+        let run = manager.create_run(&thread.id, req("list"), None).unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        manager.pause_run(&run.id).unwrap();
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        let mid = manager
+            .wait_run(&run.id, Some(Duration::from_millis(20)))
+            .await
+            .unwrap();
+        assert_eq!(mid.status, RunStatus::Running);
+        manager.resume_run(&run.id).unwrap();
+        let done = manager
+            .wait_run(&run.id, Some(Duration::from_secs(5)))
+            .await
+            .unwrap();
+        assert_eq!(done.status, RunStatus::Success, "{:?}", done.error);
+        let events = manager
+            .store()
+            .list_events(&thread.id, Some(&run.id), 0, 1000)
+            .unwrap();
+        assert!(events.iter().any(|e| e.event_type == "custom.run_paused"));
+        assert!(events.iter().any(|e| e.event_type == "custom.run_resumed"));
+    }
+
+    #[tokio::test]
+    async fn acp_proxy_agent_run_invokes_local_cli() {
+        let dir = tempfile::tempdir().unwrap();
+        let script = dir.path().join("mock_acp.py");
+        std::fs::write(
+            &script,
+            r#"import sys, json
+def send(o):
+    sys.stdout.write(json.dumps(o) + "\n")
+    sys.stdout.flush()
+for line in sys.stdin:
+    line = line.strip()
+    if not line:
+        continue
+    m = json.loads(line)
+    method = m.get("method"); mid = m.get("id")
+    if method == "initialize":
+        send({"jsonrpc":"2.0","id":mid,"result":{"protocolVersion":1,"capabilities":{},"agentInfo":{"name":"mock-acp","version":"0.1"}}})
+    elif method == "session/new":
+        send({"jsonrpc":"2.0","id":mid,"result":{"sessionId":"s1"}})
+    elif method == "session/prompt":
+        send({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"s1","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"acp hello"}}}})
+        send({"jsonrpc":"2.0","id":mid,"result":{"stopReason":"end_turn"}})
+    elif mid is not None:
+        send({"jsonrpc":"2.0","id":mid,"error":{"message":"unknown"}})
+"#,
+        )
+        .unwrap();
+        let python = find_python_for_test();
+        let manager = manager_with_provider(dir.path(), Arc::new(MockProvider::new("mock-1")));
+        let agent = manager
+            .store()
+            .create_agent(
+                "Local ACP",
+                "test acp",
+                "proxy",
+                json!({
+                    "protocol": "acp",
+                    "command": python.to_string_lossy(),
+                    "args": [script.to_string_lossy()]
+                }),
+            )
+            .unwrap();
+        let thread = manager.create_thread(NewThread::default()).unwrap();
+        let mut configurable = HashMap::new();
+        configurable.insert("agent_id".to_string(), json!(agent.id));
+        let request = RunCreateRequest {
+            input: json!({"messages": [{"role": "user", "content": "hello acp"}]}),
+            config: Some(RunRequestConfig {
+                configurable,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let run = manager.create_run(&thread.id, request, None).unwrap();
+        let done = manager
+            .wait_run(&run.id, Some(Duration::from_secs(5)))
+            .await
+            .unwrap();
+        assert_eq!(done.status, RunStatus::Success, "{:?}", done.error);
+        let cp = manager
+            .store()
+            .latest_checkpoint(&thread.id)
+            .unwrap()
+            .unwrap();
+        let msgs: Vec<Message> = serde_json::from_value(cp.state["messages"].clone()).unwrap();
+        assert_eq!(msgs.last().unwrap().text(), "acp hello");
+        let events = manager
+            .store()
+            .list_events(&thread.id, Some(&run.id), 0, 1000)
+            .unwrap();
+        assert!(events.iter().any(|e| e.event_type == "custom.acp_start"));
+        assert!(events.iter().any(|e| e.event_type == "message.delta"));
+    }
+
+    #[tokio::test]
+    async fn shell_tool_policy_always_allowed_ask_and_deny_stops_run() {
+        use mortenx_core::config::ApprovalMode;
+
+        fn shell_cfg(mode: ApprovalMode) -> AppConfig {
+            let mut cfg = test_config();
+            cfg.tools.shell_enabled = true;
+            cfg.tools.approval_mode = mode;
+            cfg
+        }
+
+        // Always allow: shell runs with no approval request.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let provider = Arc::new(MockProvider::new("mock-1"));
+            provider.push_tool_calls(vec![ToolCall::new(
+                "s1",
+                "bash",
+                json!({"command": "echo allowed"}),
+            )]);
+            provider.push_text("done");
+            let p2 = provider.clone();
+            let factory: ProviderFactory = Arc::new(move |_cfg: &ModelConfig| Ok(p2.clone()));
+            let manager = Arc::new(
+                RunManager::new(shell_cfg(ApprovalMode::Auto), dir.path())
+                    .unwrap()
+                    .with_provider_factory(factory),
+            );
+            let thread = manager.create_thread(NewThread::default()).unwrap();
+            let run = manager
+                .create_run(&thread.id, req("run shell"), None)
+                .unwrap();
+            let done = manager
+                .wait_run(&run.id, Some(Duration::from_secs(5)))
+                .await
+                .unwrap();
+            assert_eq!(done.status, RunStatus::Success, "{:?}", done.error);
+            assert_eq!(provider.recorded_requests().len(), 2);
+            let events = manager
+                .store()
+                .list_events(&thread.id, Some(&run.id), 0, 1000)
+                .unwrap();
+            assert!(!events
+                .iter()
+                .any(|e| e.event_type == "custom.approval_request"));
+        }
+
+        // Always ask: pauses on approval and resumes after manual approval.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let provider = Arc::new(MockProvider::new("mock-1"));
+            provider.push_tool_calls(vec![ToolCall::new(
+                "s2",
+                "bash",
+                json!({"command": "echo asked"}),
+            )]);
+            provider.push_text("done after approval");
+            let p2 = provider.clone();
+            let factory: ProviderFactory = Arc::new(move |_cfg: &ModelConfig| Ok(p2.clone()));
+            let manager = Arc::new(
+                RunManager::new(shell_cfg(ApprovalMode::Always), dir.path())
+                    .unwrap()
+                    .with_provider_factory(factory),
+            );
+            let thread = manager.create_thread(NewThread::default()).unwrap();
+            let run = manager
+                .create_run(&thread.id, req("run shell"), None)
+                .unwrap();
+            let mut pending = Vec::new();
+            for _ in 0..300 {
+                pending = manager.list_pending_approvals(Some(&run.id));
+                if !pending.is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            assert_eq!(pending.len(), 1);
+            assert_eq!(pending[0].tool, "bash");
+            let mid = manager
+                .wait_run(&run.id, Some(Duration::from_millis(30)))
+                .await
+                .unwrap();
+            assert_eq!(mid.status, RunStatus::Running);
+            manager
+                .resolve_approval(&pending[0].approval_id, true)
+                .unwrap();
+            let done = manager
+                .wait_run(&run.id, Some(Duration::from_secs(5)))
+                .await
+                .unwrap();
+            assert_eq!(done.status, RunStatus::Success, "{:?}", done.error);
+            assert_eq!(provider.recorded_requests().len(), 2);
+        }
+
+        // Always deny: hard-stop the conversation with policy reason; model is not called again.
+        {
+            let dir = tempfile::tempdir().unwrap();
+            let provider = Arc::new(MockProvider::new("mock-1"));
+            provider.push_tool_calls(vec![ToolCall::new(
+                "s3",
+                "bash",
+                json!({"command": "echo denied"}),
+            )]);
+            provider.push_text("must not be called");
+            let p2 = provider.clone();
+            let factory: ProviderFactory = Arc::new(move |_cfg: &ModelConfig| Ok(p2.clone()));
+            let manager = Arc::new(
+                RunManager::new(shell_cfg(ApprovalMode::Never), dir.path())
+                    .unwrap()
+                    .with_provider_factory(factory),
+            );
+            let thread = manager.create_thread(NewThread::default()).unwrap();
+            let run = manager
+                .create_run(&thread.id, req("run shell"), None)
+                .unwrap();
+            let done = manager
+                .wait_run(&run.id, Some(Duration::from_secs(5)))
+                .await
+                .unwrap();
+            assert_eq!(done.status, RunStatus::Error);
+            assert_eq!(done.stop_reason.as_deref(), Some("tool_call_policy_denied"));
+            let err = done.error.unwrap_or_default();
+            assert!(
+                err.contains("denied by policy") || err.contains("policy"),
+                "{err}"
+            );
+            assert_eq!(provider.recorded_requests().len(), 1);
+            let events = manager
+                .store()
+                .list_events(&thread.id, Some(&run.id), 0, 1000)
+                .unwrap();
+            assert!(events
+                .iter()
+                .any(|e| e.event_type == "custom.tool_policy_denied"));
+            assert!(!events.iter().any(|e| e.event_type == "tool.result"));
+        }
+    }
+
+    #[tokio::test]
+    async fn managed_agent_applies_selected_skills_and_knowledge_bases() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        // Create two global skills; only the selected one should enter the prompt.
+        let skills = mortenx_harness::SkillStore::from_config(
+            &mortenx_core::config::SkillsConfig {
+                enabled: true,
+                dirs: vec!["skills".into()],
+            },
+            root,
+        );
+        for (name, body) in [
+            ("selected-skill", "SELECTED SKILL BODY"),
+            ("other-skill", "OTHER SKILL BODY"),
+        ] {
+            skills
+                .create(&mortenx_harness::Skill {
+                    name: name.into(),
+                    description: format!("{name} desc"),
+                    body: body.into(),
+                    allowed_tools: vec![],
+                    license: Some("MIT".into()),
+                    compatibility: None,
+                    metadata: json!({}),
+                    path: None,
+                })
+                .unwrap();
+        }
+        let kb_store = mortenx_harness::KnowledgeBaseStore::from_project_root(root);
+        let kb = kb_store.create("Product KB", "docs").unwrap();
+        kb_store
+            .add_file(&kb.id, "docs/guide.md", "KB SECRET CONTENT")
+            .unwrap();
+        let provider = Arc::new(MockProvider::new("mock-1"));
+        provider.push_text("ok");
+        let manager = manager_with_provider(root, provider.clone());
+        let agent = manager
+            .store()
+            .create_agent(
+                "Configured Agent",
+                "agent with selection",
+                "managed",
+                json!({
+                    "model": "mock",
+                    "system_prompt": "custom system",
+                    "max_turns": 5,
+                    "skills": ["selected-skill"],
+                    "knowledge_bases": [kb.id.clone()],
+                }),
+            )
+            .unwrap();
+        let thread = manager.create_thread(NewThread::default()).unwrap();
+        let mut configurable = HashMap::new();
+        configurable.insert("agent_id".to_string(), json!(agent.id));
+        let request = RunCreateRequest {
+            input: json!({"messages": [{"role": "user", "content": "/selected-skill hello"}]}),
+            config: Some(RunRequestConfig {
+                configurable,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let run = manager.create_run(&thread.id, request, None).unwrap();
+        let done = manager
+            .wait_run(&run.id, Some(Duration::from_secs(5)))
+            .await
+            .unwrap();
+        assert_eq!(done.status, RunStatus::Success, "{:?}", done.error);
+        let requests = provider.recorded_requests();
+        let system = requests[0].messages[0].text();
+        assert!(system.contains("custom system"), "{system}");
+        assert!(system.contains("selected-skill"), "{system}");
+        assert!(system.contains("SELECTED SKILL BODY"), "{system}");
+        assert!(!system.contains("OTHER SKILL BODY"), "{system}");
+        assert!(system.contains("KB SECRET CONTENT"), "{system}");
+        assert!(system.contains("Product KB"), "{system}");
     }
 }
