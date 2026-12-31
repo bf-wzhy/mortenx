@@ -4225,171 +4225,23 @@ impl MortenxApp {
 
         let body: AnyElement = match self.right_tab {
             RightTab::Activity => {
-                let mut content = v_flex().gap_3().p_3();
-                // Status card
-                let model = self
-                    .selected_model()
-                    .map(|m| format!("{} ({})", m.display_name, m.model))
-                    .unwrap_or_default();
-                content = content.child(
-                    v_flex()
-                        .gap_2()
-                        .p_3()
-                        .rounded(theme.radius_lg)
-                        .bg(theme.colors.list)
-                        .border_1()
-                        .border_color(theme.border)
-                        .shadow_xs()
-                        .child(
-                            h_flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(theme.muted_foreground)
-                                        .child(st(tr.current_run)),
-                                )
-                                .child(
-                                    div()
-                                        .text_xs()
-                                        .px_2()
-                                        .py_1()
-                                        .rounded_full()
-                                        .bg(theme.muted)
-                                        .text_color(theme.foreground)
-                                        .child(self.status_text(&self.run_status)),
-                                ),
-                        )
-                        .child(
-                            div()
-                                .text_sm()
-                                .text_color(theme.foreground)
-                                .child(st(model.clone())),
-                        )
-                        .when_some(self.usage, |this, usage| {
-                            this.child(
-                                h_flex()
-                                    .gap_4()
-                                    .child(
-                                        v_flex()
-                                            .gap_0()
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(theme.muted_foreground)
-                                                    .child(st(tr.input)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .text_color(theme.foreground)
-                                                    .child(st(format!("{}", usage.input_tokens))),
-                                            ),
-                                    )
-                                    .child(
-                                        v_flex()
-                                            .gap_0()
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(theme.muted_foreground)
-                                                    .child(st(tr.output)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .text_color(theme.foreground)
-                                                    .child(st(format!("{}", usage.output_tokens))),
-                                            ),
-                                    )
-                                    .child(
-                                        v_flex()
-                                            .gap_0()
-                                            .child(
-                                                div()
-                                                    .text_xs()
-                                                    .text_color(theme.muted_foreground)
-                                                    .child(st(tr.total)),
-                                            )
-                                            .child(
-                                                div()
-                                                    .text_sm()
-                                                    .font_weight(FontWeight::SEMIBOLD)
-                                                    .text_color(theme.primary)
-                                                    .child(st(format!("{}", usage.total_tokens))),
-                                            ),
-                                    ),
-                            )
-                        }),
-                );
-                if !self.todos.is_empty() {
-                    let mut todo_box = v_flex()
-                        .gap_2()
-                        .p_3()
-                        .rounded(theme.radius_lg)
-                        .bg(theme.colors.list)
-                        .border_1()
-                        .border_color(theme.border)
-                        .shadow_xs()
-                        .child(
-                            div()
-                                .text_xs()
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .text_color(theme.muted_foreground)
-                                .child(st(tr.plan)),
-                        );
-                    for todo in &self.todos {
-                        let mark = match todo.status.as_str() {
-                            "completed" => "✓",
-                            "in_progress" => "◐",
-                            "cancelled" => "✕",
-                            _ => "○",
-                        };
-                        let color = if todo.status == "completed" {
-                            theme.success
-                        } else if todo.status == "in_progress" {
-                            theme.primary
-                        } else {
-                            theme.muted_foreground
-                        };
-                        todo_box = todo_box.child(
-                            h_flex()
-                                .items_start()
-                                .gap_2()
-                                .child(div().text_sm().text_color(color).child(st(mark)))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .text_sm()
-                                        .text_color(if todo.status == "completed" {
-                                            theme.muted_foreground
-                                        } else {
-                                            theme.foreground
-                                        })
-                                        .child(st(todo.content.clone())),
-                                ),
-                        );
-                    }
-                    content = content.child(todo_box);
-                }
-                content = content.child(
-                    div()
-                        .text_xs()
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_color(theme.muted_foreground)
-                        .child(st(tf(
-                            tr.timeline_count,
-                            &[&self.activity.len().to_string()],
-                        ))),
-                );
                 if self.activity.is_empty() {
-                    let root_display = self.root_display.clone();
-                    let empty_model = model.clone();
+                    div()
+                        .id("activity-scroll")
+                        .test_support()
+                        .flex_1()
+                        .min_h_0()
+                        .into_any_element()
+                } else {
+                    let mut content = v_flex().gap_3().p_3();
+                    // Status card
+                    let model = self
+                        .selected_model()
+                        .map(|m| format!("{} ({})", m.display_name, m.model))
+                        .unwrap_or_default();
                     content = content.child(
                         v_flex()
-                            .gap_3()
+                            .gap_2()
                             .p_3()
                             .rounded(theme.radius_lg)
                             .bg(theme.colors.list)
@@ -4399,183 +4251,264 @@ impl MortenxApp {
                             .child(
                                 h_flex()
                                     .items_center()
-                                    .gap_2()
-                                    .child(
-                                        Icon::new(IconName::ChartPie)
-                                            .small()
-                                            .text_color(theme.primary),
-                                    )
+                                    .justify_between()
                                     .child(
                                         div()
                                             .text_xs()
                                             .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(theme.foreground)
-                                            .child(st(tr.run_activity_empty)),
-                                    ),
-                            )
-                            .child(
-                                v_flex()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .text_xs()
                                             .text_color(theme.muted_foreground)
-                                            .child(st(tr.project_root)),
+                                            .child(st(tr.current_run)),
                                     )
                                     .child(
                                         div()
                                             .text_xs()
-                                            .font_family(theme.mono_font_family.clone())
+                                            .px_2()
+                                            .py_1()
+                                            .rounded_full()
+                                            .bg(theme.muted)
                                             .text_color(theme.foreground)
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .child(st(root_display)),
+                                            .child(self.status_text(&self.run_status)),
                                     ),
                             )
                             .child(
-                                v_flex()
-                                    .gap_0p5()
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(st(tr.model)),
-                                    )
-                                    .child(
-                                        div()
-                                            .text_xs()
-                                            .text_color(theme.foreground)
-                                            .child(st(empty_model)),
-                                    ),
+                                div()
+                                    .text_sm()
+                                    .text_color(theme.foreground)
+                                    .child(st(model.clone())),
                             )
+                            .when_some(self.usage, |this, usage| {
+                                this.child(
+                                    h_flex()
+                                        .gap_4()
+                                        .child(
+                                            v_flex()
+                                                .gap_0()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(theme.muted_foreground)
+                                                        .child(st(tr.input)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .text_color(theme.foreground)
+                                                        .child(st(format!(
+                                                            "{}",
+                                                            usage.input_tokens
+                                                        ))),
+                                                ),
+                                        )
+                                        .child(
+                                            v_flex()
+                                                .gap_0()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(theme.muted_foreground)
+                                                        .child(st(tr.output)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .text_color(theme.foreground)
+                                                        .child(st(format!(
+                                                            "{}",
+                                                            usage.output_tokens
+                                                        ))),
+                                                ),
+                                        )
+                                        .child(
+                                            v_flex()
+                                                .gap_0()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(theme.muted_foreground)
+                                                        .child(st(tr.total)),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_sm()
+                                                        .font_weight(FontWeight::SEMIBOLD)
+                                                        .text_color(theme.primary)
+                                                        .child(st(format!(
+                                                            "{}",
+                                                            usage.total_tokens
+                                                        ))),
+                                                ),
+                                        ),
+                                )
+                            }),
+                    );
+                    if !self.todos.is_empty() {
+                        let mut todo_box = v_flex()
+                            .gap_2()
+                            .p_3()
+                            .rounded(theme.radius_lg)
+                            .bg(theme.colors.list)
+                            .border_1()
+                            .border_color(theme.border)
+                            .shadow_xs()
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(theme.muted_foreground)
+                                    .child(st(tr.plan)),
+                            );
+                        for todo in &self.todos {
+                            let mark = match todo.status.as_str() {
+                                "completed" => "✓",
+                                "in_progress" => "◐",
+                                "cancelled" => "✕",
+                                _ => "○",
+                            };
+                            let color = if todo.status == "completed" {
+                                theme.success
+                            } else if todo.status == "in_progress" {
+                                theme.primary
+                            } else {
+                                theme.muted_foreground
+                            };
+                            todo_box = todo_box.child(
+                                h_flex()
+                                    .items_start()
+                                    .gap_2()
+                                    .child(div().text_sm().text_color(color).child(st(mark)))
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .text_sm()
+                                            .text_color(if todo.status == "completed" {
+                                                theme.muted_foreground
+                                            } else {
+                                                theme.foreground
+                                            })
+                                            .child(st(todo.content.clone())),
+                                    ),
+                            );
+                        }
+                        content = content.child(todo_box);
+                    }
+                    content = content.child(
+                        div()
+                            .text_xs()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(theme.muted_foreground)
+                            .child(st(tf(
+                                tr.timeline_count,
+                                &[&self.activity.len().to_string()],
+                            ))),
+                    );
+                    for entry in self.activity.clone() {
+                        let color = if entry.is_error {
+                            theme.danger
+                        } else {
+                            theme.primary
+                        };
+                        let expanded = self.expanded_activity.contains(&entry.id);
+                        let (title, detail) = localize_activity(tr, &entry);
+                        let expanded_content = if !entry.raw.is_empty() {
+                            entry.raw.clone()
+                        } else {
+                            detail
+                        };
+                        let can_expand = !expanded_content.is_empty();
+                        let toggle_id = entry.id.clone();
+                        let created_at = short_time(&entry.created_at);
+                        let mut card = v_flex()
+                            .id(SharedString::from(format!("activity-{}", entry.id)))
+                            .test_support()
+                            .role(Role::Button)
+                            .w_full()
+                            .gap_1()
+                            .p_2()
+                            .rounded(theme.radius)
+                            .bg(theme.colors.list)
+                            .border_1()
+                            .border_color(if entry.is_error {
+                                theme.danger.opacity(0.5)
+                            } else {
+                                theme.border
+                            })
+                            .when(can_expand, |this| {
+                                this.cursor_pointer()
+                                    .hover(|this| this.bg(theme.list_hover))
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, _window, cx| {
+                                            if !this.expanded_activity.remove(&toggle_id) {
+                                                this.expanded_activity.insert(toggle_id.clone());
+                                            }
+                                            cx.notify();
+                                        },
+                                    ))
+                            })
                             .child(
                                 h_flex()
+                                    .w_full()
+                                    .items_center()
                                     .gap_2()
-                                    .child(self.render_start_chat_button(
-                                        "panel-new-chat",
-                                        false,
-                                        false,
-                                        true,
-                                        cx,
-                                    ))
+                                    .child(div().size(px(6.)).rounded_full().bg(color))
                                     .child(
-                                        Button::new("panel-open-settings")
-                                            .ghost()
-                                            .small()
-                                            .icon(IconName::Settings)
-                                            .label(tr.nav_settings)
-                                            .on_click(cx.listener(|this, _, _window, cx| {
-                                                this.open_sidebar_view(SidebarView::Settings, cx);
-                                            })),
-                                    ),
-                            ),
-                    );
-                }
-                for entry in self.activity.clone() {
-                    let color = if entry.is_error {
-                        theme.danger
-                    } else {
-                        theme.primary
-                    };
-                    let expanded = self.expanded_activity.contains(&entry.id);
-                    let (title, detail) = localize_activity(tr, &entry);
-                    let expanded_content = if !entry.raw.is_empty() {
-                        entry.raw.clone()
-                    } else {
-                        detail
-                    };
-                    let can_expand = !expanded_content.is_empty();
-                    let toggle_id = entry.id.clone();
-                    let created_at = short_time(&entry.created_at);
-                    let mut card = v_flex()
-                        .id(SharedString::from(format!("activity-{}", entry.id)))
-                        .test_support()
-                        .role(Role::Button)
-                        .w_full()
-                        .gap_1()
-                        .p_2()
-                        .rounded(theme.radius)
-                        .bg(theme.colors.list)
-                        .border_1()
-                        .border_color(if entry.is_error {
-                            theme.danger.opacity(0.5)
-                        } else {
-                            theme.border
-                        })
-                        .when(can_expand, |this| {
-                            this.cursor_pointer()
-                                .hover(|this| this.bg(theme.list_hover))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                    if !this.expanded_activity.remove(&toggle_id) {
-                                        this.expanded_activity.insert(toggle_id.clone());
-                                    }
-                                    cx.notify();
-                                }))
-                        })
-                        .child(
-                            h_flex()
-                                .w_full()
-                                .items_center()
-                                .gap_2()
-                                .child(div().size(px(6.)).rounded_full().bg(color))
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .text_xs()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(if entry.is_error {
-                                            theme.danger
-                                        } else {
-                                            theme.foreground
-                                        })
-                                        .text_ellipsis()
-                                        .child(st(title)),
-                                )
-                                .when(!created_at.is_empty(), |this| {
-                                    this.child(
                                         div()
-                                            .flex_shrink_0()
+                                            .flex_1()
+                                            .min_w_0()
                                             .text_xs()
-                                            .text_color(theme.muted_foreground)
-                                            .child(st(created_at)),
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .text_color(if entry.is_error {
+                                                theme.danger
+                                            } else {
+                                                theme.foreground
+                                            })
+                                            .text_ellipsis()
+                                            .child(st(title)),
                                     )
-                                })
-                                .when(can_expand, |this| {
-                                    this.child(
-                                        Icon::new(if expanded {
-                                            IconName::ChevronDown
-                                        } else {
-                                            IconName::ChevronRight
-                                        })
-                                        .xsmall()
-                                        .text_color(theme.muted_foreground),
-                                    )
-                                }),
-                        );
-                    if expanded && can_expand {
-                        card = card.child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .pt_2()
-                                .border_t_1()
-                                .border_color(theme.border.opacity(0.6))
-                                .text_xs()
-                                .font_family(theme.mono_font_family.clone())
-                                .text_color(theme.muted_foreground)
-                                .child(st(expanded_content)),
-                        );
+                                    .when(!created_at.is_empty(), |this| {
+                                        this.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_xs()
+                                                .text_color(theme.muted_foreground)
+                                                .child(st(created_at)),
+                                        )
+                                    })
+                                    .when(can_expand, |this| {
+                                        this.child(
+                                            Icon::new(if expanded {
+                                                IconName::ChevronDown
+                                            } else {
+                                                IconName::ChevronRight
+                                            })
+                                            .xsmall()
+                                            .text_color(theme.muted_foreground),
+                                        )
+                                    }),
+                            );
+                        if expanded && can_expand {
+                            card = card.child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .pt_2()
+                                    .border_t_1()
+                                    .border_color(theme.border.opacity(0.6))
+                                    .text_xs()
+                                    .font_family(theme.mono_font_family.clone())
+                                    .text_color(theme.muted_foreground)
+                                    .child(st(expanded_content)),
+                            );
+                        }
+                        content = content.child(card);
                     }
-                    content = content.child(card);
+                    div()
+                        .id("activity-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scrollbar()
+                        .child(content)
+                        .into_any_element()
                 }
-                div()
-                    .id("activity-scroll")
-                    .flex_1()
-                    .min_h_0()
-                    .overflow_y_scrollbar()
-                    .child(content)
-                    .into_any_element()
             }
             RightTab::Files => {
                 let mut content = v_flex().gap_2().p_3();
@@ -9423,7 +9356,9 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("new-chat").is_some());
             assert!(window.try_find("send-message").is_some());
-            assert!(window.try_find("panel-new-chat").is_some());
+            assert!(window.try_find("activity-scroll").is_some());
+            assert!(window.try_find("panel-new-chat").is_none());
+            assert!(window.try_find("run-activity-empty").is_none());
 
             // Localization: starts in Chinese, toggles to English and back.
             assert_eq!(window.find("nav-Search").label(), Some("搜索"));
