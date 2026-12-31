@@ -5256,13 +5256,6 @@ impl MortenxApp {
                             .child(tr.agent_resources),
                     )
                     .child(self.agent_readonly_row(
-                        "panel-agent-agents",
-                        IconName::Bot,
-                        tr.agent_tab_agents,
-                        self.agents.len().to_string(),
-                        cx,
-                    ))
-                    .child(self.agent_readonly_row(
                         "panel-agent-skills",
                         IconName::BookOpen,
                         tr.nav_skills,
@@ -9585,7 +9578,7 @@ mod tests {
             window.click("tab-agent", cx);
             window.render_frame(cx);
             assert!(window.try_find("agent-panel-config").is_some());
-            assert!(window.try_find("panel-agent-agents").is_some());
+            assert!(window.try_find("panel-agent-agents").is_none());
             assert!(window.try_find("panel-agent-skills").is_some());
             assert!(window.try_find("panel-agent-memory").is_some());
             assert!(window.try_find("panel-agent-mcp").is_some());
