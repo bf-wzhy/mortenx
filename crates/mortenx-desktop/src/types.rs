@@ -474,6 +474,8 @@ pub struct ActivityEntry {
     pub raw: String,
     /// Thread-global sequence number for persisted events.
     pub seq: Option<i64>,
+    /// Owning message activity id for grouped delta events.
+    pub group_id: Option<String>,
 }
 
 impl ActivityEntry {
@@ -491,6 +493,7 @@ impl ActivityEntry {
             created_at: mortenx_core::now_rfc3339(),
             raw: String::new(),
             seq: None,
+            group_id: None,
         }
     }
 

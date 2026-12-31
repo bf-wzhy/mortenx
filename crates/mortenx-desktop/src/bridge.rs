@@ -500,7 +500,47 @@ impl Worker {
     fn load_activity(&self, thread_id: &str) {
         match self.manager.store().list_thread_events(thread_id) {
             Ok(events) => {
-                let entries = events.iter().map(activity_entry_from_run_event).collect();
+                let mut pending_deltas: std::collections::HashMap<(String, String), Vec<i64>> =
+                    std::collections::HashMap::new();
+                let mut delta_parents: std::collections::HashMap<i64, i64> =
+                    std::collections::HashMap::new();
+                for event in events.iter().rev() {
+                    if event.event_type == "message.delta" {
+                        pending_deltas
+                            .entry((event.run_id.clone(), event_turn_key(event)))
+                            .or_default()
+                            .push(event.seq);
+                    } else if event.event_type == "message.assistant" {
+                        let key = (event.run_id.clone(), event_turn_key(event));
+                        let mut deltas = pending_deltas.remove(&key).unwrap_or_default();
+                        if deltas.is_empty() {
+                            let keys: Vec<_> = pending_deltas
+                                .keys()
+                                .filter(|(run_id, _)| run_id == &event.run_id)
+                                .cloned()
+                                .collect();
+                            for key in keys {
+                                if let Some(seqs) = pending_deltas.remove(&key) {
+                                    deltas.extend(seqs);
+                                }
+                            }
+                        }
+                        deltas.sort_unstable();
+                        for seq in deltas {
+                            delta_parents.insert(seq, event.seq);
+                        }
+                    }
+                }
+                let entries = events
+                    .iter()
+                    .map(|event| {
+                        let mut entry = activity_entry_from_run_event(event);
+                        if let Some(parent) = delta_parents.get(&event.seq) {
+                            entry.group_id = Some(format!("event-{parent}"));
+                        }
+                        entry
+                    })
+                    .collect();
                 self.emit(WorkerEvent::ActivityTimeline {
                     thread_id: thread_id.to_string(),
                     entries,
@@ -1428,6 +1468,15 @@ fn value_pretty(value: &Value) -> String {
     }
 }
 
+fn event_turn_key(event: &mortenx_core::RunEvent) -> String {
+    event
+        .content
+        .get("metadata")
+        .and_then(|metadata| metadata.get("turn"))
+        .map(|turn| turn.to_string())
+        .unwrap_or_else(|| "0".to_string())
+}
+
 fn activity_entry_from_run_event(event: &mortenx_core::RunEvent) -> ActivityEntry {
     let content = &event.content;
     let mut kind = "event";
@@ -1621,6 +1670,7 @@ fn activity_entry_from_run_event(event: &mortenx_core::RunEvent) -> ActivityEntr
         created_at: event.created_at.clone(),
         raw: serde_json::to_string_pretty(&raw_value).unwrap_or_default(),
         seq: Some(event.seq),
+        group_id: None,
     }
 }
 
@@ -2584,6 +2634,23 @@ default_model: "mock"
             assert!(entries.iter().all(|entry| !entry.raw.is_empty()));
             assert!(entries.iter().any(|entry| entry.raw.contains("\"kind\"")));
             assert!(entries.iter().all(|entry| entry.seq.is_some()));
+            let deltas: Vec<_> = entries
+                .iter()
+                .filter(|entry| entry.kind == "delta")
+                .collect();
+            assert!(!deltas.is_empty());
+            let message_ids: Vec<_> = entries
+                .iter()
+                .filter(|entry| entry.kind == "message")
+                .map(|entry| entry.id.as_str())
+                .collect();
+            assert!(!message_ids.is_empty());
+            for delta in deltas {
+                assert!(delta
+                    .group_id
+                    .as_deref()
+                    .is_some_and(|parent| message_ids.contains(&parent)));
+            }
         }
     }
 

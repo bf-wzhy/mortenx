@@ -4401,7 +4401,32 @@ impl MortenxApp {
                                 &[&self.activity.len().to_string()],
                             ))),
                     );
-                    for entry in self.activity.clone() {
+                    let activity = self.activity.clone();
+                    let existing_ids: HashSet<String> =
+                        activity.iter().map(|entry| entry.id.clone()).collect();
+                    let mut delta_groups: HashMap<String, Vec<ActivityEntry>> = HashMap::new();
+                    for entry in &activity {
+                        if entry.kind == "delta" {
+                            if let Some(parent) = &entry.group_id {
+                                if existing_ids.contains(parent) {
+                                    delta_groups
+                                        .entry(parent.clone())
+                                        .or_default()
+                                        .push(entry.clone());
+                                }
+                            }
+                        }
+                    }
+                    for entry in activity {
+                        if entry.kind == "delta"
+                            && entry
+                                .group_id
+                                .as_ref()
+                                .is_some_and(|parent| existing_ids.contains(parent))
+                        {
+                            continue;
+                        }
+                        let deltas = delta_groups.get(&entry.id).cloned().unwrap_or_default();
                         let color = if entry.is_error {
                             theme.danger
                         } else {
@@ -4414,7 +4439,7 @@ impl MortenxApp {
                         } else {
                             detail
                         };
-                        let can_expand = !expanded_content.is_empty();
+                        let can_expand = !expanded_content.is_empty() || !deltas.is_empty();
                         let toggle_id = entry.id.clone();
                         let created_at = short_time(&entry.created_at);
                         let mut card = v_flex()
@@ -4464,6 +4489,22 @@ impl MortenxApp {
                                             .text_ellipsis()
                                             .child(st(title)),
                                     )
+                                    .when(!deltas.is_empty(), |this| {
+                                        this.child(
+                                            div()
+                                                .flex_shrink_0()
+                                                .text_xs()
+                                                .px_1p5()
+                                                .py_0p5()
+                                                .rounded_full()
+                                                .bg(theme.primary.opacity(0.12))
+                                                .text_color(theme.primary)
+                                                .child(st(tf(
+                                                    tr.activity_delta_count,
+                                                    &[&deltas.len().to_string()],
+                                                ))),
+                                        )
+                                    })
                                     .when(!created_at.is_empty(), |this| {
                                         this.child(
                                             div()
@@ -4485,7 +4526,7 @@ impl MortenxApp {
                                         )
                                     }),
                             );
-                        if expanded && can_expand {
+                        if expanded && !expanded_content.is_empty() {
                             card = card.child(
                                 div()
                                     .w_full()
@@ -4498,6 +4539,54 @@ impl MortenxApp {
                                     .text_color(theme.muted_foreground)
                                     .child(st(expanded_content)),
                             );
+                        }
+                        if expanded && !deltas.is_empty() {
+                            let mut delta_box = v_flex()
+                                .w_full()
+                                .gap_1()
+                                .pt_2()
+                                .border_t_1()
+                                .border_color(theme.border.opacity(0.6))
+                                .child(
+                                    div()
+                                        .text_xs()
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(theme.muted_foreground)
+                                        .child(st(tr.activity_message_delta)),
+                                );
+                            for delta in deltas {
+                                let delta_time = short_time(&delta.created_at);
+                                delta_box = delta_box.child(
+                                    h_flex()
+                                        .id(SharedString::from(format!(
+                                            "activity-delta-{}",
+                                            delta.id
+                                        )))
+                                        .test_support()
+                                        .w_full()
+                                        .items_start()
+                                        .gap_2()
+                                        .when(!delta_time.is_empty(), |this| {
+                                            this.child(
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .text_xs()
+                                                    .text_color(theme.muted_foreground)
+                                                    .child(st(delta_time)),
+                                            )
+                                        })
+                                        .child(
+                                            div()
+                                                .flex_1()
+                                                .min_w_0()
+                                                .text_xs()
+                                                .font_family(theme.mono_font_family.clone())
+                                                .text_color(theme.foreground)
+                                                .child(st(delta.detail.clone())),
+                                        ),
+                                );
+                            }
+                            card = card.child(delta_box);
                         }
                         content = content.child(card);
                     }
@@ -8931,6 +9020,8 @@ fn localize_activity(tr: &Messages, entry: &ActivityEntry) -> (String, String) {
             },
         ),
         "mcp" => (tr.activity_mcp.to_string(), entry.detail.clone()),
+        "message" => (tr.activity_message.to_string(), entry.detail.clone()),
+        "delta" => (tr.activity_message_delta.to_string(), entry.detail.clone()),
         "error" => (
             if entry.title == "RunError" {
                 tr.run_error_title.to_string()
@@ -9745,10 +9836,22 @@ mod tests {
         new_activity.created_at = "2099-01-01T00:00:02.000Z".into();
         new_activity.raw = "{\"seq\":2,\"event_type\":\"custom.mcp\",\"content\":{}}".into();
         new_activity.seq = Some(2);
+        let mut message_activity = ActivityEntry::new("message", "", "hello delta");
+        message_activity.id = "event-3".into();
+        message_activity.created_at = "2099-01-01T00:00:03.000Z".into();
+        message_activity.raw =
+            "{\"seq\":3,\"event_type\":\"message.assistant\",\"content\":{}}".into();
+        message_activity.seq = Some(3);
+        let mut delta_activity = ActivityEntry::new("delta", "", "hel");
+        delta_activity.id = "event-4".into();
+        delta_activity.created_at = "2099-01-01T00:00:04.000Z".into();
+        delta_activity.raw = "{\"seq\":4,\"event_type\":\"message.delta\",\"content\":{}}".into();
+        delta_activity.seq = Some(4);
+        delta_activity.group_id = Some("event-3".into());
         evt_tx
             .unbounded_send(WorkerEvent::ActivityTimeline {
                 thread_id: "thread_ui_test".into(),
-                entries: vec![old_activity, new_activity],
+                entries: vec![old_activity, new_activity, message_activity, delta_activity],
             })
             .unwrap();
         cx.run_until_parked();
@@ -9782,6 +9885,16 @@ mod tests {
             window.render_frame(cx);
             assert!(window.try_find("activity-event-1").is_some());
             assert!(window.try_find("activity-event-2").is_some());
+            assert!(window.try_find("activity-event-3").is_some());
+            // message.delta events are folded under their parent message.
+            assert!(window.try_find("activity-event-4").is_none());
+            assert!(window.try_find("activity-delta-event-4").is_none());
+            window.click("activity-event-3", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("activity-delta-event-4").is_some());
+            window.click("activity-event-3", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("activity-delta-event-4").is_none());
             assert!(!app.read(cx).expanded_activity.contains("event-2"));
             let y_new = window.find("activity-event-2").bounds().origin.y;
             let y_old = window.find("activity-event-1").bounds().origin.y;
