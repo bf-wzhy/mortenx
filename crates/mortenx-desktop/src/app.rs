@@ -54,6 +54,7 @@ enum SidebarView {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NavPlane {
     Data,
+    Agents,
     Control,
     Projects,
     Infrastructure,
@@ -138,6 +139,7 @@ pub struct MortenxApp {
     agent_tab: AgentTab,
     dropdown_widths: HashMap<&'static str, Rc<Cell<Pixels>>>,
     agents: Vec<AgentItem>,
+    selected_agent_id: Option<String>,
     show_agent_form: bool,
     editing_agent_id: Option<String>,
     agent_form_kind: String,
@@ -439,6 +441,7 @@ impl MortenxApp {
             agent_tab: AgentTab::Sessions,
             dropdown_widths,
             agents: Vec::new(),
+            selected_agent_id: None,
             show_agent_form: false,
             editing_agent_id: None,
             agent_form_kind: "managed".into(),
@@ -824,6 +827,18 @@ impl MortenxApp {
                         self.active_agent_id = None;
                         self.active_agent_name = None;
                     }
+                }
+                let selected_valid = self
+                    .selected_agent_id
+                    .as_ref()
+                    .is_some_and(|id| self.agents.iter().any(|a| &a.id == id));
+                if !selected_valid {
+                    self.selected_agent_id = self
+                        .agents
+                        .iter()
+                        .find(|a| a.is_builtin)
+                        .or_else(|| self.agents.first())
+                        .map(|a| a.id.clone());
                 }
             }
             WorkerEvent::Projects { projects } => {
@@ -1564,9 +1579,8 @@ impl MortenxApp {
         self.agent_tab = tab;
         self.nav_plane = match tab {
             AgentTab::Sessions => NavPlane::Data,
-            AgentTab::Agents | AgentTab::Skills | AgentTab::Memory | AgentTab::Mcp => {
-                NavPlane::Control
-            }
+            AgentTab::Agents => NavPlane::Agents,
+            AgentTab::Skills | AgentTab::Memory | AgentTab::Mcp => NavPlane::Control,
         };
         self.error_banner = None;
         match tab {
@@ -1590,7 +1604,18 @@ impl MortenxApp {
     fn switch_plane(&mut self, plane: NavPlane, cx: &mut Context<Self>) {
         match plane {
             NavPlane::Data => self.open_agent_tab(AgentTab::Sessions, cx),
-            NavPlane::Control => self.open_agent_tab(AgentTab::Agents, cx),
+            NavPlane::Agents => {
+                self.open_agent_tab(AgentTab::Agents, cx);
+                self.sidebar_open = true;
+            }
+            NavPlane::Control => {
+                self.sidebar_view = SidebarView::Agent;
+                self.agent_tab = AgentTab::Skills;
+                self.nav_plane = NavPlane::Control;
+                self.error_banner = None;
+                let _ = self.commands.unbounded_send(WorkerCommand::RefreshSkills);
+                cx.notify();
+            }
             NavPlane::Projects => {
                 self.nav_plane = plane;
                 self.sidebar_view = SidebarView::Projects;
@@ -1680,14 +1705,8 @@ impl MortenxApp {
                 tr.nav_search,
                 IconName::Search,
             )],
+            NavPlane::Agents => Vec::new(),
             NavPlane::Control => vec![
-                (
-                    SidebarView::Agent,
-                    Some(AgentTab::Agents),
-                    "Agents",
-                    tr.nav_agent,
-                    IconName::Bot,
-                ),
                 (
                     SidebarView::Agent,
                     Some(AgentTab::Skills),
@@ -1819,6 +1838,7 @@ impl MortenxApp {
         let current = self.nav_plane;
         let (icon, label) = match current {
             NavPlane::Data => (IconName::Inbox, tr.plane_data),
+            NavPlane::Agents => (IconName::Bot, tr.plane_agents),
             NavPlane::Control => (IconName::Cpu, tr.plane_control),
             NavPlane::Projects => (IconName::Folder, tr.plane_projects),
             NavPlane::Infrastructure => (IconName::HardDrive, tr.plane_infrastructure),
@@ -1853,6 +1873,7 @@ impl MortenxApp {
                     .border_color(theme.border);
                 let options = [
                     (NavPlane::Data, "plane-option-data", tr.plane_data),
+                    (NavPlane::Agents, "plane-option-agents", tr.plane_agents),
                     (NavPlane::Control, "plane-option-control", tr.plane_control),
                     (
                         NavPlane::Projects,
@@ -2043,6 +2064,159 @@ impl MortenxApp {
                         .on_click(cx.listener(|this, _, _window, cx| {
                             this.show_project_form = !this.show_project_form;
                             cx.notify();
+                        })),
+                ),
+            )
+            .child(list)
+            .into_any_element()
+    }
+
+    fn render_agent_browser(&mut self, cx: &mut Context<Self>) -> AnyElement {
+        let theme = cx.theme().clone();
+        let tr = messages(self.lang);
+        let agents = self.agents.clone();
+        let selected = self.selected_agent_id.clone();
+        let mut list = v_flex()
+            .id("agent-browser-list")
+            .flex_1()
+            .min_h_0()
+            .gap_1()
+            .px_2()
+            .overflow_y_scrollbar();
+        if agents.is_empty() {
+            list = list.child(
+                div()
+                    .px_3()
+                    .py_4()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(tr.agents_empty),
+            );
+        }
+        for agent in agents {
+            let is_selected = selected.as_deref() == Some(agent.id.as_str());
+            let is_proxy = agent.is_proxy();
+            let accent = if is_proxy {
+                theme.warning
+            } else {
+                theme.primary
+            };
+            let icon = if is_proxy {
+                IconName::Network
+            } else {
+                IconName::Bot
+            };
+            let kind_label = if is_proxy {
+                tr.agent_proxy_label
+            } else {
+                tr.agent_managed_label
+            };
+            let aid = agent.id.clone();
+            let row_bg = if is_selected {
+                theme.sidebar_accent
+            } else {
+                theme.transparent
+            };
+            let row_fg = if is_selected {
+                theme.sidebar_accent_foreground
+            } else {
+                theme.sidebar_foreground
+            };
+            let hover_bg = if is_selected {
+                theme.sidebar_accent
+            } else {
+                theme.list_hover
+            };
+            let subtitle = format!("{} · {}", kind_label, short_time(&agent.updated_at));
+            list = list.child(
+                h_flex()
+                    .id(SharedString::from(format!("sidebar-agent-{}", agent.id)))
+                    .test_support()
+                    .role(Role::Button)
+                    .aria_label(SharedString::from(display_agent_name(&agent, tr)))
+                    .w_full()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py_2()
+                    .rounded(theme.radius)
+                    .bg(row_bg)
+                    .cursor_pointer()
+                    .hover(move |this| this.bg(hover_bg))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
+                        this.selected_agent_id = Some(aid.clone());
+                        this.show_agent_form = false;
+                        cx.notify();
+                    }))
+                    .child(Icon::new(icon).small().text_color(if is_selected {
+                        row_fg
+                    } else {
+                        accent
+                    }))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_0()
+                            .child(
+                                h_flex()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(
+                                        div()
+                                            .min_w_0()
+                                            .flex_1()
+                                            .text_sm()
+                                            .font_weight(if is_selected {
+                                                FontWeight::MEDIUM
+                                            } else {
+                                                FontWeight::NORMAL
+                                            })
+                                            .text_color(row_fg)
+                                            .text_ellipsis()
+                                            .child(display_agent_name(&agent, tr)),
+                                    )
+                                    .when(agent.is_builtin, |this| {
+                                        this.child(
+                                            div()
+                                                .text_xs()
+                                                .px_1()
+                                                .rounded_full()
+                                                .bg(theme.primary.opacity(0.15))
+                                                .text_color(theme.primary)
+                                                .child(tr.default_badge),
+                                        )
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(if is_selected {
+                                        row_fg.opacity(0.75)
+                                    } else {
+                                        theme.muted_foreground
+                                    })
+                                    .text_ellipsis()
+                                    .child(subtitle),
+                            ),
+                    ),
+            );
+        }
+        v_flex()
+            .flex_1()
+            .min_h_0()
+            .w_full()
+            .gap_2()
+            .pt_1()
+            .child(
+                div().px_3().child(
+                    Button::new("new-agent-sidebar")
+                        .primary()
+                        .w_full()
+                        .icon(IconName::Plus)
+                        .label(tr.agent_new)
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.open_agent_create("managed", window, cx);
                         })),
                 ),
             )
@@ -2315,6 +2489,8 @@ impl MortenxApp {
 
         if self.nav_plane == NavPlane::Projects {
             sidebar = sidebar.child(self.render_project_browser(cx));
+        } else if self.nav_plane == NavPlane::Agents {
+            sidebar = sidebar.child(self.render_agent_browser(cx));
         } else {
             sidebar = sidebar.child(nav).child(div().my_2());
 
@@ -4827,11 +5003,7 @@ impl MortenxApp {
                     .icon(IconName::Bot)
                     .label(tr.agent_tab_agents)
                     .on_click(cx.listener(|this, _, _window, cx| {
-                        this.agent_tab = AgentTab::Agents;
-                        this.commands
-                            .unbounded_send(WorkerCommand::RefreshAgents)
-                            .ok();
-                        cx.notify();
+                        this.open_agent_tab(AgentTab::Agents, cx);
                     })),
             )
             .child(
@@ -4842,11 +5014,7 @@ impl MortenxApp {
                     .icon(IconName::BookOpen)
                     .label(tr.nav_skills)
                     .on_click(cx.listener(|this, _, _window, cx| {
-                        this.agent_tab = AgentTab::Skills;
-                        this.commands
-                            .unbounded_send(WorkerCommand::RefreshSkills)
-                            .ok();
-                        cx.notify();
+                        this.open_agent_tab(AgentTab::Skills, cx);
                     })),
             )
             .child(
@@ -4857,11 +5025,7 @@ impl MortenxApp {
                     .icon(IconName::MemoryStick)
                     .label(tr.nav_memory)
                     .on_click(cx.listener(|this, _, _window, cx| {
-                        this.agent_tab = AgentTab::Memory;
-                        this.commands
-                            .unbounded_send(WorkerCommand::RefreshMemory)
-                            .ok();
-                        cx.notify();
+                        this.open_agent_tab(AgentTab::Memory, cx);
                     })),
             )
             .child(
@@ -4872,8 +5036,7 @@ impl MortenxApp {
                     .icon(IconName::SquareTerminal)
                     .label("MCP")
                     .on_click(cx.listener(|this, _, _window, cx| {
-                        this.agent_tab = AgentTab::Mcp;
-                        cx.notify();
+                        this.open_agent_tab(AgentTab::Mcp, cx);
                     })),
             )
             .child(
@@ -4884,11 +5047,7 @@ impl MortenxApp {
                     .icon(IconName::Inbox)
                     .label(tr.agent_tab_sessions)
                     .on_click(cx.listener(|this, _, _window, cx| {
-                        this.agent_tab = AgentTab::Sessions;
-                        this.commands
-                            .unbounded_send(WorkerCommand::RefreshThreads)
-                            .ok();
-                        cx.notify();
+                        this.open_agent_tab(AgentTab::Sessions, cx);
                     })),
             );
 
@@ -5408,15 +5567,34 @@ impl MortenxApp {
             body = body.child(form);
         }
 
-        if self.agents.is_empty() {
+        if !self.show_agent_form && self.agents.is_empty() {
             body = body.child(self.empty_state(
                 IconName::Bot,
                 tr.agents_empty,
                 tr.agents_empty_detail,
                 cx,
             ));
-        } else {
-            for agent in self.agents.clone() {
+        } else if !self.show_agent_form {
+            let selected_agent = self
+                .selected_agent_id
+                .as_ref()
+                .and_then(|id| self.agents.iter().find(|a| &a.id == id).cloned())
+                .or_else(|| {
+                    self.agents
+                        .iter()
+                        .find(|a| a.is_builtin)
+                        .or_else(|| self.agents.first())
+                        .cloned()
+                });
+            if selected_agent.is_none() {
+                body = body.child(self.empty_state(
+                    IconName::Bot,
+                    tr.agent_select_hint,
+                    tr.agent_select_hint,
+                    cx,
+                ));
+            }
+            for agent in selected_agent.into_iter() {
                 let is_proxy = agent.is_proxy();
                 let accent = if is_proxy {
                     theme.warning
@@ -8645,7 +8823,7 @@ mod tests {
 
             app.update(cx, |this, cx| this.switch_plane(NavPlane::Control, cx));
             window.render_frame(cx);
-            assert!(window.try_find("nav-Agents").is_some());
+            assert!(window.try_find("nav-Agents").is_none());
             assert!(window.try_find("nav-Skills").is_some());
             assert!(window.try_find("nav-Memory").is_some());
             assert!(window.try_find("nav-Mcp").is_some());
@@ -8655,11 +8833,18 @@ mod tests {
             assert!(window.try_find("nav-Settings").is_some());
             assert!(window.try_find("nav-Search").is_none());
 
-            // Sidebar Agents entry opens the multi-agent management page directly.
-            window.click("nav-Agents", cx);
+            // Dedicated Agents plane lists agents in the sidebar and opens the selected agent detail.
+            app.update(cx, |this, cx| this.switch_plane(NavPlane::Agents, cx));
             window.render_frame(cx);
             assert!(window.try_find("tab-agent").is_none());
             assert!(window.try_find("new-agent").is_some());
+            assert!(window.try_find("new-agent-sidebar").is_some());
+            assert!(window
+                .try_find(format!(
+                    "sidebar-agent-{}",
+                    mortenx_runtime::BUILTIN_AGENT_ID
+                ))
+                .is_some());
             assert!(window.try_find("refresh-agents").is_some());
             assert!(window.try_find("agent-tab-agents").is_some());
             assert!(window.try_find("agent-tab-skills").is_some());
